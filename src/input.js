@@ -25,7 +25,7 @@ export const BRUSHES = { S: 0.3, M: 0.5, L: 0.8, XL: 1.3 };
 export const SIZES = ['S', 'M', 'L', 'XL'];
 export const TOOLS = ['shovel', 'push', 'bucket', 'water'];
 
-const COMBO = ['R', 'L', 'R', 'L'], COMBO_PX = 120, COMBO_GAP = 1500;
+const COMBO = ['R', 'L', 'R', 'L'], COMBO_GAP = 1500;
 const TAP_MS = 450, TAP_PX = 12, HOLD_MS = 2000, CORNER_PX = 140, EDGE_PX = 34, PALM_PX = 75;
 const SAND_COLOR = new THREE.Color(0xe3c286), WET_COLOR = new THREE.Color(0xb08f5c);
 
@@ -174,7 +174,7 @@ export class Input {
     if (e.pointerType === 'touch' && (e.width > PALM_PX || e.height > PALM_PX)) return;   // a palm resting on the glass
     if (e.pointerType === 'touch' && e.clientY > r.bottom - EDGE_PX) return;              // iPad home-bar area
     // the grown-up corner combo: once it has started, its taps do nothing else
-    if (this.ptrs.size === 0 && this.cornerCombo(e.clientX - r.left, e.clientY - r.top, r.width)) return;
+    if (this.ptrs.size === 0 && this.cornerCombo(e.clientX - r.left, e.clientY - r.top, r.width, r.height)) return;
     try { this.canvas.setPointerCapture(e.pointerId); } catch (err) { /* fine */ }
     const p = { id: e.pointerId, x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, t0: performance.now(), moved: false,
       machine: null, mode: null, last: null, cur: null, scooped: false, hadLoad: this.carry > 0, blade: 0 };
@@ -510,9 +510,10 @@ export class Input {
 
   // Taps on the top corners, right, left, right, left, start a new day. The first tap still acts as a normal tap
   // (so a child's corner tap is never eaten); the rest are swallowed while the combo is under way.
-  cornerCombo(x, y, w) {
+  cornerCombo(x, y, w, h) {
     const c = this.combo, now = performance.now();
-    const side = y < COMBO_PX ? (x < COMBO_PX ? 'L' : x > w - COMBO_PX ? 'R' : null) : null;
+    const Z = Math.max(70, Math.min(120, 0.2 * Math.min(w, h || w)));   // corner squares: smaller on a phone
+    const side = y < Z ? (x < Z ? 'L' : x > w - Z ? 'R' : null) : null;
     if (c.step > 0 && now - c.t > COMBO_GAP) c.step = 0;
     if (!side) { c.step = 0; return false; }
     if (side !== COMBO[c.step]) { c.step = side === COMBO[0] ? 1 : 0; c.t = now; return false; }

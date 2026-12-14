@@ -26,6 +26,13 @@ The sand is saved on the device between sessions.
 
 To start a new day without the panel, tap the **top-right corner, then top-left, then top-right, then top-left**, with one finger and no more than about a second and a half between taps. The clock starts over, the sun comes back up and the sleepy moon goes away.
 
+## Screen sizes
+
+- Tablets play either way up, with the full-size tool tray.
+- Phones play sideways. Held upright, a phone shows a picture of a phone tipping onto its side, and the play clock waits.
+- On a phone sideways the tray shrinks and goes onto one row, with the machines scrolling beside the tools, and the camera sits a little closer so the machines stay big enough to tap.
+- Sharpness is capped at about 4.2 million pixels, so a big iPad Pro stays smooth.
+
 ## iPad tips
 
 - Add to Home Screen (Share button, Add to Home Screen) so it opens full screen.

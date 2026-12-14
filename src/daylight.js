@@ -49,7 +49,7 @@ export class Daylight {
   setFocus(x, z) { this.focus.set(x, 0, z); }
 
   update(dt) {
-    if (this.running && !this.over) this.elapsed += dt;
+    if (this.running && !this.over && !this.paused) this.elapsed += dt;   // paused while the phone is upright
     if (this.sunrise < 1) this.sunrise = Math.min(1, this.sunrise + dt / 4);
     const left = this.sessionLength - this.elapsed;
     let a, b, k;

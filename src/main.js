@@ -14,6 +14,7 @@ import { Store, ParentPanel } from './parent.js';
 import { Marker } from './marker.js';
 import { StopSign } from './stopsign.js';
 import { Goodnight } from './goodnight.js';
+import { TurnMe } from './rotate.js';
 import { Extras } from './extras.js';
 
 // The site is huge: 64 x 64 units of sand. At the starting zoom you have to zoom out about four times
@@ -33,7 +34,10 @@ const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPrefere
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
-let dpr = Math.min(window.devicePixelRatio || 1, 2);
+// sharpness: at most 2x, and no more than about 4.2 million pixels drawn (a big iPad Pro stays smooth)
+const PIXEL_BUDGET = 4.2e6;
+const dprCap = () => Math.min(window.devicePixelRatio || 1, 2, Math.max(1, Math.sqrt(PIXEL_BUDGET / (window.innerWidth * window.innerHeight))));
+let dpr = dprCap(), dprDrop = 0;   // dprDrop: how far a slow device has stepped the sharpness down
 renderer.setPixelRatio(dpr);
 
 const scene = new THREE.Scene();
@@ -188,6 +192,9 @@ const cam = {
 
 function layoutCamera() {
   const w = window.innerWidth, h = window.innerHeight;
+  // a new screen size (rotating, resizing a window) gets its own pixel budget
+  const want = Math.max(1, dprCap() - dprDrop);
+  if (Math.abs(want - dpr) > 1e-3) { dpr = want; renderer.setPixelRatio(dpr); }
   renderer.setSize(w, h, false);
   canvas.style.width = w + 'px'; canvas.style.height = h + 'px';
   const aspect = w / h;
@@ -198,7 +205,9 @@ function layoutCamera() {
     cam.ppu = Math.min(w / across, h / tall);
   } else {
     cam.elev = THREE.MathUtils.degToRad(40);
-    cam.ppu = Math.min(w, h) / cam.span;
+    // on a phone the same zoom shows a little less of the site, so the machines stay big enough for small fingers
+    const near = THREE.MathUtils.clamp(Math.min(w, h) / 700, 0.62, 1);
+    cam.ppu = Math.min(w, h) / (cam.span * near);
   }
   const hw = w / 2 / cam.ppu, hh = h / 2 / cam.ppu;
   camera.left = -hw; camera.right = hw; camera.top = hh; camera.bottom = -hh;
@@ -325,6 +334,9 @@ function endOfDay() {
   saveNow();
 }
 const goodnight = new Goodnight();
+// phones held upright: a picture asks to turn sideways, and the play clock waits
+const turnMe = new TurnMe((on) => { daylight.paused = on; wakeRender(); });
+daylight.paused = turnMe.on;
 
 // fresh sand raked nearly level: no holes, piles, water or orders. The machines stay where they are.
 function resetSandbox() {
@@ -475,7 +487,7 @@ function frame(now) {
 
   // if this device struggles, draw at a lower resolution instead of stuttering
   frameAvg += (dt * 1000 - frameAvg) * 0.05;
-  if (frameAvg > 24 && dpr > 1) { if (++slowFrames > 120) { dpr = Math.max(1, dpr - 0.25); renderer.setPixelRatio(dpr); layoutCamera(); slowFrames = 0; frameAvg = 16; } }
+  if (frameAvg > 24 && dpr > 1) { if (++slowFrames > 120) { dprDrop += 0.25; layoutCamera(); slowFrames = 0; frameAvg = 16; } }
   else slowFrames = 0;
 }
 
@@ -493,4 +505,4 @@ try {
 } catch (e) { /* fine without it */ }
 
 // for testing from the console
-window.excavate = { sand, excavator, fleet, select, toolbar, selBox, daylight, cam, audio, store, input, marker, terrain, particles, goodnight, extras };
+window.excavate = { sand, excavator, fleet, select, toolbar, selBox, daylight, cam, audio, store, input, marker, terrain, particles, goodnight, extras, turnMe };

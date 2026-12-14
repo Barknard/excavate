@@ -53,6 +53,31 @@ const CSS = `
 .tooltip-excavate{position:fixed;transform:translate(-50%,-100%);background:#2a2118;color:#fff8ec;padding:10px 18px;border-radius:16px;z-index:7;
   pointer-events:none;white-space:nowrap;font:800 22px ui-rounded,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;opacity:0;transition:opacity .15s;
   box-shadow:0 6px 16px rgba(0,0,0,.25)}
+#tools{max-width:calc(100vw - 104px - env(safe-area-inset-left,0px) - env(safe-area-inset-right,0px))}
+/* phones and other small screens: smaller buttons (still bigger than a toddler fingertip) */
+@media (max-height:540px), (max-width:560px){
+  #tools{left:calc(env(safe-area-inset-left,0px) + 74px);right:calc(env(safe-area-inset-right,0px) + 8px);bottom:calc(env(safe-area-inset-bottom,0px) + 8px);
+    max-width:calc(100vw - 82px - env(safe-area-inset-left,0px) - env(safe-area-inset-right,0px));
+    padding:15px 10px 8px;gap:8px;border-radius:22px;border-width:3px;box-shadow:0 5px 0 #2a2118,0 8px 16px rgba(0,0,0,.2)}
+  #tools::before{top:3px;height:7px;left:12px;right:12px}
+  #tools .row,#tools .machines{gap:7px}
+  #tools button,#tools .machines button{width:54px;height:54px;border-radius:17px;margin-bottom:5px;box-shadow:0 4px 0 var(--d),0 4px 0 2.5px #2a2118}
+  #tools button:active{transform:translateY(4px)}
+  #tools button img{width:44px;height:44px}
+  #tools .machines button img{width:46px;height:46px}
+  #tools .sep{height:42px}
+  #tools .size i{transform:scale(.75)}
+  #tools button.on{outline-width:3px;outline-offset:2px}
+  #toolsHandle{left:calc(env(safe-area-inset-left,0px) + 8px);bottom:calc(env(safe-area-inset-bottom,0px) + 13px);width:58px;height:58px;border-width:3px}
+  #toolsHandle img{width:42px;height:42px}
+  .tooltip-excavate{font-size:17px;padding:8px 14px}
+}
+/* short screens (a phone held sideways): one row, the machines scroll sideways beside the tools */
+@media (max-height:540px){
+  #tools{flex-direction:row;align-items:flex-start}
+  #tools .row{flex:0 0 auto}
+  #tools .machines{min-width:0;flex:1 1 auto}
+}
 `;
 const HOLD = 1.2;   // seconds to hold the reset button, so a stray toddler tap never wipes the sandbox
 
