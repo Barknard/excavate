@@ -1,0 +1,86 @@
+// The light over the sandbox: bright day, then a slow golden hour, then dusk.
+// There is no clock on screen. The only sign that play time is ending is the sky warming up.
+import * as THREE from 'three';
+
+const KEYS = {
+  day:    { sun: '#fff3df', sunI: 2.2, elev: 55, sky: '#dfeeff', ground: '#c9b48a', hemiI: 1.4, bg: '#bfe3f5', tint: '#ffffff' },
+  golden: { sun: '#ffc46b', sunI: 2.0, elev: 25, sky: '#ffd9a8', ground: '#b08060', hemiI: 1.1, bg: '#f6c98f', tint: '#fff0d8' },
+  dusk:   { sun: '#ff7a4a', sunI: 0.6, elev: 6,  sky: '#5a5f9a', ground: '#3a2f3a', hemiI: 0.9, bg: '#4a4f7e', tint: '#b9b2d8' },
+};
+for (const k of Object.values(KEYS)) for (const f of ['sun', 'sky', 'ground', 'bg', 'tint']) k[f] = new THREE.Color(k[f]);
+
+const WARM = 120;     // seconds of golden light before the end
+const DUSK = 25;      // seconds from gold to dusk
+
+export class Daylight {
+  constructor(scene, worldSize) {
+    this.scene = scene;
+    this.size = worldSize;
+    this.hemi = new THREE.HemisphereLight(0xdfeeff, 0xc9b48a, 1.4);
+    scene.add(this.hemi);
+    this.sun = new THREE.DirectionalLight(0xfff3df, 2.2);
+    this.sun.castShadow = true;
+    const sh = this.sun.shadow;
+    sh.mapSize.set(2048, 2048);
+    sh.bias = -0.0006;
+    sh.normalBias = 0.02;
+    const cam = sh.camera;
+    cam.left = -10; cam.right = 10; cam.top = 10; cam.bottom = -10; cam.near = 0.5; cam.far = 60;
+    scene.add(this.sun);
+    scene.add(this.sun.target);
+    this.bg = new THREE.Color();
+    this.tint = new THREE.Color(1, 1, 1);
+    this.focus = new THREE.Vector3();
+    this.sessionLength = 600;
+    this.reset();
+  }
+
+  reset() {
+    this.elapsed = 0;          // seconds of play counted so far
+    this.running = false;      // starts on the first touch
+    this.over = false;
+    this.sunrise = 1;          // 0..1 eases in after a new session
+    this.mix = 0;
+  }
+
+  start() { this.running = true; }
+
+  // where the shadows are needed most: the part of the site the camera is looking at
+  setFocus(x, z) { this.focus.set(x, 0, z); }
+
+  update(dt) {
+    if (this.running && !this.over) this.elapsed += dt;
+    if (this.sunrise < 1) this.sunrise = Math.min(1, this.sunrise + dt / 4);
+    const left = this.sessionLength - this.elapsed;
+    let a, b, k;
+    if (left > WARM) { a = KEYS.day; b = KEYS.day; k = 0; }
+    else if (left > DUSK) { a = KEYS.day; b = KEYS.golden; k = 1 - (left - DUSK) / (WARM - DUSK); k = k * k * (3 - 2 * k); }
+    else { a = KEYS.golden; b = KEYS.dusk; k = 1 - Math.max(0, left) / DUSK; k = k * k * (3 - 2 * k); }
+    if (left <= 0 && !this.over) { this.over = true; this.justEnded = true; }
+    this.mix = left > WARM ? 0 : (left > DUSK ? 0.5 * k : 0.5 + 0.5 * k);
+
+    const L = (f) => a[f].clone().lerp(b[f], k);
+    const n = (f) => a[f] + (b[f] - a[f]) * k;
+    // fade up from dusk when a new session starts
+    const r = this.sunrise;
+    const mixC = (c, f) => r < 1 ? KEYS.dusk[f].clone().lerp(c, r) : c;
+    const mixN = (v, f) => r < 1 ? KEYS.dusk[f] + (v - KEYS.dusk[f]) * r : v;
+
+    this.sun.color.copy(mixC(L('sun'), 'sun'));
+    this.sun.intensity = mixN(n('sunI'), 'sunI');
+    this.hemi.color.copy(mixC(L('sky'), 'sky'));
+    this.hemi.groundColor.copy(mixC(L('ground'), 'ground'));
+    this.hemi.intensity = mixN(n('hemiI'), 'hemiI');
+    this.bg.copy(mixC(L('bg'), 'bg'));
+    this.tint.copy(mixC(L('tint'), 'tint'));
+
+    const elev = THREE.MathUtils.degToRad(mixN(n('elev'), 'elev'));
+    const az = THREE.MathUtils.degToRad(-35 + 40 * this.mix);   // the sun swings round a little as it sets
+    const d = 25;
+    const f = this.focus;
+    this.sun.position.set(f.x + Math.cos(elev) * Math.sin(az) * d, Math.sin(elev) * d, f.z + Math.cos(elev) * Math.cos(az) * d);
+    this.sun.target.position.copy(f);
+    this.sun.target.updateMatrixWorld();
+    return (this.mix > 0 && !this.over) || r < 1;
+  }
+}

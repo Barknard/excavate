@@ -1,0 +1,247 @@
+// Big chunky sand grains (Eddie's pick "G2"): real little lumps of sand that fly off the shovel and the
+// bucket teeth, bounce once, land and pile up, then tumble a short way down the slope.
+//
+// A grain can carry real sand. That sand is taken out of the world before the grain is thrown and put back
+// (sand.addMound) exactly where it lands, so the total amount of sand never changes. Grains with no sand
+// in them are only for show (the chips flicked up by a machine, the lumps rolling down a slide).
+// If the pool is ever full, sand that wanted to fly is put down at once instead, so nothing is lost.
+//
+// One InstancedMesh, one draw call. Nothing allocates per frame.
+//
+// Public API:
+//   new Grains(sand, particles)    .mesh goes in the scene
+//   fling(x, y, z, vol, moist, n, speed, up, dirx, dirz)  throw n grains outward (toward dir if given)
+//   drop(x, y, z, vol, moist, n, spread)                  let n grains fall from above, a pouring stream
+//   chips(x, y, z, n, moist, speed)                       grains for show only, flicked up
+//   roll(x, z, dirx, dirz, moist)                         one grain for show tumbling down a slope
+//   inFlight()                                            sand still in the air (for tests)
+//   update(dt)                                            returns true while any grain is alive
+import * as THREE from 'three';
+import { toonGradient } from './toon.js';
+
+const MAX = 720;
+const DEAD = 0, FLY = 1, ROLL = 2, REST = 3;
+const GRAV = 10.5;
+const DRY = new THREE.Color('#e3c487'), DAMP = new THREE.Color('#b48f58'), SOAKED = new THREE.Color('#94703f');
+const HIDE = new THREE.Matrix4().makeScale(0, 0, 0);
+
+export class Grains {
+  constructor(sand, particles) {
+    this.sand = sand;
+    this.particles = particles;
+    const geo = new THREE.IcosahedronGeometry(1, 0);    // 20 flat faces: a chunky little lump
+    const mat = new THREE.MeshToonMaterial({ color: 0xffffff, gradientMap: toonGradient() });
+    this.mesh = new THREE.InstancedMesh(geo, mat, MAX);
+    this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.mesh.frustumCulled = false;
+    this.mesh.castShadow = false; this.mesh.receiveShadow = false;
+    this.mesh.renderOrder = 1;
+    const c = new THREE.Color();
+    for (let i = 0; i < MAX; i++) { this.mesh.setMatrixAt(i, HIDE); this.mesh.setColorAt(i, c.set(1, 1, 1)); }
+    this.mesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
+    this.mesh.count = 0;
+    this.st = new Uint8Array(MAX);
+    this.p = new Float32Array(MAX * 3);
+    this.v = new Float32Array(MAX * 3);
+    this.ax = new Float32Array(MAX * 3);   // spin axis
+    this.ang = new Float32Array(MAX);
+    this.spin = new Float32Array(MAX);
+    this.r = new Float32Array(MAX);
+    this.vol = new Float32Array(MAX);
+    this.moist = new Float32Array(MAX);
+    this.t = new Float32Array(MAX);        // time left in the current state
+    this.bounced = new Uint8Array(MAX);
+    this.free = new Int32Array(MAX);
+    for (let i = 0; i < MAX; i++) this.free[i] = MAX - 1 - i;
+    this.nFree = MAX;
+    this.alive = 0;
+    this.hi = -1;
+    this._m = new THREE.Matrix4(); this._q = new THREE.Quaternion(); this._a = new THREE.Vector3();
+    this._s = new THREE.Vector3(); this._pos = new THREE.Vector3(); this._c = new THREE.Color();
+  }
+
+  rnd(a) { return (Math.random() - 0.5) * a; }
+
+  // put sand back softly: a wide, low patch, so a grain's worth of sand never makes a spike
+  deposit(x, z, vol, moist) {
+    if (!(vol > 0)) return;
+    const s = this.sand, lim = s.size / 2 - 0.05;
+    x = Math.max(-lim, Math.min(lim, x)); z = Math.max(-lim, Math.min(lim, z));
+    const rc = Math.sqrt(vol / (Math.PI * 0.02));          // cells: peak height about 0.04
+    s.addMound(x, z, Math.min(0.7, Math.max(1.5, rc) * s.dx), vol, moist);
+  }
+
+  colour(i, moist) {
+    const c = this._c, k = Math.max(0, Math.min(1, moist));
+    if (k < 0.5) c.copy(DRY).lerp(DAMP, k / 0.5); else c.copy(DAMP).lerp(SOAKED, (k - 0.5) / 0.5);
+    const j = 1 + this.rnd(0.16);
+    c.r *= j; c.g *= j; c.b *= j;
+    this.mesh.setColorAt(i, c);
+    this.colorsDirty = true;
+  }
+
+  spawn(x, y, z, vx, vy, vz, r, vol, moist, state = FLY) {
+    if (!this.nFree) { this.deposit(x, z, vol, moist); return -1; }
+    const i = this.free[--this.nFree];
+    this.alive++;
+    if (i > this.hi) this.hi = i;
+    const i3 = i * 3;
+    this.st[i] = state;
+    this.p[i3] = x; this.p[i3 + 1] = y; this.p[i3 + 2] = z;
+    this.v[i3] = vx; this.v[i3 + 1] = vy; this.v[i3 + 2] = vz;
+    const a = this._a.set(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).normalize();
+    this.ax[i3] = a.x; this.ax[i3 + 1] = a.y; this.ax[i3 + 2] = a.z;
+    this.ang[i] = Math.random() * 6.283;
+    this.spin[i] = 4 + Math.random() * 8;
+    this.r[i] = r; this.vol[i] = vol; this.moist[i] = moist;
+    this.bounced[i] = 0;
+    this.t[i] = state === ROLL ? 0.5 + Math.random() * 0.6 : 3;
+    this.colour(i, moist);
+    return i;
+  }
+
+  // damp sand comes off in bigger clumps than dry sand
+  size(moist) { return (0.065 + Math.random() * 0.06) * (1 + Math.min(1, moist) * 0.45); }
+
+  fling(x, y, z, vol, moist, n, speed = 2, up = 3, dirx = 0, dirz = 0) {
+    n = Math.max(1, Math.round(n));
+    const each = vol > 0 ? vol / n : 0, aimed = dirx || dirz;
+    for (let k = 0; k < n; k++) {
+      let cx, cz;
+      if (aimed) { const a = Math.atan2(dirz, dirx) + this.rnd(1.6); cx = Math.cos(a); cz = Math.sin(a); }
+      else { const a = Math.random() * 6.283; cx = Math.cos(a); cz = Math.sin(a); }
+      const sp = speed * (0.45 + Math.random() * 0.8);
+      this.spawn(x + this.rnd(0.2), y + 0.05 + Math.random() * 0.1, z + this.rnd(0.2), cx * sp, up * (0.55 + Math.random() * 0.6), cz * sp, this.size(moist), each, moist);
+    }
+  }
+
+  drop(x, y, z, vol, moist, n, spread = 0.4) {
+    n = Math.max(1, Math.round(n));
+    const each = vol > 0 ? vol / n : 0;
+    for (let k = 0; k < n; k++) {
+      // staggered heights, so a pour arrives as a stream rather than all at once
+      this.spawn(x + this.rnd(spread), y + Math.random() * 0.5, z + this.rnd(spread), this.rnd(0.5), -0.3 - Math.random() * 0.8, this.rnd(0.5), this.size(moist), each, moist);
+    }
+  }
+
+  chips(x, y, z, n, moist = 0.2, speed = 1.6) { this.fling(x, y, z, 0, moist, n, speed, 2.6); }
+
+  roll(x, z, dirx, dirz, moist = 0.2) {
+    const s = this.sand;
+    if (!s.inside(x, z, 0.1) || this.nFree < MAX * 0.25) return;
+    const r = this.size(moist) * 0.9;
+    this.spawn(x, s.heightAt(x, z) + r, z, dirx * 1.1, 0, dirz * 1.1, r, 0, moist, ROLL);
+  }
+
+  clear() {
+    for (let i = 0; i <= this.hi; i++) if (this.st[i]) { this.vol[i] = 0; this.kill(i); }
+    this.hi = -1; this.mesh.count = 0; this.sand.slideN = 0;
+    this.mesh.instanceMatrix.needsUpdate = true;
+  }
+
+  inFlight() {
+    let v = 0;
+    for (let i = 0; i <= this.hi; i++) if (this.st[i] === FLY) v += this.vol[i];
+    return v;
+  }
+
+  kill(i) {
+    this.st[i] = DEAD;
+    this.free[this.nFree++] = i;
+    this.alive--;
+    this.mesh.setMatrixAt(i, HIDE);
+  }
+
+  // the grain hit the ground for good: its sand joins the ground, and it tumbles a little way downhill
+  land(i, x, g, z) {
+    const s = this.sand, i3 = i * 3;
+    const wet = s.inside(x, z) ? s.sample(s.w, x, z) : 0;
+    this.deposit(x, z, this.vol[i], wet > 0.02 ? 1 : this.moist[i]);
+    this.vol[i] = 0;
+    if (wet > 0.02) {   // plop into the water: a small splash, then it sinks out of sight
+      if (Math.random() < 0.35) this.particles.splash({ x, y: g + wet, z }, 2);
+      if (this.particles.waterfx) this.particles.waterfx.ring(x, z, 0.06);
+      this.st[i] = REST; this.t[i] = 0.25; this.p[i3 + 1] = g;
+      return;
+    }
+    if (this.moist[i] < 0.45 && Math.random() < 0.06) this.particles.dust({ x, y: g, z }, 1);
+    this.st[i] = ROLL;
+    this.t[i] = 0.2 + Math.random() * 0.4 + (1 - Math.min(1, this.moist[i] * 1.5)) * 0.3;   // dry grains roll further
+    this.p[i3 + 1] = g + this.r[i] * 0.7;
+  }
+
+  update(dt) {
+    const s = this.sand;
+    // slides on steep slopes: a few loose grains tumble down them
+    if (s.slideN) {
+      for (let q = 0; q < s.slideN; q++) {
+        const o = q * 4;
+        this.roll(s.slides[o], s.slides[o + 1], s.slides[o + 2], s.slides[o + 3], 0.2);
+      }
+      s.slideN = 0;
+    }
+    if (!this.alive) { if (this.mesh.count) { this.mesh.count = 0; } return false; }
+    const P = this.p, V = this.v, lim = s.size / 2 - 0.05, e = s.dx * 1.5;
+    let hi = -1;
+    for (let i = 0; i <= this.hi; i++) {
+      const st = this.st[i];
+      if (!st) continue;
+      const i3 = i * 3;
+      let x = P[i3], y = P[i3 + 1], z = P[i3 + 2];
+      let scale = this.r[i];
+      if (st === FLY) {
+        V[i3 + 1] -= GRAV * dt;
+        x += V[i3] * dt; y += V[i3 + 1] * dt; z += V[i3 + 2] * dt;
+        // the sandbox walls: bounce back in
+        if (x < -lim) { x = -lim; V[i3] = Math.abs(V[i3]) * 0.3; } else if (x > lim) { x = lim; V[i3] = -Math.abs(V[i3]) * 0.3; }
+        if (z < -lim) { z = -lim; V[i3 + 2] = Math.abs(V[i3 + 2]) * 0.3; } else if (z > lim) { z = lim; V[i3 + 2] = -Math.abs(V[i3 + 2]) * 0.3; }
+        this.ang[i] += this.spin[i] * dt;
+        const g = s.heightAt(x, z);
+        if (y - this.r[i] * 0.6 < g) {
+          if (!this.bounced[i] && V[i3 + 1] < -2.4 && s.sample(s.w, x, z) < 0.02) {
+            // one hop: it skips off the sand and loses most of its speed
+            this.bounced[i] = 1;
+            y = g + this.r[i] * 0.6;
+            V[i3 + 1] *= -0.28; V[i3] *= 0.5; V[i3 + 2] *= 0.5; this.spin[i] *= 0.6;
+          } else {
+            P[i3] = x; P[i3 + 2] = z;
+            this.land(i, x, g, z);
+            y = P[i3 + 1];
+          }
+        }
+        if ((this.t[i] -= dt) <= 0 && this.st[i] === FLY) { this.deposit(x, z, this.vol[i], this.moist[i]); this.vol[i] = 0; this.kill(i); continue; }
+      } else if (st === ROLL) {
+        // roll down the slope: gravity along the ground, a lot of rolling friction
+        const gx = (s.heightAt(x + e, z) - s.heightAt(x - e, z)) / (2 * e);
+        const gz = (s.heightAt(x, z + e) - s.heightAt(x, z - e)) / (2 * e);
+        V[i3] += -gx * GRAV * 0.7 * dt; V[i3 + 2] += -gz * GRAV * 0.7 * dt;
+        const f = Math.max(0, 1 - 2.6 * dt);
+        V[i3] *= f; V[i3 + 2] *= f;
+        x = Math.max(-lim, Math.min(lim, x + V[i3] * dt)); z = Math.max(-lim, Math.min(lim, z + V[i3 + 2] * dt));
+        y = s.heightAt(x, z) + this.r[i] * 0.7;
+        const sp = Math.hypot(V[i3], V[i3 + 2]);
+        this.ang[i] += sp / this.r[i] * dt;
+        // rolling into water: it sinks
+        if (s.sample(s.w, x, z) > 0.02) { this.st[i] = REST; this.t[i] = 0.25; }
+        else if ((this.t[i] -= dt) <= 0) { this.st[i] = REST; this.t[i] = 0.35; }
+      } else {
+        // resting: it settles into the sand and disappears
+        const t = (this.t[i] -= dt);
+        if (t <= 0) { this.kill(i); continue; }
+        const k = t / 0.35;
+        scale *= 0.35 + 0.65 * k;
+        y -= this.r[i] * 0.8 * dt / 0.35;
+      }
+      P[i3] = x; P[i3 + 1] = y; P[i3 + 2] = z;
+      this._q.setFromAxisAngle(this._a.set(this.ax[i3], this.ax[i3 + 1], this.ax[i3 + 2]), this.ang[i]);
+      this._m.compose(this._pos.set(x, y, z), this._q, this._s.set(scale, scale * 0.85, scale));
+      this.mesh.setMatrixAt(i, this._m);
+      hi = i;
+    }
+    this.hi = hi;
+    this.mesh.count = hi + 1;
+    this.mesh.instanceMatrix.needsUpdate = true;
+    if (this.colorsDirty) { this.mesh.instanceColor.needsUpdate = true; this.colorsDirty = false; }
+    return this.alive > 0;
+  }
+}

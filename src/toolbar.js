@@ -1,0 +1,167 @@
+// The tool tray along the bottom: four hand tools, the tool size, a hold-to-reset button, and one button for every
+// machine, with big buttons for small fingers. A round handle at the bottom left tucks the tray away and brings it back.
+// Tapping a machine button selects it and brings the camera to it; tapping a machine in the world does the same.
+import { TRAY, HANDLE, HANDLE_UP } from './tbicons.js';
+const src = (svg) => 'data:image/svg+xml,' + encodeURIComponent(svg);
+
+const CSS = `
+#tools{position:fixed;left:calc(env(safe-area-inset-left,0px) + 92px);right:calc(env(safe-area-inset-right,0px) + 12px);
+  bottom:calc(env(safe-area-inset-bottom,0px) + 12px);z-index:5;display:flex;flex-direction:column;align-items:flex-start;gap:10px;
+  width:max-content;max-width:calc(100vw - 104px);padding:20px 14px 14px;border-radius:28px;
+  background:radial-gradient(circle at 20% 30%,rgba(255,255,255,.55) 0 2px,transparent 3px) 0 0/22px 22px,
+    radial-gradient(circle at 70% 80%,rgba(201,157,90,.28) 0 1.5px,transparent 2.5px) 0 0/17px 17px,linear-gradient(#fff3d6,#f3dca8);
+  border:4px solid #2a2118;box-shadow:0 7px 0 #2a2118,0 12px 24px rgba(0,0,0,.22);box-sizing:border-box;
+  font:700 12px ui-rounded,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:#2a2118;touch-action:manipulation;
+  -webkit-user-select:none;user-select:none;transition:transform .4s cubic-bezier(.5,1.6,.5,1), opacity .3s ease}
+#tools::before{content:"";position:absolute;left:14px;right:14px;top:5px;height:9px;border-radius:6px;border:2.5px solid #2a2118;
+  background:repeating-linear-gradient(-45deg,#ffc21a 0 9px,#2a2118 9px 18px)}
+#tools.tucked{transform:translateY(calc(100% + 40px));opacity:0;pointer-events:none}
+#tools.hide,#toolsHandle.hide{display:none}
+#tools .row{display:flex;align-items:center;gap:10px;max-width:100%}
+#tools button{all:unset;box-sizing:border-box;width:72px;height:72px;border-radius:22px;display:flex;align-items:center;justify-content:center;
+  cursor:pointer;border:3px solid #2a2118;position:relative;flex:0 0 auto;--c:#fff8ec;--d:#cdb68b;background:var(--c);
+  box-shadow:0 5px 0 var(--d),0 5px 0 2.5px #2a2118;margin-bottom:7px;transition:transform .12s ease, box-shadow .12s ease, background .2s}
+#tools button::after{content:"";position:absolute;left:8px;right:8px;top:4px;height:12px;border-radius:10px;background:rgba(255,255,255,.45);pointer-events:none}
+#tools button img{width:58px;height:58px;pointer-events:none;position:relative;z-index:1;transition:transform .2s cubic-bezier(.5,1.8,.5,1)}
+#tools button:active{transform:translateY(5px);box-shadow:0 0 0 var(--d),0 0 0 2.5px #2a2118}
+#tools button.t-shovel{--c:#ffc78a;--d:#d9822a}
+#tools button.t-push{--c:#ffb3a6;--d:#d65a4a}
+#tools button.t-bucket{--c:#b8e59a;--d:#5ea53f}
+#tools button.t-water{--c:#aedcf8;--d:#3f8fc4}
+#tools button.size{--c:#dcc8f6;--d:#9273c4}
+#tools button.on{--c:#ffd84d;--d:#d48a06;outline:4px solid #fff;outline-offset:3px}
+#tools button.on img{animation:tb-bob 1.8s ease-in-out infinite}
+@keyframes tb-bob{0%,100%{transform:translateY(0) rotate(0)}30%{transform:translateY(-3px) rotate(-4deg)}70%{transform:translateY(-1px) rotate(3deg)}}
+@media (prefers-reduced-motion:reduce){#tools button.on img{animation:none}}
+@media (hover:hover){#tools button:hover img{transform:scale(1.18) rotate(-4deg)}}
+#tools .sep{width:4px;height:56px;border-radius:3px;background:repeating-linear-gradient(#2a2118 0 6px,transparent 6px 11px);opacity:.35;margin:0 2px;flex:0 0 auto}
+#tools .size i{display:block;border-radius:50%;background:radial-gradient(circle at 35% 35%,#f3d9a8,#c99d5a);border:2.5px solid #2a2118;position:relative;z-index:1}
+#tools .machines{display:flex;gap:10px;overflow-x:auto;scrollbar-width:none;max-width:100%;padding:2px 2px 0}
+#tools .machines::-webkit-scrollbar{display:none}
+#tools .machines button{width:70px;height:70px}
+#tools .machines button img{width:60px;height:60px}
+#tools .machines button b{position:absolute;right:-5px;top:-6px;width:13px;height:13px;border-radius:50%;background:#ff9a1f;border:2.5px solid #2a2118;display:none;z-index:2;
+  box-shadow:0 0 0 0 rgba(255,154,31,.6);animation:tb-beacon 1.6s ease-in-out infinite}
+@keyframes tb-beacon{0%,100%{box-shadow:0 0 0 0 rgba(255,154,31,.55)}50%{box-shadow:0 0 0 6px rgba(255,154,31,0)}}
+#tools .machines button.awake b{display:block}
+#tools button.reset{--p:0;--c:#fff8ec;--d:#3f8a4c;background:conic-gradient(#7fd18f calc(var(--p)*1turn), var(--c) 0)}
+#toolsHandle{all:unset;position:fixed;left:calc(env(safe-area-inset-left,0px) + 12px);bottom:calc(env(safe-area-inset-bottom,0px) + 19px);z-index:6;
+  width:72px;height:72px;border-radius:50%;background:#ffd84d;border:4px solid #2a2118;box-shadow:0 6px 0 #2a2118,0 10px 18px rgba(0,0,0,.2);
+  display:flex;align-items:center;justify-content:center;cursor:pointer;touch-action:manipulation;box-sizing:border-box;transition:transform .12s ease, box-shadow .12s ease}
+#toolsHandle:active{transform:translateY(5px);box-shadow:0 1px 0 #2a2118}
+#toolsHandle img{width:52px;height:52px;pointer-events:none}
+.tooltip-excavate{position:fixed;transform:translate(-50%,-100%);background:#2a2118;color:#fff8ec;padding:10px 18px;border-radius:16px;z-index:7;
+  pointer-events:none;white-space:nowrap;font:800 22px ui-rounded,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;opacity:0;transition:opacity .15s;
+  box-shadow:0 6px 16px rgba(0,0,0,.25)}
+`;
+const HOLD = 1.2;   // seconds to hold the reset button, so a stray toddler tap never wipes the sandbox
+
+const TOOLS = [['shovel', 'Shovel: drag to scoop up sand, let go to drop it'], ['push', 'Push: drag to shove sand along'],
+  ['bucket', 'Bucket: drag to pour new sand, tap for a sand tower'], ['water', 'Water: drag or hold to pour water']];
+const SIZES = ['S', 'M', 'L', 'XL'];
+
+export class Toolbar {
+  constructor({ onTool, onMachine, onSize, onReset, tucked = false, onTuck }) {
+    const st = document.createElement('style'); st.textContent = CSS; document.head.appendChild(st);
+    this.el = document.createElement('div'); this.el.id = 'tools';
+    this.tip = document.createElement('div'); this.tip.className = 'tooltip-excavate';
+    // row 1: hand tools, size, reset. Row 2: every machine (scrolls sideways if the screen is narrow)
+    const row1 = document.createElement('div'); row1.className = 'row'; this.el.appendChild(row1);
+    this.buttons = new Map();
+    for (const [id, tip] of TOOLS) {
+      const b = this.button(TRAY[id], tip, () => onTool(id));
+      b.classList.add('t-' + id);
+      this.buttons.set(id, b); row1.appendChild(b);
+    }
+    this.sizeBtn = document.createElement('button'); this.sizeBtn.className = 'size';
+    this.sizeBtn.addEventListener('click', () => onSize());
+    this.hover(this.sizeBtn, 'Tool size ([ and ] keys)');
+    row1.appendChild(this.sizeBtn);
+    const sep = document.createElement('div'); sep.className = 'sep'; row1.appendChild(sep);
+    this.resetBtn = this.holdButton(onReset);
+    row1.appendChild(this.resetBtn);
+    this.mrow = document.createElement('div'); this.mrow.className = 'machines'; this.el.appendChild(this.mrow);
+    this.onMachine = onMachine;
+    this.machineButtons = new Map();
+    // the hide-away handle: tucks the whole tray down out of sight, and brings it back
+    this.handle = document.createElement('button'); this.handle.id = 'toolsHandle';
+    this.handle.innerHTML = `<img alt="" src="data:image/svg+xml,${encodeURIComponent(HANDLE)}">`;
+    this.handle.setAttribute('aria-label', 'Hide or show the tools');
+    this.handle.addEventListener('click', (e) => { e.preventDefault(); this.setTucked(!this.tucked); if (onTuck) onTuck(this.tucked); });
+    this.hover(this.handle, 'Hide or show the tools');
+    document.body.appendChild(this.el); document.body.appendChild(this.handle); document.body.appendChild(this.tip);
+    this.setTucked(tucked);
+    // touches on the bar never reach the sand
+    for (const el of [this.el, this.handle]) for (const t of ['pointerdown', 'touchstart', 'wheel']) el.addEventListener(t, (e) => e.stopPropagation(), { passive: true });
+  }
+
+  setTucked(v) {
+    this.tucked = !!v;
+    this.el.classList.toggle('tucked', this.tucked);
+    this.handle.classList.toggle('tucked', this.tucked);
+    const img = this.handle.querySelector && this.handle.querySelector('img');
+    if (img) img.src = src(this.tucked ? HANDLE_UP : HANDLE);
+    this.tip.style.opacity = 0;
+  }
+
+  // Reset only fires after a steady 1.2 s hold: a ring fills around the button while it is held.
+  holdButton(fn) {
+    const b = document.createElement('button'); b.className = 'reset';
+    b.innerHTML = `<img alt="" src="data:image/svg+xml,${encodeURIComponent(TRAY.reset)}">`;
+    b.setAttribute('aria-label', 'Hold to smooth the sand and start over');
+    this.hover(b, 'Hold to smooth the sand and start over');
+    let t0 = 0, raf = 0;
+    const stop = () => { cancelAnimationFrame(raf); raf = 0; t0 = 0; b.style.setProperty('--p', 0); };
+    const tick = (now) => {
+      const p = Math.min(1, (now - t0) / (HOLD * 1000));
+      b.style.setProperty('--p', p);
+      if (p >= 1) { stop(); fn(); return; }
+      raf = requestAnimationFrame(tick);
+    };
+    b.addEventListener('pointerdown', (e) => { if (raf) return; t0 = performance.now(); raf = requestAnimationFrame(tick); try { b.setPointerCapture(e.pointerId); } catch (err) { /* fine */ } });
+    for (const t of ['pointerup', 'pointercancel', 'lostpointercapture']) b.addEventListener(t, stop);
+    b.addEventListener('contextmenu', (e) => e.preventDefault());
+    return b;
+  }
+
+  button(svg, tip, fn) {
+    const b = document.createElement('button');
+    b.innerHTML = `<img alt="" src="data:image/svg+xml,${encodeURIComponent(svg)}"><b></b>`;
+    b.addEventListener('click', (e) => { e.preventDefault(); fn(); });
+    this.hover(b, tip);
+    return b;
+  }
+
+  hover(b, text) {
+    b.addEventListener('pointerenter', (e) => {
+      if (e.pointerType !== 'mouse') return;
+      const r = b.getBoundingClientRect();
+      this.tip.textContent = text; this.tip.style.left = (r.left + r.width / 2) + 'px'; this.tip.style.top = (r.top - 12) + 'px'; this.tip.style.opacity = 1;
+    });
+    b.addEventListener('pointerleave', () => { this.tip.style.opacity = 0; });
+  }
+
+  setMachines(list) {
+    this.mrow.innerHTML = ''; this.machineButtons.clear();
+    for (const m of list) {
+      const b = this.button(TRAY[m.kind] || TRAY.excavator, m.label, () => this.onMachine(m));
+      this.machineButtons.set(m, b); this.mrow.appendChild(b);
+    }
+  }
+
+  // sel: a tool id string or a machine
+  show(sel, size) {
+    for (const [id, b] of this.buttons) b.classList.toggle('on', sel === id);
+    for (const [m, b] of this.machineButtons) {
+      b.classList.toggle('on', sel === m);
+      b.classList.toggle('awake', m.isAwake());
+      if (sel === m && b.scrollIntoView) b.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+    const px = { S: 14, M: 22, L: 32, XL: 44 }[size] || 22;
+    this.sizeBtn.innerHTML = `<i style="width:${px}px;height:${px}px"></i>`;
+  }
+
+  refreshAwake() { for (const [m, b] of this.machineButtons) b.classList.toggle('awake', m.isAwake()); }
+  setVisible(v) { this.el.classList.toggle('hide', !v); this.handle.classList.toggle('hide', !v); }
+  static nextSize(cur) { return SIZES[(SIZES.indexOf(cur) + 1) % SIZES.length]; }
+}

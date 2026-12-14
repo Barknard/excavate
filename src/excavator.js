@@ -1,0 +1,1096 @@
+// The excavator: a detailed cartoon model, rigged boom, stick and bucket, and the little machine brain
+// that wakes up, drives, digs one scoop at a time, dumps beside itself and goes back to sleep.
+import * as THREE from 'three';
+import { Beacon } from './beacon.js';
+import { Ride, wade, trackSag, sagAt, SAG_N } from './ride.js';
+import { toon, PartBuilder, addOutlineNormals, outlineMaterial, hazardTexture, grilleTexture, glassTexture } from './toon.js';
+
+const YELLOW = 0xf2b705, YELLOW_DK = 0xd99a00, DARK = 0x3a3e45, BLACK = 0x1f2124, STEEL = 0xd7dce3, RED = 0xc8452f;
+
+const L1 = 2.7;   // boom pin to pin
+const L2 = 1.7;   // stick pin to bucket pin
+const P0 = new THREE.Vector3(-0.1, 0.95, 0.85); // boom foot pin, in the upper body's frame
+const UPPER_Y = 0.68;
+const TRACK_X = 0.95, TRACK_R = 0.3, TRACK_A = 1.28;
+const CAPACITY = 46; // bucket volume in sand-cell units (a big, satisfying scoop)
+const TEETH = new THREE.Vector3(0, -0.15, 0.95);   // tooth tips, bucket frame
+const CUTTER = new THREE.Vector3(0, -0.05, 0.55);  // middle of the bucket mouth, bucket frame
+const BUCKET_BACK = new THREE.Vector3(0, 0.05, 0.1); // back of the bucket shell, bucket frame
+
+const ease = (t) => t < 0 ? 0 : t > 1 ? 1 : t * t * (3 - 2 * t);
+const lerp = (a, b, t) => a + (b - a) * t;
+const wrapAngle = (a) => { while (a > Math.PI) a -= Math.PI * 2; while (a < -Math.PI) a += Math.PI * 2; return a; };
+const lerpAngle = (a, b, t) => a + wrapAngle(b - a) * t;
+
+// ---------- geometry helpers ----------
+function rbox(w, h, d, r = 0.04) {
+  const s = new THREE.Shape();
+  const x = -w / 2 + r, y = -h / 2 + r, W = w - 2 * r, H = h - 2 * r;
+  s.moveTo(x, y); s.lineTo(x + W, y); s.lineTo(x + W, y + H); s.lineTo(x, y + H); s.lineTo(x, y);
+  const g = new THREE.ExtrudeGeometry(s, { depth: Math.max(0.001, d - 2 * r), bevelEnabled: true, bevelThickness: r, bevelSize: r, bevelSegments: 2, curveSegments: 4 });
+  g.translate(0, 0, -(d - 2 * r) / 2);
+  return g;
+}
+const box = (w, h, d) => new THREE.BoxGeometry(w, h, d);
+const cyl = (r, h, seg = 16, r2) => new THREE.CylinderGeometry(r2 ?? r, r, h, seg);
+// profile in (z,y) extruded across x, centred on x
+function profile(points, width) {
+  const s = new THREE.Shape(points.map(([z, y]) => new THREE.Vector2(z, y)));
+  const g = new THREE.ExtrudeGeometry(s, { depth: width, bevelEnabled: true, bevelThickness: 0.015, bevelSize: 0.015, bevelSegments: 1, curveSegments: 6 });
+  g.translate(0, 0, -width / 2);
+  g.rotateY(-Math.PI / 2); // shape x -> z, extrude z -> x
+  return g;
+}
+function tube(points, r) {
+  const c = new THREE.CatmullRomCurve3(points.map((p) => new THREE.Vector3(...p)));
+  return new THREE.TubeGeometry(c, 24, r, 6, false);
+}
+// a cylinder lying along x
+const pin = (r, len) => cyl(r, len, 12).rotateZ(Math.PI / 2);
+
+class Ram {
+  // hydraulic cylinder between two moving points: yellow barrel and a shiny rod
+  constructor(parent, mats, rBarrel, barrelLen) {
+    this.group = new THREE.Group();
+    parent.add(this.group);
+    this.barrelLen = barrelLen;
+    const pb = new PartBuilder();
+    pb.add(cyl(rBarrel, barrelLen, 14).rotateX(Math.PI / 2).translate(0, 0, barrelLen / 2), mats.yellow);
+    pb.add(cyl(rBarrel * 1.2, 0.08, 14).rotateX(Math.PI / 2).translate(0, 0, barrelLen - 0.04), mats.dark);
+    pb.add(cyl(rBarrel * 1.15, 0.12, 12).rotateX(Math.PI / 2).translate(0, 0, 0.02), mats.dark);
+    pb.build(this.group, { thickness: 0.016 });
+    this.rod = new THREE.Group();
+    this.group.add(this.rod);
+    const rp = new PartBuilder();
+    rp.add(cyl(rBarrel * 0.55, 1, 12).rotateX(Math.PI / 2).translate(0, 0, 0.5), mats.steel);
+    rp.build(this.rod, { thickness: 0.012 });
+    this.rodEnd = new THREE.Group();
+    this.group.add(this.rodEnd);
+    const ep = new PartBuilder();
+    ep.add(cyl(rBarrel * 0.9, 0.1, 12).rotateX(Math.PI / 2), mats.dark);
+    ep.build(this.rodEnd, { thickness: 0.012 });
+  }
+  set(a, b) { // a, b in the group's parent frame
+    const d = new THREE.Vector3().subVectors(b, a);
+    const len = d.length();
+    this.group.position.copy(a);
+    this.group.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), d.multiplyScalar(1 / Math.max(1e-6, len)));
+    const rodLen = Math.max(0.05, len - this.barrelLen * 0.85);
+    this.rod.position.z = len - rodLen;
+    this.rod.scale.set(1, 1, rodLen);
+    this.rodEnd.position.z = len - 0.03;
+  }
+}
+
+class Bar {
+  // a rigid link drawn between two points (the bucket's dog-bone link)
+  constructor(parent, mat, w, h) {
+    this.mesh = new THREE.Group();
+    parent.add(this.mesh);
+    const pb = new PartBuilder();
+    pb.add(box(w, h, 1).translate(0, 0, 0.5), mat);
+    pb.build(this.mesh, { thickness: 0.012 });
+  }
+  set(a, b) {
+    const d = new THREE.Vector3().subVectors(b, a);
+    const len = d.length();
+    this.mesh.position.copy(a);
+    this.mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), d.multiplyScalar(1 / Math.max(1e-6, len)));
+    this.mesh.scale.set(1, 1, len);
+  }
+}
+
+export class Excavator {
+  constructor({ sand, audio, particles, home, terrain }) {
+    this.terrain = terrain || null;
+    // shared machine API (see vehicles.js)
+    this.kind = 'excavator'; this.label = 'Excavator'; this.action = 'dig';
+    this.radius = 2.0; this.halfSize = { x: 1.45, y: 2.25, z: 2.0 }; this.boxOffset = { x: 0, y: 0, z: 0.1 };
+    this.selected = false; this.fleet = null; this.feedsTrucks = true;
+    this.orders = [];        // dig spots waiting their turn (taps and marked areas)
+    this.keepClear = null;   // a marked area: never dump sand back into it
+    this.strain = 0;
+    this.printAcc = [0, 0];
+    this.sand = sand;
+    this.audio = audio;
+    this.particles = particles;
+    this.root = new THREE.Group();
+    this.trackOffset = [0, 0];
+    this.buildModel();
+    this.home = home || { x: 0.6, z: 0.4, heading: -0.7 };
+    this.root.position.set(this.home.x, 0, this.home.z);
+    this.heading = this.home.heading;
+    this.pitch = 0; this.roll = 0;
+    this.trackOffset = [0, 0];
+    this.sag = [new Float32Array(SAG_N), new Float32Array(SAG_N)];
+    this.sinkY = 0; this.grip = 1; this.climb = 0;
+    this.state = 'asleep';
+    this.t = 0;
+    this.load = 0; this.loadMoist = 0;
+    this.target = null;      // world point the child tapped
+    this.queued = null;      // newest tap while busy
+    this.idle = 0;
+    this.lights = 0;         // 0..1
+    this.engine = 0;         // 0 off .. 1 running
+    this.rpm = 0;
+    this.shake = 0;
+    this.side = 1;
+    this.parkWanted = false;
+    this.parked = false;
+    this.prevAngles = null;
+    this.hyd = 0;
+    // pose of the arm, expressed in the lower body's frame
+    this.pose = { swing: 0, r: 2.65, y: 0.4, th: -2.0 };
+    this.restPose();
+    this.placeOnGround(1);
+    this.applyPose();
+  }
+
+  // ======================= model =======================
+  buildModel() {
+    const hazard = hazardTexture(), grille = grilleTexture(), glass = glassTexture();
+    const m = this.mats = {
+      yellow: toon(YELLOW), yellowDk: toon(YELLOW_DK), dark: toon(DARK), black: toon(BLACK), steel: toon(STEEL),
+      red: toon(RED), hazard: toon(0xffffff, { map: hazard }), grille: toon(0xffffff, { map: grille }),
+      glass: toon(0xffffff, { map: glass }), rubber: toon(0x2b2d30),
+      light: new THREE.MeshBasicMaterial({ color: 0x6d6a5c }),
+      beacon: new THREE.MeshBasicMaterial({ color: 0x8a5a1a }),
+      sand: toon(0xe3c286),
+    };
+
+    // ----- lower body (tracks, frame) -----
+    this.lower = new THREE.Group();
+    this.root.add(this.lower);
+    const lo = new PartBuilder();
+    for (const sx of [-1, 1]) {
+      const x = sx * TRACK_X;
+      lo.add(rbox(0.34, 0.34, TRACK_A * 2 + 0.1, 0.05), m.yellow, x, TRACK_R, 0);           // track frame
+      lo.add(box(0.36, 0.06, 0.5), m.yellowDk, x, TRACK_R + 0.18, -0.4);                      // frame top plate
+      lo.add(box(0.05, 0.08, 0.28), m.dark, x + sx * 0.2, TRACK_R + 0.02, 0.55);                // step
+      lo.add(box(0.05, 0.08, 0.28), m.dark, x + sx * 0.2, TRACK_R + 0.02, -0.55);
+      // bottom rollers and top carrier roller
+      for (const z of [-0.84, -0.28, 0.28, 0.84]) lo.add(pin(0.1, 0.4), m.dark, x, 0.18, z);
+      lo.add(pin(0.085, 0.38), m.dark, x, TRACK_R * 2 - 0.15, 0);
+      // track guards
+      lo.add(box(0.06, 0.12, TRACK_A * 1.7), m.dark, x + sx * 0.18, 0.2, 0);
+    }
+    lo.add(rbox(1.4, 0.32, 1.35, 0.06), m.yellow, 0, 0.42, 0);   // car body
+    lo.add(box(1.0, 0.1, 0.5), m.dark, 0, 0.22, 0);
+    lo.add(cyl(0.74, 0.12, 28), m.dark, 0, 0.62, 0);             // swing ring
+    lo.add(cyl(0.66, 0.06, 28), m.steel, 0, 0.69, 0);
+    lo.build(this.lower);
+
+    // sprockets (rear) and idlers (front) turn with the tracks
+    this.wheels = [];
+    for (const sx of [-1, 1]) {
+      const spr = new THREE.Group();
+      spr.position.set(sx * TRACK_X, TRACK_R, -TRACK_A);
+      const sp = new PartBuilder();
+      sp.add(pin(0.24, 0.3), m.dark);
+      sp.add(pin(0.12, 0.34), m.steel);
+      for (let k = 0; k < 10; k++) {
+        const a = k / 10 * Math.PI * 2;
+        sp.add(box(0.28, 0.07, 0.07), m.dark, 0, Math.cos(a) * 0.26, Math.sin(a) * 0.26, -a);
+      }
+      for (let k = 0; k < 6; k++) { const a = k / 6 * Math.PI * 2; sp.add(pin(0.025, 0.36), m.steel, 0, Math.cos(a) * 0.08, Math.sin(a) * 0.08); }
+      sp.build(spr, { thickness: 0.014 });
+      this.lower.add(spr);
+      const idl = new THREE.Group();
+      idl.position.set(sx * TRACK_X, TRACK_R, TRACK_A);
+      const ip = new PartBuilder();
+      ip.add(pin(0.26, 0.28), m.dark);
+      ip.add(pin(0.2, 0.32), m.black);
+      ip.add(pin(0.08, 0.36), m.steel);
+      for (let k = 0; k < 4; k++) { const a = k / 4 * Math.PI * 2; ip.add(box(0.33, 0.05, 0.05), m.dark, 0, Math.cos(a) * 0.14, Math.sin(a) * 0.14, -a); }
+      ip.build(idl, { thickness: 0.014 });
+      this.lower.add(idl);
+      this.wheels.push(spr, idl);
+    }
+
+    // track shoes: instanced plates running round the loop
+    const shoe = new PartBuilder();
+    shoe.add(box(0.58, 0.07, 0.17), m.black);
+    shoe.add(box(0.58, 0.05, 0.035), m.black, 0, -0.05, 0.03);
+    shoe.add(box(0.06, 0.05, 0.1), m.dark, 0.12, 0.05, 0);
+    shoe.add(box(0.06, 0.05, 0.1), m.dark, -0.12, 0.05, 0);
+    const shoeGroup = new THREE.Group();
+    shoe.build(shoeGroup, { thickness: 0.012, shadows: false });
+    this.perim = 4 * TRACK_A + 2 * Math.PI * TRACK_R;
+    this.shoeCount = Math.round(this.perim / 0.19);
+    this.shoes = [];
+    for (const sx of [-1, 1]) {
+      const meshes = [];
+      for (const child of shoeGroup.children) {
+        const im = new THREE.InstancedMesh(child.geometry, child.material, this.shoeCount);
+        im.castShadow = !(child.material instanceof THREE.MeshBasicMaterial);
+        im.frustumCulled = false;
+        this.lower.add(im);
+        meshes.push(im);
+      }
+      this.shoes.push({ x: sx * TRACK_X, meshes });
+    }
+    this.layoutShoes();
+
+    // ----- upper body (house, cab, counterweight) -----
+    this.upper = new THREE.Group();
+    this.upper.position.y = UPPER_Y;
+    this.lower.add(this.upper);
+    const up = new PartBuilder();
+    up.add(rbox(2.3, 0.62, 2.2, 0.07), m.yellow, 0, 0.31, -0.15);                    // deck
+    up.add(rbox(2.34, 0.78, 0.42, 0.12), m.yellow, 0, 0.42, -1.38);                   // counterweight
+    up.add(box(2.1, 0.24, 0.02), m.hazard, 0, 0.5, -1.6, 0, 0, 0, false);              // hazard stripes on the back
+    up.add(box(2.3, 0.05, 0.4), m.dark, 0, 0.82, -1.38);
+    up.add(rbox(1.15, 0.26, 1.4, 0.06), m.yellow, -0.58, 0.74, -0.5);                 // engine hood
+    up.add(box(0.02, 0.28, 0.75), m.grille, -1.16, 0.36, -0.55, 0, 0, 0, false);       // side grille
+    up.add(box(0.7, 0.02, 0.45), m.grille, -0.6, 0.875, -0.7, 0, 0, 0, false);         // hood grille
+    up.add(box(0.02, 0.28, 0.5), m.grille, 1.16, 0.36, -0.75, 0, 0, 0, false);         // other side grille
+    up.add(box(0.6, 0.02, 0.32), m.dark, -0.62, 0.62, 0.62);                            // walkway
+    // exhaust stack with muffler and a bent cap
+    up.add(rbox(0.28, 0.16, 0.36, 0.04), m.dark, -0.75, 0.94, -0.75);
+    up.add(cyl(0.055, 0.5), m.dark, -0.75, 1.2, -0.75);
+    up.add(cyl(0.065, 0.14), m.black, -0.75, 1.47, -0.72, 0.5, 0, 0);
+    // handrails along the hood
+    for (const z of [-1.1, -0.45, 0.15]) up.add(cyl(0.022, 0.34, 8), m.yellowDk, -1.08, 1.0, z);
+    up.add(cyl(0.022, 1.3, 8).rotateX(Math.PI / 2), m.yellowDk, -1.08, 1.17, -0.475);
+    // boom foot brackets
+    up.add(box(0.12, 0.5, 0.55), m.yellow, P0.x + 0.26, 0.72, 0.78);
+    up.add(box(0.12, 0.5, 0.55), m.yellow, P0.x - 0.26, 0.72, 0.78);
+    up.add(pin(0.08, 0.68), m.steel, P0.x, P0.y, P0.z);
+    // cab
+    const cx = 0.66, cz = 0.4;
+    up.add(rbox(0.96, 0.32, 1.12, 0.05), m.yellow, cx, 0.78, cz);                     // cab base
+    up.add(box(0.9, 1.0, 1.06), m.dark, cx, 1.42, cz);                                // cab shell (dark inside)
+    up.add(box(0.8, 0.86, 0.02), m.glass, cx, 1.44, cz + 0.535, 0, 0, 0, false);        // front glass
+    up.add(box(0.02, 0.86, 0.95), m.glass, cx + 0.455, 1.44, cz, 0, 0, 0, false);        // left glass
+    up.add(box(0.02, 0.86, 0.7), m.glass, cx - 0.455, 1.44, cz + 0.12, 0, 0, 0, false);  // right glass
+    up.add(box(0.8, 0.6, 0.02), m.glass, cx, 1.55, cz - 0.535, 0, 0, 0, false);         // back glass
+    for (const [px, pz] of [[0.46, 0.54], [-0.46, 0.54], [0.46, -0.54], [-0.46, -0.54]])
+      up.add(box(0.07, 1.04, 0.07), m.yellow, cx + px, 1.42, cz + pz);                   // pillars
+    up.add(box(0.06, 0.06, 1.06), m.yellow, cx + 0.46, 1.0, cz);                         // door sill
+    up.add(rbox(1.04, 0.09, 1.2, 0.035), m.yellow, cx, 1.96, cz);                        // roof
+    up.add(box(0.98, 0.03, 0.2), m.dark, cx, 1.98, cz + 0.68, 0.25, 0, 0);               // sun visor
+    up.add(box(0.012, 0.5, 0.012), m.black, cx + 0.1, 1.38, cz + 0.55, 0, 0, 0.5, false); // wiper
+    up.add(box(0.012, 0.012, 0.18), m.black, cx + 0.47, 1.4, cz + 0.2);                  // door handle
+    // seat and operator controls seen through the glass
+    up.add(rbox(0.36, 0.42, 0.12, 0.04), m.black, cx, 1.22, cz - 0.3);
+    up.add(box(0.05, 0.18, 0.05), m.black, cx + 0.22, 1.12, cz + 0.05);
+    up.add(box(0.05, 0.18, 0.05), m.black, cx - 0.22, 1.12, cz + 0.05);
+    // mirror on a stalk
+    up.add(cyl(0.015, 0.5, 6), m.dark, cx + 0.58, 1.3, cz + 0.6);
+    up.add(rbox(0.04, 0.2, 0.14, 0.015), m.dark, cx + 0.6, 1.58, cz + 0.6);
+    up.add(box(0.012, 0.16, 0.1), m.glass, cx + 0.625, 1.58, cz + 0.6, 0, 0, 0, false);
+    // grab handle and steps to the cab
+    up.add(cyl(0.018, 0.6, 8), m.yellowDk, cx + 0.53, 1.25, cz + 0.45);
+    up.add(box(0.28, 0.03, 0.18), m.dark, cx + 0.3, 0.6, cz + 0.68);
+    // beacon base
+    up.add(cyl(0.08, 0.05, 12), m.dark, cx + 0.25, 2.03, cz - 0.3);
+    // work light housings on the roof
+    up.add(rbox(0.16, 0.12, 0.1, 0.02), m.dark, cx - 0.32, 2.06, cz + 0.55);
+    up.add(rbox(0.16, 0.12, 0.1, 0.02), m.dark, cx + 0.32, 2.06, cz + 0.55);
+    up.build(this.upper);
+
+    // lights that switch on when the digger wakes
+    const lightGeo = box(0.12, 0.08, 0.02);
+    for (const lx of [cx - 0.32, cx + 0.32]) {
+      const l = new THREE.Mesh(lightGeo, m.light);
+      l.position.set(lx, 2.06, cz + 0.61);
+      this.upper.add(l);
+    }
+    this.beacon = new Beacon({ dotTexture: this.particles.dotTexture, drop: 2.05 });
+    this.beacon.group.position.set(cx + 0.25, 2.055, cz - 0.3);
+    this.upper.add(this.beacon.group);
+    this.exhaustTip = new THREE.Object3D();
+    this.exhaustTip.position.set(-0.75, 1.56, -0.68);
+    this.upper.add(this.exhaustTip);
+
+    // soft glows (only visible when the lights are on)
+    const glowTex = this.particles.dotTexture;
+    this.glows = [];
+    for (const [gx, gy, gz, c, s] of [[cx - 0.32, 2.06, cz + 0.66, 0xfff2c0, 0.55], [cx + 0.32, 2.06, cz + 0.66, 0xfff2c0, 0.55], [cx + 0.25, 2.1, cz - 0.3, 0xffa531, 0.5]]) {
+      const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, color: c, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending }));
+      sp.scale.set(s, s, s);
+      sp.position.set(gx, gy, gz);
+      this.upper.add(sp);
+      this.glows.push(sp);
+    }
+
+    // ----- boom -----
+    this.boom = new THREE.Group();
+    this.boom.position.copy(P0);
+    this.upper.add(this.boom);
+    const bm = new PartBuilder();
+    bm.add(profile([[-0.22, -0.14], [0.35, -0.12], [1.2, 0.16], [L1 - 0.15, -0.16], [L1 + 0.16, -0.06], [L1 + 0.16, 0.16], [L1 - 0.22, 0.2], [1.36, 0.6], [0.25, 0.28], [-0.22, 0.14]], 0.34), m.yellow);
+    bm.add(profile([[1.0, 0.52], [1.5, 0.66], [1.62, 0.56], [1.2, 0.45]], 0.42), m.yellow);   // stick-ram lug
+    bm.add(profile([[0.95, 0.06], [1.3, 0.12], [1.28, -0.08], [1.0, -0.12]], 0.5), m.yellow); // boom-ram lug
+    bm.add(pin(0.075, 0.46), m.steel, 0, 0, L1);
+    bm.add(pin(0.06, 0.58), m.steel, 0, 0.0, 1.15);
+    bm.add(pin(0.06, 0.48), m.steel, 0, 0.6, 1.45);
+    // hydraulic hoses running along the boom
+    for (const hx of [-0.07, 0.07]) bm.add(tube([[hx, 0.2, 0.1], [hx, 0.38, 0.6], [hx, 0.66, 1.3], [hx, 0.5, 2.0], [hx, 0.27, L1 - 0.1]], 0.028), m.black);
+    bm.add(rbox(0.14, 0.1, 0.12, 0.02), m.dark, 0, 0.62, 1.15);                // boom work light
+    bm.build(this.boom);
+
+    // ----- stick -----
+    this.stick = new THREE.Group();
+    this.stick.position.set(0, 0, L1);
+    this.boom.add(this.stick);
+    const st = new PartBuilder();
+    st.add(profile([[-0.46, 0.06], [-0.32, 0.27], [0.35, 0.17], [L2 + 0.07, 0.08], [L2 + 0.07, -0.1], [L2 - 0.25, -0.15], [0.25, -0.18], [-0.38, -0.1]], 0.26), m.yellow);
+    st.add(pin(0.065, 0.4), m.steel, 0, 0, L2);
+    st.add(pin(0.05, 0.36), m.steel, 0, 0.2, -0.38);
+    st.add(pin(0.05, 0.36), m.steel, 0, 0.22, 0.25);
+    st.add(pin(0.05, 0.36), m.steel, 0, 0.08, L2 - 0.28);
+    for (const hx of [-0.05, 0.05]) st.add(tube([[hx, 0.3, -0.3], [hx, 0.25, 0.2], [hx, 0.2, 0.9], [hx, 0.16, L2 - 0.4]], 0.022), m.black);
+    st.build(this.stick);
+
+    // ----- bucket -----
+    this.bucket = new THREE.Group();
+    this.bucket.position.set(0, 0, L2);
+    this.stick.add(this.bucket);
+    const bk = new PartBuilder();
+    const shell = [[-0.08, 0.06], [0.03, 0.3], [0.25, 0.48], [0.52, 0.48], [0.74, 0.32], [0.86, 0.06], [0.9, -0.04]];
+    const cxs = 0.42, cys = 0.18;
+    const inner = shell.map(([z, y]) => [cxs + (z - cxs) * 0.9, cys + (y - cys) * 0.88]).reverse();
+    bk.add(profile([...shell, ...inner], 0.74), m.yellow);
+    for (const sx of [-1, 1]) bk.add(profile([...shell, [0.9, -0.06], [-0.08, -0.06]], 0.035), m.yellowDk, sx * 0.385, 0, 0);
+    bk.add(profile([[0.84, -0.02], [0.95, -0.1], [0.92, -0.14], [0.8, -0.06]], 0.8), m.dark);       // cutting edge
+    for (let k = 0; k < 5; k++) {
+      const tx = -0.3 + k * 0.15;
+      const tooth = cyl(0.045, 0.16, 8, 0.012).rotateX(Math.PI / 2 + 1.19);
+      bk.add(tooth, m.steel, tx, -0.1, 0.92);
+    }
+    for (const sx of [-1, 1]) {
+      bk.add(box(0.05, 0.3, 0.26), m.yellowDk, sx * 0.15, 0.12, 0.0);   // ears
+    }
+    bk.add(pin(0.055, 0.42), m.steel, 0, 0, 0);
+    bk.add(pin(0.045, 0.42), m.steel, 0, 0.32, -0.05);
+    bk.build(this.bucket);
+    // sand carried in the bucket
+    this.loadMesh = new THREE.Mesh(new THREE.SphereGeometry(0.34, 14, 10), m.sand);
+    this.loadMesh.position.set(0, 0.02, 0.42);
+    this.loadMesh.visible = false;
+    this.loadMesh.castShadow = true;
+    this.bucket.add(this.loadMesh);
+
+    // ----- hydraulic rams -----
+    this.boomRams = [new Ram(this.upper, m, 0.09, 1.05), new Ram(this.upper, m, 0.09, 1.05)];
+    this.stickRam = new Ram(this.boom, m, 0.085, 1.2);
+    this.bucketRam = new Ram(this.stick, m, 0.07, 0.85);
+    this.link = new Bar(this.stick, m.dark, 0.08, 0.06);
+
+    this.tmp = { a: new THREE.Vector3(), b: new THREE.Vector3(), c: new THREE.Vector3() };
+  }
+
+  layoutShoes() {
+    const dummy = this.dummy || (this.dummy = new THREE.Object3D());
+    const P = this.perim, A = TRACK_A, R = TRACK_R;
+    for (let t = 0; t < 2; t++) {
+      const { x, meshes } = this.shoes[t];
+      const off = this.trackOffset[t];
+      for (let i = 0; i < this.shoeCount; i++) {
+        let s = ((i / this.shoeCount) * P + off) % P;
+        if (s < 0) s += P;
+        let y, z, ang;
+        if (s < 2 * A) { z = A - s; y = 0.035 + (this.sag ? sagAt(this.sag[t], z, A) : 0); ang = 0; }   // bottom run, front to back
+        else if (s < 2 * A + Math.PI * R) { const a = (s - 2 * A) / R; z = -A - Math.sin(a) * R; y = R - Math.cos(a) * R + 0.035 * Math.cos(a); ang = -a; } // rear wrap
+        else if (s < 4 * A + Math.PI * R) { z = -A + (s - 2 * A - Math.PI * R); y = 2 * R - 0.035; ang = -Math.PI; } // top run
+        else { const a = (s - 4 * A - Math.PI * R) / R; z = A + Math.sin(a) * R; y = R + Math.cos(a) * R - 0.035 * Math.cos(a); ang = -Math.PI - a; } // front wrap
+        dummy.position.set(x, y, z);
+        dummy.rotation.set(ang, 0, 0);
+        dummy.updateMatrix();
+        for (const im of meshes) im.setMatrixAt(i, dummy.matrix);
+      }
+      for (const im of meshes) im.instanceMatrix.needsUpdate = true;
+    }
+    for (let k = 0; k < this.wheels.length; k++) {
+      const side = k < 2 ? 0 : 1;
+      const r = k % 2 === 0 ? 0.26 : 0.26;
+      this.wheels[k].rotation.x = this.trackOffset[side] / r;
+    }
+  }
+
+  // ======================= helpers =======================
+  ground(x, z) { return this.sand.inside(x, z) ? this.sand.heightAt(x, z) : 0; }
+
+  restPose() {
+    // bucket resting on the sand in front of the tracks
+    this.pose.swing = 0; this.pose.r = 2.75; this.pose.th = -2.1;
+    this.pose.y = -UPPER_Y + 0.25;
+  }
+
+  // world point -> (swing, r, y) in the lower body's frame
+  toLowerPolar(world) {
+    const v = this.lower.worldToLocal(world.clone());
+    return { swing: Math.atan2(v.x, v.z), r: Math.hypot(v.x, v.z), y: v.y - UPPER_Y };
+  }
+  worldAtPolar(swing, r, y) {
+    return this.lower.localToWorld(new THREE.Vector3(Math.sin(swing) * r, y + UPPER_Y, Math.cos(swing) * r));
+  }
+
+  // two-joint reach: wrist at radius r and height y (upper frame) -> boom, stick angles
+  solveArm(r, y) {
+    const dz = r - P0.z, dy = y - P0.y;
+    let D = Math.hypot(dz, dy);
+    const Dmin = Math.abs(L1 - L2) + 0.1, Dmax = L1 + L2 - 0.02;
+    const k = D < Dmin ? Dmin / D : D > Dmax ? Dmax / D : 1;
+    const tz = dz * k, ty = dy * k;
+    D = Math.hypot(tz, ty);
+    const base = Math.atan2(ty, tz);
+    const c = Math.min(1, Math.max(-1, (L1 * L1 + D * D - L2 * L2) / (2 * L1 * D)));
+    const a1 = base + Math.acos(c);
+    const ex = L1 * Math.cos(a1), ey = L1 * Math.sin(a1);
+    const s = Math.atan2(ty - ey, tz - ex);
+    return [a1, s];
+  }
+
+  applyPose(measure = true) {
+    const p = this.pose;
+    this.upper.rotation.y = p.swing;
+    const [a1, s] = this.solveArm(p.r, p.y);
+    this.boom.rotation.x = -a1;
+    this.stick.rotation.x = -(s - a1);
+    this.bucket.rotation.x = -(p.th - s);
+    const angles = [p.swing, a1, s - a1, p.th - s];
+    if (measure && this.prevAngles) {
+      let sp = 0;
+      for (let q = 0; q < 4; q++) sp += Math.abs(angles[q] - this.prevAngles[q]);
+      this.jointSpeed = sp;
+    }
+    if (measure) this.prevAngles = angles;
+    // rams follow their pins
+    this.upper.updateMatrixWorld(true);
+    const { a, b } = this.tmp;
+    for (let q = 0; q < 2; q++) {
+      const sx = q ? 0.22 : -0.22;
+      a.set(P0.x + sx, 0.55, 1.28);
+      b.set(sx, 0.0, 1.15);
+      this.boom.localToWorld(b); this.upper.worldToLocal(b);
+      this.boomRams[q].set(a, b);
+    }
+    a.set(0, 0.6, 1.45);
+    b.set(0, 0.2, -0.38);
+    this.stick.localToWorld(b); this.boom.worldToLocal(b);
+    this.stickRam.set(a, b);
+    a.set(0, 0.22, 0.25);
+    b.set(0, 0.32, -0.05);
+    this.bucket.localToWorld(b); this.stick.worldToLocal(b);
+    this.bucketRam.set(a, b);
+    this.link.set(new THREE.Vector3(0, 0.08, L2 - 0.28), b);
+  }
+
+  // clipping guard: if the bucket teeth or the stick end would be inside the sand, raise the arm until they clear it
+  keepBucketAbove() {
+    this.upper.updateMatrixWorld(true);
+    let lift = 0;
+    for (const q of [TEETH, CUTTER, BUCKET_BACK]) {
+      const w = this.pointOnBucket(q);
+      const g = this.sand.inside(w.x, w.z) ? this.ground(w.x, w.z) : 0;
+      lift = Math.max(lift, g + 0.06 - w.y);
+    }
+    if (lift > 0.001) {
+      this.pose.y += lift;
+      this.applyPose(false);
+      this.upper.updateMatrixWorld(true);
+    }
+  }
+
+  pointOnBucket(local) {
+    return this.bucket.localToWorld(local.clone());
+  }
+
+  // sits on the sand through a soft suspension (ride.js): k >= 1 jumps straight there, otherwise it springs there
+  placeOnGround(k) {
+    const ps = this.root.position;
+    if (!this.ride) { this.ride = new Ride(1.25, TRACK_X, { samples: 5, freq: 2.2, damp: 0.4 }); this.groundFn = (x, z) => this.ground(x, z); }
+    const R = this.ride;
+    R.aim(this.groundFn, ps.x, ps.z, this.heading);
+    if (k >= 1) R.snap(); else { R.step(this.dt || 1 / 60); this.rideMoved = true; }
+    // wide tracks hardly sink: a little in soaked sand
+    const m = this.sand.inside(ps.x, ps.z) ? this.sand.sample(this.sand.m, ps.x, ps.z) : 0;
+    const kk = k >= 1 ? 1 : Math.min(1, (this.dt || 1 / 60) * 6);
+    this.sinkY = (this.sinkY || 0) + (m * 0.05 - (this.sinkY || 0)) * kk;
+    ps.y = R.y - this.sinkY; this.pitch = R.pitch; this.roll = R.roll;
+    this.root.rotation.set(this.pitch, this.heading, this.roll, 'YXZ');
+    // the bottom run of each track droops into hollows between its rollers
+    if (this.sag && trackSag(this, this.sag, TRACK_X, TRACK_A, k >= 1 ? 1 : Math.min(1, (this.dt || 1 / 60) * 12))) this.layoutShoes();
+  }
+
+  // uphill is slow, downhill a touch quicker, soaked sand drags a little (tracks spread the weight, so less than tyres)
+  feelTraction(dir) {
+    const ps = this.root.position, sand = this.sand, inside = sand.inside(ps.x, ps.z);
+    const m = inside ? sand.sample(sand.m, ps.x, ps.z) : 0, w = inside ? sand.sample(sand.w, ps.x, ps.z) : 0;
+    const climb = -Math.sin(this.pitch) * dir;
+    const g = 1 - Math.max(0, climb) * 1.1 + Math.max(0, -climb) * 0.3 - 0.08 * m - Math.min(0.3, w * 0.8);
+    const k = Math.min(1, (this.dt || 1 / 60) * 4);
+    this.grip += (Math.min(1.2, Math.max(0.45, g)) - this.grip) * k;
+    this.climb += (climb - this.climb) * k;
+  }
+
+  // keep riding while the body still bounces, and look every quarter second whether the sand moved under it
+  keepRiding(dt) {
+    if (!this.ride) return;
+    if (this.rideMoved) { this.rideMoved = false; return; }
+    this.rideT = (this.rideT || 0) - dt;
+    if (!this.ride.settled()) { this.placeOnGround(0.5); this.rideMoved = false; return; }
+    if (this.rideT > 0) return;
+    this.rideT = 0.25;
+    const ps = this.root.position;
+    this.ride.aim(this.groundFn, ps.x, ps.z, this.heading);
+    if (!this.ride.settled()) { this.placeOnGround(0.5); this.rideMoved = false; }
+  }
+
+  hitPoints() {
+    const out = [this.root.localToWorld(new THREE.Vector3(0, 0.8, 0)), this.upper.localToWorld(new THREE.Vector3(0.66, 1.3, 0.4))];
+    return out;
+  }
+
+  // ======================= commands =======================
+  isAwake() { return this.state !== 'asleep' && this.state !== 'sleeping' && !this.parked; }
+
+  tapOnMachine() {
+    if (this.parked) return;
+    this.idle = 0;
+    if (this.state === 'asleep' || this.state === 'sleeping') this.wake();
+    else { this.audio.rev(); this.honk(); }
+  }
+
+  // a soft toot when someone taps the cab (not more than about once a second)
+  honk() {
+    if (this.parked || !this.isAwake()) return;
+    const now = performance.now();
+    if (now - (this.honkAt || -9e9) < 1100) return;
+    this.honkAt = now;
+    this.audio.horn(0.82, 0.6);
+  }
+
+  wake() {
+    this.state = 'waking';
+    this.t = 0;
+    this.idle = 0;
+    this.fromPose = { ...this.pose };
+    this.audio.engineStart();
+    this.haptic(30);
+  }
+
+  sleep() {
+    this.state = 'sleeping';
+    this.t = 0;
+    this.fromPose = { ...this.pose };
+    this.audio.engineStop();
+  }
+
+  clampInside(world) {
+    const p = world.clone();
+    const m = 0.3, s = this.sand.size / 2 - m;
+    p.x = Math.max(-s, Math.min(s, p.x)); p.z = Math.max(-s, Math.min(s, p.z));
+    return p;
+  }
+
+  // a tap: dig here. Taps line up as orders (up to MAX_ORDERS), each shown with a paint mark.
+  dig(world) {
+    if (!this.isAwake()) return false;
+    this.idle = 0;
+    const p = this.clampInside(world);
+    p.order = true;
+    if (this.state === 'ready') this.startTarget(p);
+    else {
+      this.orders.push(p);
+      // keep at most 8 taps waiting (area spots are not counted)
+      const taps = this.orders.filter((o) => !o.area);
+      if (taps.length > 8) this.orders.splice(this.orders.indexOf(taps[0]), 1);
+    }
+    return true;
+  }
+
+  // a marked area: wake up if needed and dig it all out, spot by spot
+  digArea(spots, polygon) {
+    if (this.parked) return false;
+    this.keepClear = polygon;
+    const pts = spots.map((s) => { const p = this.clampInside(s); p.order = true; p.area = true; return p; });
+    this.orders.push(...pts);
+    this.idle = 0;
+    if (this.state === 'asleep' || this.state === 'sleeping') this.wake();
+    else if (this.state === 'ready') this.nextOrder();
+    return true;
+  }
+
+  // next spot: the nearest waiting order, so the digger works its way across an area instead of zigzagging
+  nextOrder() {
+    if (!this.orders.length) { if (this.keepClear) this.keepClear = null; return false; }
+    const pos = this.root.position;
+    let bi = 0, bd = Infinity;
+    // taps are taken in the order they came; area spots nearest-first
+    if (!this.orders[0].area) bi = 0;
+    else for (let i = 0; i < this.orders.length; i++) {
+      const o = this.orders[i];
+      if (!o.area) break;
+      const d = Math.abs(Math.hypot(o.x - pos.x, o.z - pos.z) - 3.2);
+      if (d < bd) { bd = d; bi = i; }
+    }
+    const [p] = this.orders.splice(bi, 1);
+    this.startTarget(p);
+    return true;
+  }
+
+  cancelOrders() { this.orders.length = 0; this.keepClear = null; this.queued = null; }
+
+  // the stop sign: forget every order, let go of what's in the bucket, fold the arm back and wait right here
+  stopNow() {
+    this.cancelOrders(); this.parkWanted = false;
+    if (this.state === 'asleep' || this.state === 'sleeping' || this.state === 'waking') return;
+    if (this.load > 1e-6) {
+      const lip = this.pointOnBucket(TEETH), lim = this.sand.size / 2 - 0.4;
+      this.sand.addMound(Math.max(-lim, Math.min(lim, lip.x)), Math.max(-lim, Math.min(lim, lip.z)), 0.75, this.load, this.loadMoist);
+      this.load = 0;
+    }
+    if (this.audio) this.audio.setPour(0);
+    this.target = null; this.drive = null; this.dump = this.dump || {};
+    this.fromPose = { ...this.pose };
+    this.state = 'stowing'; this.t = 0; this.idle = 0;
+  }
+
+  // shared machine API
+  command(world) {
+    if (this.parked) return false;
+    if (this.isAwake()) return this.dig(world);
+    const p = this.clampInside(world); p.order = true;
+    this.orders.push(p);
+    this.idle = 0;
+    this.wake();
+    return true;
+  }
+  workArea(polygon) { return this.digArea(areaSpots(polygon, this.sand), polygon); }
+
+  park() {
+    this.parkWanted = true;
+    this.cancelOrders();
+    if (this.state === 'asleep') { this.parked = true; return; }
+    if (this.state === 'ready' || this.state === 'driving' || this.state === 'waking') this.startPark();
+  }
+
+  unpark() { this.parked = false; this.parkWanted = false; }
+
+  startPark() {
+    this.state = 'parking';
+    this.target = null;
+    this.t = 0;
+    this.drive = { x: this.home.x, z: this.home.z, finalHeading: this.home.heading };
+    this.fromPose = { ...this.pose };
+  }
+
+  startTarget(p) {
+    this.target = p;
+    this.queued = null;
+    // where to stand: a comfortable reach from the target, staying inside the box
+    const pos = this.root.position;
+    let dx = p.x - pos.x, dz = p.z - pos.z;
+    const d = Math.hypot(dx, dz);
+    const want = 3.3;
+    if (d > 2.2 && d < 4.5) { this.beginDig(); return; }
+    dx /= d || 1; dz /= d || 1;
+    let mx = p.x - dx * want, mz = p.z - dz * want;
+    const lim = this.sand.size / 2 - 1.75;
+    mx = Math.max(-lim, Math.min(lim, mx)); mz = Math.max(-lim, Math.min(lim, mz));
+    this.drive = { x: mx, z: mz };
+    this.state = 'driving';
+    this.t = 0;
+  }
+
+  // ======================= update =======================
+  update(dt, time) {
+    // asleep and still: almost free. Every quarter second, check whether the sand moved under it.
+    if (this.restful && this.state === 'asleep' && this.shake <= 0) {
+      this.gcheck = (this.gcheck || 0) - dt;
+      if (this.gcheck > 0) return false;
+      this.gcheck = 0.25;
+      const ps = this.root.position;
+      this.ride.aim(this.groundFn, ps.x, ps.z, this.heading);
+      if (this.ride.settled()) return false;
+    }
+    this.restful = false;
+    this.t += dt;
+    this.dt = Math.min(dt, 0.05);
+    this.root.updateMatrixWorld(true);
+    const p = this.pose;
+    let moving = 0, load = 0.2;
+    switch (this.state) {
+      case 'asleep':
+        break;
+      case 'waking': {
+        const k = ease((this.t - 0.6) / 1.2);
+        const ready = this.readyPose();
+        p.r = lerp(this.fromPose.r, ready.r, k); p.y = lerp(this.fromPose.y, ready.y, k); p.th = lerp(this.fromPose.th, ready.th, k);
+        p.swing = lerpAngle(this.fromPose.swing, 0, k);
+        this.shake = Math.max(0, 1 - this.t / 1.1) * (this.t > 0.15 ? 1 : 0);
+        if (this.t > 0.3 && !this.puffed) { this.puffed = true; this.puff(10, 0.35); }
+        this.lights = Math.min(1, Math.max(0, (this.t - 0.4) * 3));
+        if (this.t > 1.9) { this.puffed = false; this.state = 'ready'; this.idle = 0; if (this.parkWanted) this.startPark(); }
+        break;
+      }
+      case 'stowing': {
+        const k = ease(this.t / 1.0), ready = this.readyPose();
+        p.r = lerp(this.fromPose.r, ready.r, k); p.y = lerp(this.fromPose.y, ready.y, k); p.th = lerp(this.fromPose.th, ready.th, k);
+        p.swing = lerpAngle(this.fromPose.swing, 0, k);
+        load = 0.4;
+        if (this.t > 1.05) { this.state = 'ready'; this.idle = 0; this.keepClear = null; }
+        break;
+      }
+      case 'ready':
+        this.idle += dt;
+        if (this.queued) this.startTarget(this.queued);
+        else if (this.orders.length) this.nextOrder();
+        else if (this.idle > 25) this.sleep();
+        break;
+      case 'sleeping': {
+        const k = ease(this.t / 1.8);
+        const rest = this.restTarget();
+        p.r = lerp(this.fromPose.r, rest.r, k); p.y = lerp(this.fromPose.y, rest.y, k); p.th = lerp(this.fromPose.th, rest.th, k);
+        p.swing = lerpAngle(this.fromPose.swing, 0, k);
+        this.lights = Math.max(0, 1 - this.t / 1.2);
+        if (this.t > 2.2) { this.state = 'asleep'; if (this.parkWanted) this.parked = true; }
+        break;
+      }
+      case 'driving':
+      case 'parking': {
+        const r = this.updateDrive(dt);
+        moving = r.moving; load = 0.7;
+        // keep the arm carried high and the upper turned toward the target while driving
+        const ready = this.readyPose();
+        let sw = 0;
+        if (this.target) sw = this.toLowerPolar(this.target).swing;
+        p.swing = lerpAngle(p.swing, this.state === 'parking' ? 0 : sw, Math.min(1, dt * 2.5));
+        p.r += (ready.r - p.r) * Math.min(1, dt * 3); p.y += (ready.y - p.y) * Math.min(1, dt * 3); p.th += (ready.th - p.th) * Math.min(1, dt * 3);
+        if (r.arrived) {
+          if (this.state === 'parking') this.sleep();
+          else this.beginDig();
+        }
+        break;
+      }
+      case 'digging':
+        load = this.updateDig(dt);
+        break;
+    }
+
+    this.keepRiding(dt);
+
+    // engine sound follows the work
+    const running = this.state !== 'asleep' && this.state !== 'sleeping';
+    this.rpm += ((running ? load : 0) - this.rpm) * Math.min(1, dt * 2);
+    this.audio.setEngine(this.rpm, running);
+    this.audio.setTracks(moving);
+    this.root.updateMatrixWorld(true);
+    this.applyPose();
+    if (!(this.state === 'digging' && (this.phase === 1 || this.phase === 2))) this.keepBucketAbove();
+    this.audio.setHydraulics(running ? Math.min(1, (this.jointSpeed || 0) / dt / 2.2) : 0, running ? this.strain : 0);
+
+    // idle shiver of a running diesel, and the big shake on start-up
+    const shiver = running ? 0.006 : 0;
+    const sh = shiver + this.shake * 0.03;
+    this.upper.position.x = (Math.random() - 0.5) * sh;
+    this.upper.position.y = UPPER_Y + (Math.random() - 0.5) * sh;
+    this.upper.rotation.z = (Math.random() - 0.5) * sh * 0.5;
+
+    // lights and beacon
+    const L = this.lights;
+    this.mats.light.color.setRGB(0.42 + 0.58 * L, 0.41 + 0.55 * L, 0.36 + 0.4 * L);
+    const beat = 0.5 + 0.5 * Math.sin(time * 7);
+    this.mats.beacon.color.setRGB(0.54 + 0.46 * L, 0.35 + (0.3 + 0.2 * beat) * L, 0.1 + 0.05 * L);
+    this.glows[0].material.opacity = this.glows[1].material.opacity = 0.55 * L;
+    this.glows[2].material.opacity = 0;
+    this.beacon.update(dt, time, L);
+
+    // light exhaust while working
+    if (running && this.state !== 'waking' && Math.random() < dt * (1 + this.rpm * 5)) this.puff(1, 0.12 + this.rpm * 0.1);
+
+    this.loadMesh.visible = this.load > 0.5;
+    if (this.loadMesh.visible) { const s = Math.min(1, 0.35 + this.load / CAPACITY * 0.75); this.loadMesh.scale.set(s * 1.05, s * 0.55, s * 1.1); }
+    const busy = this.state !== 'asleep' || this.shake > 0 || (this.ride && !this.ride.settled());
+    this.restful = !busy && this.lights <= 0;
+    return busy;
+  }
+
+  readyPose() { return { r: 2.45, y: 0.55, th: -2.4 }; }
+  restTarget() {
+    const [x, z] = this.groundXZAhead(2.75);
+    const local = this.lower.worldToLocal(new THREE.Vector3(x, this.ground(x, z), z)).y;
+    return { r: 2.75, y: local - UPPER_Y + 0.3, th: -2.1 };
+  }
+  groundXZAhead(d) {
+    const v = this.lower.localToWorld(new THREE.Vector3(0, 0, d));
+    return [v.x, v.z];
+  }
+
+  updateDrive(dt) {
+    const pos = this.root.position;
+    const goal = this.drive;
+    const dx = goal.x - pos.x, dz = goal.z - pos.z;
+    const dist = Math.hypot(dx, dz);
+    let moving = 0;
+    if (dist < 0.08) {
+      // final turn to face the target (or the parking heading)
+      let want = goal.finalHeading;
+      if (want === undefined && this.target) want = Math.atan2(this.target.x - pos.x, this.target.z - pos.z);
+      if (want !== undefined) {
+        const e = wrapAngle(want - this.heading);
+        if (Math.abs(e) > 0.04) {
+          const st = Math.sign(e) * Math.min(Math.abs(e), dt * 1.4);
+          this.heading += st;
+          this.turnTracks(st);
+          this.placeOnGround(Math.min(1, dt * 8));
+          return { moving: 0.6, arrived: false };
+        }
+      }
+      return { moving: 0, arrived: true };
+    }
+    let want = Math.atan2(dx, dz);
+    let dir = 1;
+    if (Math.abs(wrapAngle(want - this.heading)) > Math.PI * 0.6) { want = wrapAngle(want + Math.PI); dir = -1; }
+    const e = wrapAngle(want - this.heading);
+    if (Math.abs(e) > 0.1) {
+      const st = Math.sign(e) * Math.min(Math.abs(e), dt * 1.4);
+      this.heading += st;
+      this.turnTracks(st);
+      moving = 0.6;
+    } else {
+      this.heading += e * Math.min(1, dt * 4);
+      this.feelTraction(dir);
+      const v = Math.min(dist, dt * 1.6 * this.grip);
+      pos.x += Math.sin(this.heading) * v * dir;
+      pos.z += Math.cos(this.heading) * v * dir;
+      this.trackOffset[0] += v * dir; this.trackOffset[1] += v * dir;
+      this.prints(v, v);
+      moving = 1;
+      // tracks press the sand under them
+      const fx = Math.sin(this.heading), fz = Math.cos(this.heading);
+      for (const sx of [-1, 1]) {
+        const cx = pos.x + Math.cos(this.heading) * TRACK_X * sx, cz = pos.z - Math.sin(this.heading) * TRACK_X * sx;
+        this.sand.flattenRect(cx, cz, fx, fz, TRACK_A + 0.2, 0.28, 0.08);
+      }
+      if (Math.random() < dt * 16) this.particles.dust(this.root.localToWorld(new THREE.Vector3((Math.random() < 0.5 ? -1 : 1) * TRACK_X, 0.05, -dir * 1.5)), 2);
+      if (Math.random() < dt * 6) this.particles.trickle(this.root.localToWorld(new THREE.Vector3((Math.random() < 0.5 ? -1 : 1) * TRACK_X, 0.45, -dir * 1.35)), 1);
+    }
+    this.layoutShoes();
+    this.placeOnGround(Math.min(1, dt * 8));
+    return { moving, arrived: false };
+  }
+
+  turnTracks(st) {
+    const d = st * TRACK_X;
+    this.trackOffset[0] -= d; this.trackOffset[1] += d;
+    this.prints(-d, d);
+  }
+
+  // track-shoe prints and a little groove pressed into the sand under each track
+  prints(dl, dr) {
+    if (!this.terrain) return;
+    const pos = this.root.position, h = this.heading;
+    wade(this.sand, this.particles, pos.x, pos.z, h, TRACK_A + 0.25, TRACK_X, (dl + dr) / 2 || Math.abs(dl) * 0.5);
+    const fx = Math.sin(h), fz = Math.cos(h), rx = Math.cos(h), rz = -Math.sin(h);
+    const SP = 0.22; // shoe pitch
+    [dl, dr].forEach((d, t) => {
+      this.printAcc[t] += Math.abs(d);
+      const sx = t ? 1 : -1;
+      while (this.printAcc[t] > SP) {
+        this.printAcc[t] -= SP;
+        // print under the front and back of the track
+        for (const l of [-TRACK_A, 0, TRACK_A]) {
+          const x = pos.x + fx * l + rx * TRACK_X * sx, z = pos.z + fz * l + rz * TRACK_X * sx;
+          if (this.sand.inside(x, z, 0.2)) this.terrain.stamp(x, z, h, 0.52, 0.07, 0.28);
+        }
+        const x = pos.x + rx * TRACK_X * sx, z = pos.z + rz * TRACK_X * sx;
+        if (Math.random() < 0.5 && this.sand.inside(x, z, 0.3)) this.sand.plow(x - rx * 0.2, z - rz * 0.2, x + rx * 0.2, z + rz * 0.2, 0.05, 0.02);
+      }
+    });
+  }
+
+  // ---- one scoop: reach, lower, drag and curl, lift, swing, dump, return ----
+  beginDig() {
+    this.state = 'digging';
+    this.phase = 0;
+    this.t = 0;
+    const T = this.target;
+    const pol = this.toLowerPolar(T);
+    const gT = this.lower.worldToLocal(new THREE.Vector3(T.x, this.ground(T.x, T.z), T.z)).y - UPPER_Y;
+    // a dump truck waiting within reach gets the sand
+    if (this.fleet) for (const o of this.fleet) {
+      if (o === this || typeof o.canReceive !== 'function' || !o.canReceive()) continue;
+      const b = o.bedWorld();
+      const bp = this.toLowerPolar(b);
+      if (bp.r > 2.2 && bp.r < 4.0) {
+        this.dump = { sw: bp.swing, r: bp.r, truck: o };
+        this.plan = { swing: pol.swing, r: Math.max(2.0, Math.min(4.6, pol.r)), g: gT };
+        this.fromPose = { ...this.pose };
+        this.bitten = false;
+        return;
+      }
+    }
+    // dump side: whichever side is lower, so piles spread instead of towering
+    const sides = [];
+    for (const off of [1.55, 2.2, 2.75]) for (const sd of [1, -1]) {
+      const sw = pol.swing + sd * off;
+      const w = this.worldAtPolar(sw, 3.0, 0);
+      const inBox = this.sand.inside(w.x, w.z, 0.7);
+      let score = inBox ? this.ground(w.x, w.z) + (off - 1.55) * 0.15 : 99;
+      if (this.keepClear && pointInPolygon(w.x, w.z, this.keepClear, 0.9)) score += 50;
+      // never pour onto a spot that is still waiting to be dug
+      for (const o of this.orders) if (Math.hypot(o.x - w.x, o.z - w.z) < 1.0) score += 20;
+      sides.push({ sd, sw, score });
+    }
+    sides.sort((a, b) => a.score - b.score);
+    this.dump = { ...sides[0], r: 3.0, truck: null };
+    this.plan = { swing: pol.swing, r: Math.max(2.0, Math.min(4.6, pol.r)), g: gT };
+    this.fromPose = { ...this.pose };
+    this.bitten = false;
+  }
+
+  updateDig(dt) {
+    const p = this.pose, pl = this.plan;
+    const B = 0.78; // wrist height above the teeth with the bucket pointing down
+    const dur = [0.9, 0.55, 1.4, 0.75, 1.0, 1.1, 0.8];
+    const d = dur[this.phase];
+    const k = ease(this.t / d);
+    const f = this.fromPose;
+    let load = 0.5;
+    const depth = 0.42;
+    switch (this.phase) {
+      case 0: // reach out over the far edge of the dig, bucket open
+        p.swing = lerpAngle(f.swing, pl.swing, k);
+        p.r = lerp(f.r, pl.r + 0.6, k); p.y = lerp(f.y, pl.g + B + 0.9, k); p.th = lerp(f.th, -1.25, k);
+        break;
+      case 1: // drop the teeth into the sand
+        p.r = lerp(f.r, pl.r + 0.6, k); p.y = lerp(f.y, pl.g + B - 0.18, k); p.th = lerp(f.th, -1.35, k);
+        if (!this.bitten && k > 0.85) { this.bitten = true; this.audio.clunk(0.7); this.haptic(15); this.particles.spray(this.pointOnBucket(TEETH), 8); }
+        break;
+      case 2: { // drag toward the machine while curling: the bucket fills
+        p.r = lerp(f.r, pl.r - 0.75, k);
+        p.y = lerp(f.y, pl.g + 0.75, k) - depth * Math.sin(k * Math.PI);
+        p.th = lerp(f.th, -2.55, k);
+        load = 1;
+        this.applyPose(false);
+        const cutter = this.pointOnBucket(CUTTER), tip = this.pointOnBucket(TEETH);
+        let got = 0;
+        const mo = { v: 0 };
+        const mid = tip.clone().lerp(cutter, 0.5);
+        for (const q of [tip, mid, cutter]) {
+          const g = this.sand.cutBelow(q.x, q.z, 0.52, Math.max(0, q.y), CAPACITY - this.load, mo);
+          if (g > 0) { this.loadMoist = (this.loadMoist * this.load + mo.v * g) / (this.load + g); this.load += g; got += g; }
+        }
+        this.audio.setScrape(Math.min(1, got / (dt * 40)));
+        this.strain = Math.min(1, got / (dt * 60));
+        if (got > 0 && Math.random() < 0.5) this.particles.spray(tip, 2);
+        break;
+      }
+      case 3: // lift clear
+        this.audio.setScrape(0);
+        this.strain = 0;
+        p.r = lerp(f.r, pl.r - 0.2, k); p.y = lerp(f.y, Math.max(pl.g, this.dumpGround()) + B + 1.3, k); p.th = lerp(f.th, -2.6, k);
+        if (this.load > 1 && Math.random() < dt * 20) this.particles.trickle(this.pointOnBucket(TEETH), 1);
+        break;
+      case 4: // swing round to the dump side
+        p.swing = lerpAngle(f.swing, this.dump.sw, k);
+        p.r = lerp(f.r, this.dump.r || 3.0, k); p.y = lerp(f.y, this.dumpGround() + B + 1.1, k);
+        load = 0.6;
+        break;
+      case 5: { // open the bucket and let the sand pour out
+        p.th = lerp(f.th, -0.35, k);
+        p.y = lerp(f.y, this.dumpGround() + B + 0.9, k);
+        if (k > 0.25 && this.load > 0) {
+          const rate = CAPACITY * dt / (d * 0.6);
+          const out = Math.min(this.load, rate);
+          this.load -= out;
+          const lip = this.pointOnBucket(TEETH);
+          const c = this.pointOnBucket(CUTTER);
+          const gx = (lip.x + c.x) / 2, gz = (lip.z + c.z) / 2;
+          const lim = this.sand.size / 2 - 0.4;
+          const tr = this.dump.truck;
+          const took = tr && tr.canReceive() ? tr.receive(out, this.loadMoist) : 0;
+          if (out - took > 1e-6) {
+            // part of each pour falls as big grains from the bucket lip and piles up where they land
+            const fall = (out - took) * 0.4;
+            this.sand.addMound(Math.max(-lim, Math.min(lim, gx)), Math.max(-lim, Math.min(lim, gz)), 0.75, out - took - fall, this.loadMoist);
+            this.particles.drop(lip, fall, this.loadMoist, 2, 0.45);
+          }
+          this.particles.pour(lip, tr ? tr.bedWorld().y : this.ground(gx, gz), 5, this.loadMoist);
+          if (Math.random() < dt * 14) this.particles.dust({ x: gx, y: this.ground(gx, gz) + 0.1, z: gz }, 2);
+          this.audio.setPour(1);
+        } else if (this.load <= 0) this.audio.setPour(0);
+        break;
+      }
+      case 6: // back to the ready pose
+        this.audio.setPour(0);
+        {
+          const r = this.readyPose();
+          p.swing = lerpAngle(f.swing, (pl.swing + this.dump.sw) / 2, k);
+          p.r = lerp(f.r, r.r, k); p.y = lerp(f.y, r.y, k); p.th = lerp(f.th, r.th, k);
+        }
+        break;
+    }
+    if (this.t >= d) {
+      this.t = 0;
+      this.phase++;
+      this.fromPose = { ...this.pose };
+      if (this.phase === 5) this.audio.clunk(0.35);
+      if (this.phase === 6 && this.load > 0) { // whatever is left falls out now
+        const lip = this.pointOnBucket(TEETH);
+        const lim = this.sand.size / 2 - 0.4;
+        const tr = this.dump.truck;
+        if (tr && tr.canReceive()) this.load -= tr.receive(this.load, this.loadMoist);
+        if (this.load > 1e-6) this.sand.addMound(Math.max(-lim, Math.min(lim, lip.x)), Math.max(-lim, Math.min(lim, lip.z)), 0.75, this.load, this.loadMoist);
+        this.load = 0;
+      }
+      if (this.phase === 6 && (this.queued || this.orders.length)) { this.phase = 7; }
+      if (this.phase >= 7) {
+        this.target = null;
+        this.idle = 0;
+        if (this.parkWanted) this.startPark();
+        else if (this.queued) this.startTarget(this.queued);
+        else if (this.orders.length) this.nextOrder();
+        else { this.state = 'ready'; this.keepClear = null; }
+      }
+    }
+    return load;
+  }
+
+  dumpGround() {
+    if (this.dump.truck) {
+      const b = this.dump.truck.bedWorld();
+      return this.lower.worldToLocal(b.clone()).y - UPPER_Y + 0.25;
+    }
+    const w = this.worldAtPolar(this.dump.sw, 3.0, 0);
+    const g = this.ground(w.x, w.z);
+    return this.lower.worldToLocal(new THREE.Vector3(w.x, g, w.z)).y - UPPER_Y;
+  }
+
+  puff(n, size) { this.particles.exhaust(this.exhaustTip.getWorldPosition(new THREE.Vector3()), n, size); }
+  haptic(ms) { try { if (navigator.vibrate) navigator.vibrate(ms); } catch (e) { /* no haptics */ } }
+}
+
+function pointInPolygon(x, z, poly, grow = 0) {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const a = poly[i], b = poly[j];
+    if ((a.z > z) !== (b.z > z) && x < (b.x - a.x) * (z - a.z) / (b.z - a.z) + a.x) inside = !inside;
+  }
+  if (inside || !grow) return inside;
+  // also count points just outside the edge
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const a = poly[i], b = poly[j];
+    const vx = b.x - a.x, vz = b.z - a.z, L = vx * vx + vz * vz || 1;
+    const t = Math.max(0, Math.min(1, ((x - a.x) * vx + (z - a.z) * vz) / L));
+    if (Math.hypot(a.x + vx * t - x, a.z + vz * t - z) < grow) return true;
+  }
+  return false;
+}
+
+// dig spots on a grid inside an outlined area, a bucket's width apart, twice over so it really gets hollowed out
+export function areaSpots(pts, sand) {
+  let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+  for (const p of pts) { x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x); z0 = Math.min(z0, p.z); z1 = Math.max(z1, p.z); }
+  const sp = 0.85, spots = [];
+  for (let z = z0 + sp / 2; z < z1; z += sp) for (let x = x0 + sp / 2; x < x1; x += sp) {
+    if (pointInPolygon(x, z, pts) && sand.inside(x, z, 0.3)) spots.push(new THREE.Vector3(x, 0, z));
+  }
+  if (!spots.length) { let x = 0, z = 0; for (const p of pts) { x += p.x; z += p.z; } spots.push(new THREE.Vector3(x / pts.length, 0, z / pts.length)); }
+  const second = spots.map((s) => s.clone().add(new THREE.Vector3(0.3, 0, 0.3))).filter((s) => pointInPolygon(s.x, s.z, pts));
+  return [...spots, ...second];
+}

@@ -1,0 +1,496 @@
+// Excavate: wires the sand, the machines, the hand tools, the light and the touch handling together.
+import * as THREE from 'three';
+import { Sand, BED } from './sim.js';
+import { Terrain } from './terrain.js';
+import { Excavator } from './excavator.js';
+import { Particles } from './particles.js';
+import { Audio } from './audio.js';
+import { Scenery } from './scenery.js';
+import { createFleet } from './vehicles.js';
+import { Toolbar } from './toolbar.js';
+import { Daylight } from './daylight.js';
+import { Input, SIZES, TOOLS } from './input.js';
+import { Store, ParentPanel } from './parent.js';
+import { Marker } from './marker.js';
+import { StopSign } from './stopsign.js';
+import { Goodnight } from './goodnight.js';
+import { Extras } from './extras.js';
+
+// The site is huge: 64 x 64 units of sand. At the starting zoom you have to zoom out about four times
+// before the edges come into view.
+const N = 512, SIZE = 64, DEPTH = 0.9 + BED, SEED = 7;
+const H = SIZE / 2;
+const HOME = { x: -4, z: -4, heading: Math.random() * Math.PI * 2 };   // near the middle, facing a random way
+const CLOSE_SPAN = 16;     // world units across the shorter side of the screen in close-up view (zoom changes it)
+const MIN_SPAN = 6, MAX_SPAN = SIZE * 1.5;
+const LAYOUT = 5;          // bump when the world changes size, so old saved zoom and sand are left behind
+const AZ = Math.PI / 4;
+
+const store = new Store();
+if (store.data.layout !== LAYOUT) { store.data.layout = LAYOUT; store.data.sand = null; store.data.span = CLOSE_SPAN; store.data.brush = 'L'; store.save(); }
+const canvas = document.getElementById('game');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+let dpr = Math.min(window.devicePixelRatio || 1, 2);
+renderer.setPixelRatio(dpr);
+
+const scene = new THREE.Scene();
+const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 260);
+
+const sand = new Sand(N, SIZE);
+const savedSand = !!(store.data.sand && sand.deserialize(store.data.sand));
+if (!savedSand) sand.fill(DEPTH, SEED);
+const audio = new Audio();
+audio.setVolume(store.data.volume);
+const particles = new Particles(sand);
+const terrain = new Terrain(sand);
+const scenery = new Scenery(SIZE);
+const excavator = new Excavator({ sand, audio, particles, terrain, home: { ...HOME } });
+const fleet = [excavator];
+excavator.fleet = fleet;
+createFleet({ sand, audio, particles, terrain, fleet, dotTexture: particles.dotTexture, around: HOME });
+for (const m of fleet) m.startHome = { ...m.home };
+const marker = new Marker(sand);
+const daylight = new Daylight(scene, SIZE);
+daylight.sessionLength = store.data.minutes * 60;
+// toys in the sand, castles, a seagull, crabs, a worker, mud and the odd shower
+const extras = new Extras({ sand, fleet, particles, audio, daylight, view: viewInfo, asleep: () => input.asleep });
+extras.load(savedSand ? store.data.extras : null);
+
+scene.add(terrain.mesh, terrain.water, scenery.group, particles.points, particles.grains.mesh, particles.waterfx.group, marker.group, extras.group);
+for (const m of fleet) { scene.add(m.root); m.root.userData.machine = true; }
+// The scene's matrices are brought up to date by hand just before drawing (see drawScene), so a sleeping machine's
+// hundreds of parts are not recomputed every frame while another machine works.
+scene.matrixWorldAutoUpdate = false;
+function drawScene() {
+  for (const c of scene.children) {
+    const u = c.userData;
+    if (u.machine) {
+      const p = c.position, r = c.rotation;
+      const sig = p.x + p.y * 3.1 + p.z * 7.3 + r.x * 11.7 + r.y * 13.9 + r.z * 17.3;
+      if (!u.busy && u.sig === sig && u.drawn > 1) continue;
+      u.sig = sig; u.drawn = u.busy ? 0 : (u.drawn || 0) + 1;
+    }
+    c.updateMatrixWorld();
+  }
+  renderer.render(scene, camera);
+}
+scene.fog = new THREE.Fog(0xcfe3ea, 90, 150); // a soft haze far away, so the edges of the world melt into the sky
+terrain.contour.value = store.data.contours === false ? 0 : 1;
+
+// a ring under the mouse that shows how wide the brush is (mouse only; fingers cover it anyway)
+const RING_N = 64;
+const ringGeo = new THREE.BufferGeometry();
+ringGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(RING_N * 3), 3).setUsage(THREE.DynamicDrawUsage));
+const ring = new THREE.LineLoop(ringGeo, new THREE.LineBasicMaterial({ color: 0x2a2118, transparent: true, opacity: 0.55, depthTest: false }));
+ring.renderOrder = 5; ring.frustumCulled = false; ring.visible = false;
+scene.add(ring);
+let ringKey = '';
+function updateRing() {
+  const h = input.hover;
+  if (!h || panel.isOpen || !input.tool) { const was = ring.visible; ring.visible = false; return was; }
+  const r = input.brushR;
+  const key = h.x.toFixed(3) + h.z.toFixed(3) + r + sand.frame;
+  if (key === ringKey && ring.visible) return false;
+  ringKey = key;
+  const a = ringGeo.attributes.position.array;
+  for (let k = 0; k < RING_N; k++) {
+    const t = k / RING_N * Math.PI * 2, x = h.x + Math.cos(t) * r, z = h.z + Math.sin(t) * r;
+    a[k * 3] = x; a[k * 3 + 1] = (sand.inside(x, z) ? sand.heightAt(x, z) : 0) + 0.02; a[k * 3 + 2] = z;
+  }
+  ringGeo.attributes.position.needsUpdate = true;
+  ring.visible = true;
+  return true;
+}
+
+// ---------------- selection box ----------------
+// Thick corner brackets around the selected machine, drawn on top of everything, in its own frame.
+const selBox = new THREE.Group();
+selBox.matrixAutoUpdate = false; selBox.visible = false; selBox.renderOrder = 20;
+const selMats = [new THREE.MeshBasicMaterial({ color: 0x2a2118, transparent: true, depthTest: false, depthWrite: false, fog: false }),
+  new THREE.MeshBasicMaterial({ color: 0xfff3c4, transparent: true, depthTest: false, depthWrite: false, fog: false })];
+let selFor = null, selT = 0;
+const selLocal = new THREE.Matrix4(), selQ = new THREE.Quaternion(), ONE = new THREE.Vector3(1, 1, 1);
+function bracketGeometry(hx, hy, hz, t) {
+  // 8 corners, each with three arms running along the box edges
+  const pos = [];
+  const bar = (x0, y0, z0, x1, y1, z1) => {
+    const a = [Math.min(x0, x1) - t, Math.min(y0, y1) - t, Math.min(z0, z1) - t], b = [Math.max(x0, x1) + t, Math.max(y0, y1) + t, Math.max(z0, z1) + t];
+    const v = (i) => [i & 1 ? b[0] : a[0], i & 2 ? b[1] : a[1], i & 4 ? b[2] : a[2]];
+    for (const f of [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]]) {
+      const [p, q, r, s] = f.map(v);
+      pos.push(...p, ...q, ...r, ...p, ...r, ...s);
+    }
+  };
+  const L = Math.min(hx, hz) * 0.55, Ly = hy * 0.3;
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) for (const top of [0, 1]) {
+    const x = sx * hx, z = sz * hz, y = top ? hy : 0, dy = top ? -Ly : Ly;
+    bar(x, y, z, x - sx * L, y, z);
+    bar(x, y, z, x, y, z - sz * L);
+    bar(x, y, z, x, y + dy, z);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  return g;
+}
+function buildSelBox(m) {
+  for (const c of [...selBox.children]) { c.geometry.dispose(); selBox.remove(c); }
+  selFor = m; selT = 0;
+  if (!m) { selBox.visible = false; return; }
+  const hs = m.halfSize || { x: 1.3, y: 2.2, z: 2.2 }, pad = 0.22;
+  const outer = new THREE.Mesh(bracketGeometry(hs.x + pad, hs.y + pad, hs.z + pad, 0.09), selMats[0]);
+  const inner = new THREE.Mesh(bracketGeometry(hs.x + pad, hs.y + pad, hs.z + pad, 0.045), selMats[1]);
+  outer.renderOrder = 20; inner.renderOrder = 21;
+  for (const o of [outer, inner]) { o.frustumCulled = false; selBox.add(o); }
+  selBox.visible = true;
+}
+const stopSign = new StopSign({ camera, canvas, onStop(m) {
+  m.stopNow();
+  if (input.machine === m) marker.cancel();
+  audio.tock();
+  wakeRender();
+} });
+const _top = new THREE.Vector3();
+function updateSelBox(dt) {
+  if (!selFor) { stopSign.update(null); return false; }
+  const m = selFor, o = m.boxOffset || { x: 0, y: 0, z: 0 };
+  m.root.updateMatrixWorld();
+  m.root.matrixWorld.decompose(_p, selQ, _s);
+  selLocal.compose(_p, selQ, ONE);
+  selBox.matrix.copy(selLocal).multiply(_t.makeTranslation(o.x, o.y, o.z));
+  selBox.matrixWorldNeedsUpdate = true;
+  selBox.visible = !input.asleep;
+  // the stop sign sits just above the top of the box
+  const hs = m.halfSize || { x: 1.3, y: 2.2, z: 2.2 };
+  _top.set(o.x, hs.y + 0.5, o.z).applyMatrix4(selLocal);
+  stopSign.update(m, _top, !input.asleep && !panel.isOpen && m.isAwake());
+  // a gentle glow for a moment after picking, then steady (no flashing)
+  selT += dt;
+  const pulse = selT < 2.4 ? 0.5 + 0.5 * Math.cos(selT * Math.PI * 1.25) : 1;
+  selMats[1].opacity = 0.75 + 0.25 * pulse; selMats[0].opacity = 0.5 + 0.2 * pulse;
+  return selT < 2.6;   // after that it only moves when its machine does, and the machine keeps the picture drawing
+}
+const _p = new THREE.Vector3(), _s = new THREE.Vector3(), _t = new THREE.Matrix4();
+scene.add(selBox);
+
+// ---------------- camera ----------------
+const cam = {
+  target: new THREE.Vector3(HOME.x + 3, BED + 0.5, HOME.z + 3),
+  vel: new THREE.Vector3(),
+  ppu: 50,           // CSS pixels per world unit
+  view: store.data.view === 'whole' ? 'whole' : 'close',
+  span: THREE.MathUtils.clamp(+store.data.span || CLOSE_SPAN, MIN_SPAN, MAX_SPAN),
+  elev: 0.7,
+  follow: null,      // the machine the camera keeps in view, until someone looks around by hand
+};
+
+function layoutCamera() {
+  const w = window.innerWidth, h = window.innerHeight;
+  renderer.setSize(w, h, false);
+  canvas.style.width = w + 'px'; canvas.style.height = h + 'px';
+  const aspect = w / h;
+  if (cam.view === 'whole') {
+    cam.elev = THREE.MathUtils.clamp(Math.asin(Math.min(1, 1 / aspect)), THREE.MathUtils.degToRad(30), THREE.MathUtils.degToRad(55));
+    const across = SIZE * Math.SQRT2 + 1.2;                   // diamond width on screen
+    const tall = across * Math.sin(cam.elev) + 2.2 * Math.cos(cam.elev) + 1.0;
+    cam.ppu = Math.min(w / across, h / tall);
+  } else {
+    cam.elev = THREE.MathUtils.degToRad(40);
+    cam.ppu = Math.min(w, h) / cam.span;
+  }
+  const hw = w / 2 / cam.ppu, hh = h / 2 / cam.ppu;
+  camera.left = -hw; camera.right = hw; camera.top = hh; camera.bottom = -hh;
+  camera.updateProjectionMatrix();
+  particles.uniforms.uScale.value = cam.ppu * renderer.getPixelRatio();
+  particles.waterfx.uniforms.uScale.value = cam.ppu * renderer.getPixelRatio();
+  const sc = daylight.sun.shadow.camera;
+  const r = cam.view === 'whole' ? H * 1.5 + 3 : Math.max(hw, hh) * 1.25 + 3;
+  sc.left = -r; sc.right = r; sc.top = r; sc.bottom = -r; sc.far = Math.max(sc.far, 160); sc.updateProjectionMatrix();
+  // haze only far beyond what is on screen, so the far edges melt away
+  const reach = Math.max(hw, hh / Math.sin(cam.elev));
+  scene.fog.near = cam.view === 'whole' ? 1e4 : 60 + reach * 0.9;
+  scene.fog.far = cam.view === 'whole' ? 2e4 : scene.fog.near + 30 + reach;
+  clampTarget(cam.target);
+  placeCamera();
+  wakeRender();
+}
+
+function placeCamera() {
+  const t = cam.view === 'whole' ? new THREE.Vector3(0, BED + 0.5, 0) : cam.target;
+  const D = 80;
+  camera.position.set(t.x + Math.sin(AZ) * Math.cos(cam.elev) * D, t.y + Math.sin(cam.elev) * D, t.z + Math.cos(AZ) * Math.cos(cam.elev) * D);
+  camera.lookAt(t);
+  camera.updateMatrixWorld();
+  daylight.setFocus(t.x, t.z);
+}
+
+// keep the middle of the screen over the sand, with a little grass showing at most
+function clampTarget(v) {
+  const lim = H - 2;
+  v.x = THREE.MathUtils.clamp(v.x, -lim, lim); v.z = THREE.MathUtils.clamp(v.z, -lim, lim);
+}
+
+// the point the camera wants to keep in view: the followed machine, nudged toward where it is going
+const focus = new THREE.Vector3();
+function cameraFocus() {
+  const m = cam.follow;
+  if (!m) return null;
+  const p = m.root.position;
+  focus.set(p.x, 0.5, p.z);
+  const goal = m.target || (m.drive && (m.state === 'driving' || m.state === 'parking') ? m.drive : null);
+  if (goal) { focus.x += (goal.x - p.x) * 0.45; focus.z += (goal.z - p.z) * 0.45; }
+  return focus;
+}
+
+const right = new THREE.Vector3(1, 0, -1).normalize();   // screen right, on the ground
+const down = new THREE.Vector3(1, 0, 1).normalize();     // screen down, on the ground
+// the patch of sand on screen (for where the gull lands, crabs come up and the rain falls)
+function viewInfo() {
+  if (cam.view === 'whole') return { x: 0, z: 0, r: SIZE / 2 };
+  const hw = (camera.right - camera.left) / 2, hh = (camera.top - camera.bottom) / 2 / Math.sin(cam.elev);
+  return { x: cam.target.x, z: cam.target.z, r: Math.min(hw, hh) };
+}
+function panBy(dxPx, dyPx) {
+  if (cam.view === 'whole') return;
+  cam.follow = null; cam.vel.set(0, 0, 0);
+  cam.target.addScaledVector(right, -dxPx / cam.ppu).addScaledVector(down, -dyPx / cam.ppu / Math.sin(cam.elev));
+  clampTarget(cam.target);
+  placeCamera();
+  wakeRender();
+}
+
+function updateCamera(dt) {
+  if (cam.view === 'whole') return false;
+  const f = cameraFocus();
+  if (!f) { if (cam.vel.lengthSq() < 1e-6) return false; cam.vel.multiplyScalar(Math.max(0, 1 - dt * 6)); cam.target.addScaledVector(cam.vel, dt); placeCamera(); return true; }
+  const d = f.clone().sub(cam.target); d.y = 0;
+  // screen-space offset in world units, with a calm dead zone in the middle of the screen
+  const sx = d.dot(right), sy = d.dot(down) * Math.sin(cam.elev);
+  const hx = (camera.right - camera.left) / 2, hy = (camera.top - camera.bottom) / 2;
+  const zx = hx * 0.28, zy = hy * 0.24;
+  const ex = Math.sign(sx) * Math.max(0, Math.abs(sx) - zx);
+  const ey = Math.sign(sy) * Math.max(0, Math.abs(sy) - zy) / Math.sin(cam.elev);
+  const want = cam.target.clone().addScaledVector(right, ex).addScaledVector(down, ey);
+  clampTarget(want);
+  // slow, smooth follow (a critically damped spring): no snapping, nothing to make anyone dizzy.
+  // A long trip (picking a far-away machine) is allowed to go a bit quicker.
+  const k = 1.6, dist = want.distanceTo(cam.target);
+  const acc = want.clone().sub(cam.target).multiplyScalar(k * k).addScaledVector(cam.vel, -2 * k);
+  cam.vel.addScaledVector(acc, dt);
+  const cap = THREE.MathUtils.clamp(dist * 0.9, 3, 16);
+  const sp = cam.vel.length();
+  if (sp > cap) cam.vel.multiplyScalar(cap / sp);
+  cam.target.addScaledVector(cam.vel, dt);
+  placeCamera();
+  return sp > 0.01 || dist > 0.02;
+}
+
+// ---------------- what the finger does: a hand tool or a machine ----------------
+function select(s) {
+  if (typeof s !== 'string' && !fleet.includes(s)) return;
+  input.setSelection(s);
+  for (const m of fleet) m.selected = m === s;
+  if (typeof s === 'string') { buildSelBox(null); store.data.tool = s; }
+  else {
+    buildSelBox(s);
+    if (!s.isAwake() && !input.asleep) s.tapOnMachine();
+    cam.follow = s;
+    extras.onSelect(s);
+  }
+  toolbar.show(s, input.brushName);
+  wakeRender();
+}
+function commanded(m) { cam.follow = m; wakeRender(); }
+
+// ---------------- session and saving ----------------
+let started = false, dirtySave = false, saveClock = 0;
+function saveNow() {
+  store.data.sand = sand.serialize();
+  store.data.extras = extras.serialize();
+  store.save();
+  dirtySave = false;
+}
+
+function endOfDay() {
+  // the digger settles down right where it is and goes to sleep; taps only get a soft hush now
+  // every machine settles down right where it is and goes to sleep; taps only get a soft hush now
+  for (const m of fleet) { m.home = { x: m.root.position.x, z: m.root.position.z, heading: m.heading }; m.park(); }
+  marker.cancel();
+  input.carry = 0;
+  input.asleep = true;
+  input.updateCursor(null);
+  goodnight.show();   // a happy sleepy moon: time to stop
+  saveNow();
+}
+const goodnight = new Goodnight();
+
+// fresh sand raked nearly level: no holes, piles, water or orders. The machines stay where they are.
+function resetSandbox() {
+  for (const m of fleet) m.cancelOrders();
+  input.carry = 0; input.carryAt = null;
+  marker.cancel();
+  particles.clear();
+  sand.fill(DEPTH, SEED, true);
+  extras.reset();
+  terrain.clearMarks();
+  terrain.updateAll();
+  saveNow();
+  wakeRender();
+}
+
+const panel = new ParentPanel(store, {
+  setting(k, v) {
+    if (k === 'minutes') daylight.sessionLength = v * 60;
+    if (k === 'volume') audio.setVolume(v);
+    if (k === 'view') { cam.view = v; cam.vel.set(0, 0, 0); layoutCamera(); }
+    if (k === 'brush') { input.setBrush(v); toolbar.show(input.sel, v); }
+    if (k === 'contours') { terrain.contour.value = v ? 1 : 0; wakeRender(); }
+  },
+  newSession() {
+    daylight.reset();
+    daylight.sunrise = 0;
+    daylight.sessionLength = store.data.minutes * 60;
+    for (const m of fleet) { m.unpark(); m.home = { ...m.startHome }; }
+    input.asleep = false;
+    input.updateCursor(null);
+    goodnight.hide();
+    extras.newDay();
+    started = false;
+    audio.setVolume(store.data.volume);
+  },
+  smooth() { resetSandbox(); },
+  opened() { wakeRender(); },
+  closed() { wakeRender(); },
+});
+
+// zoom: pinch, the mouse wheel, or + and -. Zooming all the way out shows the whole site.
+let zoomSaveT = null;
+function zoomBy(f) {
+  if (cam.view === 'whole') {
+    if (f >= 1) return;
+    cam.view = 'close'; cam.span = MAX_SPAN;
+  }
+  const s = THREE.MathUtils.clamp(cam.span * f, MIN_SPAN, MAX_SPAN);
+  if (Math.abs(s - cam.span) < 1e-3) return;
+  // keep the middle of the screen where it is
+  cam.span = s;
+  layoutCamera();
+  clearTimeout(zoomSaveT);
+  zoomSaveT = setTimeout(() => { store.data.span = +cam.span.toFixed(2); store.save(); }, 800);
+}
+
+const input = new Input({
+  canvas, camera, sand, fleet, scenery, audio, marker, particles,
+  hooks: {
+    touched() {
+      audio.unlock();
+      if (!started) { started = true; daylight.start(); }
+      dirtySave = true;
+      wakeRender();
+    },
+    wake: () => wakeRender(),
+    openParent: () => panel.open(),
+    newDay: () => { panel.actions.newSession(); wakeRender(); },
+    panelOpen: () => panel.isOpen,
+    pixelsPerUnit: () => cam.ppu,
+    setBrush(b) { store.data.brush = b; store.save(); input.setBrush(b); toolbar.show(input.sel, b); wakeRender(); },
+    zoomBy,
+    panBy,
+    select,
+    commanded,
+    poke: (w) => extras.poke(w),
+    stamp: (w, r) => extras.stamp(w, r),
+  },
+});
+input.setBrush(store.data.brush || 'L');
+scene.add(input.load);
+const toolbar = new Toolbar({
+  onTool(id) { audio.unlock(); select(id); },
+  onMachine(m) { audio.unlock(); if (!started) { started = true; daylight.start(); } select(m); },
+  onSize() { input.hooks.setBrush(Toolbar.nextSize(input.brushName)); },
+  onReset() { audio.unlock(); resetSandbox(); if (audio.ready) audio.tock(); },
+  tucked: !!store.data.trayTucked,
+  onTuck(v) { store.data.trayTucked = v; store.save(); },
+});
+toolbar.setMachines(fleet);
+// iOS sometimes only lets sound start on the finger lifting
+for (const ev of ['pointerup', 'touchend', 'click']) window.addEventListener(ev, () => audio.unlock(), { capture: true });
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { audio.suspend(); saveNow(); } else { audio.resume(); last = performance.now(); wakeRender(); }
+});
+window.addEventListener('pagehide', saveNow);
+window.addEventListener('resize', layoutCamera);
+window.addEventListener('orientationchange', () => setTimeout(layoutCamera, 200));
+
+// ---------------- loop ----------------
+const STEP = 1 / 60;
+let awakeClock = 0;
+let last = performance.now(), acc = 0, time = 0, quiet = 0, slowFrames = 0, frameAvg = 16;
+function wakeRender() { quiet = 0; }
+
+function frame(now) {
+  requestAnimationFrame(frame);
+  let dt = Math.min(0.1, (now - last) / 1000);
+  last = now;
+  if (panel.isOpen && quiet > 30) return;
+
+  acc += dt; time += dt;
+  let steps = 0;
+  while (acc >= STEP && steps < 4) { sand.step(STEP); acc -= STEP; steps++; }
+  if (steps === 4) acc = 0;   // a slow moment: drop the backlog rather than spiral
+
+  let busy = false;
+  for (const m of fleet) { const b = m.update(dt, time); m.root.userData.busy = b; busy = b || busy; }
+  busy = particles.update(dt) || busy;
+  busy = scenery.update(dt) || busy;
+  busy = input.update(dt, time) || busy;
+  busy = updateCamera(dt) || busy;
+  busy = daylight.update(dt) || busy;
+  busy = extras.update(dt, time) || busy;
+  busy = sand.busy() || busy;
+  busy = updateRing() || busy;
+  busy = marker.update(input.machine || excavator) || busy;
+  busy = updateSelBox(dt) || busy;
+  if ((awakeClock += dt) > 0.5) { awakeClock = 0; toolbar.refreshAwake(); }
+  if (terrain.updateMarks(dt)) busy = true;
+  if (daylight.justEnded) { daylight.justEnded = false; endOfDay(); busy = true; }
+
+  terrain.update();
+  scene.background = daylight.bg;
+  scene.fog.color.copy(daylight.bg);
+  particles.uniforms.uTint.value.copy(daylight.tint);
+  particles.waterfx.uniforms.uTint.value.copy(daylight.tint);
+  if (terrain.waterUniforms) { terrain.waterUniforms.uTime.value = time; terrain.waterUniforms.uTint.value.copy(daylight.tint); }
+
+  saveClock += dt;
+  if (saveClock > 20) { saveClock = 0; if (dirtySave) saveNow(); }
+
+  // when nothing at all is moving, stop drawing to save the battery
+  quiet = busy ? 0 : quiet + 1;
+  if (quiet > 30) return;
+  drawScene();
+
+  // if this device struggles, draw at a lower resolution instead of stuttering
+  frameAvg += (dt * 1000 - frameAvg) * 0.05;
+  if (frameAvg > 24 && dpr > 1) { if (++slowFrames > 120) { dpr = Math.max(1, dpr - 0.25); renderer.setPixelRatio(dpr); layoutCamera(); slowFrames = 0; frameAvg = 16; } }
+  else slowFrames = 0;
+}
+
+layoutCamera();
+select(TOOLS.includes(store.data.tool) ? store.data.tool : 'shovel');
+terrain.updateAll();
+requestAnimationFrame((t) => { last = t; frame(t); });
+document.body.classList.add('ready');
+
+// offline play when installed from the real website (not inside a preview frame)
+try {
+  if ('serviceWorker' in navigator && location.protocol === 'https:' && window.top === window && !/claude/.test(location.hostname)) {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  }
+} catch (e) { /* fine without it */ }
+
+// for testing from the console
+window.excavate = { sand, excavator, fleet, select, toolbar, selBox, daylight, cam, audio, store, input, marker, terrain, particles, goodnight, extras };

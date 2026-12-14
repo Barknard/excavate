@@ -1,0 +1,64 @@
+// Little picture cursors, so the mouse pointer shows what will happen where you click:
+// a hand tool (shovel, pushing hand, bucket, watering can) or the job of the selected machine.
+// Also used as the icons on the tool bar.
+
+const O = '#2a2118';
+// cursors are drawn at CUR px (about twice the usual size, so they are easy to spot); browsers allow up to 128
+const CUR = 64;
+const svg = (body, hx, hy) => {
+  const g = `<g stroke="${O}" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round">${body}</g>`;
+  const s = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">${g}</svg>`;
+  const big = `<svg xmlns="http://www.w3.org/2000/svg" width="${CUR}" height="${CUR}" viewBox="0 0 32 32">${g}</svg>`;
+  const k = CUR / 32;
+  return { url: 'data:image/svg+xml,' + encodeURIComponent(big), hx: Math.min(CUR - 1, Math.round(hx * k)), hy: Math.min(CUR - 1, Math.round(hy * k)), svg: s };
+};
+
+export const ICONS = {
+  // hand tools
+  shovel: svg(`<path d="M29 3 L13.5 18.5" stroke-width="5"/><path d="M29 3 L13.5 18.5" stroke="#c08a50" stroke-width="2.6"/>
+    <rect x="25.5" y="1" width="6" height="4" rx="1.5" transform="rotate(45 28.5 3)" fill="#f5b335"/>
+    <path d="M14.5 13.8 L18.2 17.5 L11 26.5 Q6 31 2 30 Q1 26 5.5 21 Z" fill="#9aa3ab"/>
+    <path d="M12.5 19.5 L6.5 25.5" stroke="#d7dde2" stroke-width="1.4"/>`, 2, 30),
+  push: svg(`<path d="M6 27 Q3 20 6 15 L9 9 Q10.5 7 12 9 L12 14 L13 5 Q14.5 3 16 5 L16 13 L17 4 Q18.5 2 20 4 L20 13 L21.5 6 Q23 4.5 24.5 6.5 L24 16 Q27 12 29 13.5 Q30 15 28 18 L23 26 Q20 30 14 30 Q9 30 6 27 Z" fill="#ffd9b0"/>
+    <path d="M2 30 L30 30" stroke="#c9a877" stroke-width="2.4"/>`, 16, 29),
+  bucket: svg(`<path d="M7 11 L25 11 L22.5 29 L9.5 29 Z" fill="#f5b335"/><path d="M8 15 L24 15" stroke="#d99a00" stroke-width="1.2"/>
+    <path d="M7 11 Q16 -2 25 11" fill="none"/><ellipse cx="16" cy="11" rx="9" ry="2.6" fill="#e3c286"/>
+    <circle cx="11" cy="7" r="1.6" fill="#e3c286"/><circle cx="20" cy="5.5" r="1.2" fill="#e3c286"/>`, 16, 30),
+  water: svg(`<path d="M5 14 L19 14 L18 28 L6 28 Z" fill="#5aa9e6"/><path d="M19 17 L28 8" stroke-width="3"/><path d="M19 17 L28 8" stroke="#5aa9e6" stroke-width="1.4"/>
+    <path d="M7 14 Q12 6 17 14" fill="none"/><circle cx="29" cy="12" r="1.3" fill="#9fd3f5"/><circle cx="27.5" cy="16" r="1.3" fill="#9fd3f5"/><circle cx="30.5" cy="17" r="1.1" fill="#9fd3f5"/>`, 29, 15),
+  // machine jobs
+  dig: svg(`<path d="M3 5 L17 5 L20 9" fill="none" stroke-width="3"/><path d="M3 5 L17 5 L20 9" fill="none" stroke="#f2b705" stroke-width="1.6"/>
+    <path d="M14 9 Q26 8 28 18 L22 24 L16 24 Q12 18 14 9 Z" fill="#f2b705"/><path d="M16 24 L15 28 M19 24 L18.5 28.5 M22 24 L22 28" stroke-width="2"/>`, 18, 29),
+  push2: svg(`<path d="M3 8 Q8 16 3 26 L22 26 Q17 16 22 8 Z" fill="#f2b705"/><path d="M22 17 L30 17" stroke-width="3"/>
+    <path d="M1 29 Q7 24 13 29 Q19 24 25 29" fill="#e3c286"/>`, 3, 27),
+  grade: svg(`<path d="M2 24 L26 16 L28 20 L4 28 Z" fill="#f2b705"/><path d="M15 20 L18 8 L28 8" fill="none" stroke-width="2.6"/>
+    <path d="M1 31 L31 31" stroke="#c9a877" stroke-width="2"/>`, 4, 28),
+  scoop: svg(`<path d="M3 12 L22 12 Q30 14 29 26 L8 26 Q3 22 3 12 Z" fill="#f2b705"/><path d="M8 26 L5 30 L28 30 L29 26" fill="#9aa3ab"/>
+    <ellipse cx="15" cy="12" rx="10" ry="3" fill="#e3c286"/>`, 16, 30),
+  haul: svg(`<path d="M2 8 L20 8 L22 20 L2 20 Z" fill="#f2b705"/><path d="M22 12 L28 12 L30 18 L30 20 L22 20 Z" fill="#f2b705"/>
+    <ellipse cx="11" cy="8" rx="8" ry="3" fill="#e3c286"/><circle cx="7" cy="23" r="3.4" fill="#3a3e45"/><circle cx="25" cy="23" r="3.4" fill="#3a3e45"/>
+    <path d="M4 30 L28 30" stroke="#c9a877" stroke-width="2"/>`, 16, 30),
+  pour: svg(`<path d="M4 6 L20 3 L24 17 L8 20 Z" fill="#ee7a22"/><path d="M6 9 L21 7 M7 14 L23 11" stroke="#f1efe8" stroke-width="1.4"/>
+    <path d="M22 16 L26 24" stroke-width="3"/><path d="M24 25 Q25 29 27 30" fill="none" stroke="#a08a66" stroke-width="3"/>`, 27, 30),
+  roll: svg(`<rect x="2" y="12" width="20" height="14" rx="7" fill="#d7dce3"/><path d="M22 19 L29 13 L29 26" fill="none" stroke-width="2.6"/>
+    <path d="M1 30 L31 30" stroke="#c9a877" stroke-width="2"/>`, 12, 29),
+  spray: svg(`<rect x="3" y="6" width="18" height="12" rx="5" fill="#3d86c6"/><path d="M21 12 L26 12" stroke-width="2.4"/>
+    <circle cx="26" cy="19" r="1.6" fill="#9fd3f5"/><circle cx="22" cy="23" r="1.6" fill="#9fd3f5"/><circle cx="28" cy="25" r="1.6" fill="#9fd3f5"/><circle cx="24" cy="28.5" r="1.4" fill="#9fd3f5"/>`, 25, 30),
+  // over a machine: a hard hat inside the orange pick-me corners of the selection box (the hot spot is the middle)
+  pick: svg(`<path d="M2 9 L2 2 L9 2 M23 2 L30 2 L30 9 M30 23 L30 30 L23 30 M9 30 L2 30 L2 23" fill="none" stroke-width="4.4"/>
+    <path d="M2 9 L2 2 L9 2 M23 2 L30 2 L30 9 M30 23 L30 30 L23 30 M9 30 L2 30 L2 23" fill="none" stroke="#ff9a1f" stroke-width="2.4"/>
+    <path d="M7.5 20 Q7.5 9.5 16 9.5 Q24.5 9.5 24.5 20 Z" fill="#ffc21a"/><path d="M14 9.8 L14 19.5 M18 9.8 L18 19.5" stroke="#d99a00" stroke-width="1.3"/>
+    <path d="M5.5 20 L26.5 20 Q27.5 23 26 23.2 L6 23.2 Q4.5 23 5.5 20 Z" fill="#ffd34d"/>
+    <path d="M11 13.5 Q12 11.8 13.5 11.5" fill="none" stroke="#fff6cf" stroke-width="1.4"/>`, 16, 16),
+};
+ICONS.push_machine = ICONS.push2;
+
+export function cursorFor(id) {
+  const c = ICONS[id] || ICONS.shovel;
+  return `url("${c.url}") ${c.hx} ${c.hy}, crosshair`;
+}
+
+// which cursor a machine's job uses
+export function machineCursorId(action) {
+  return { dig: 'dig', push: 'push2', grade: 'grade', scoop: 'scoop', haul: 'haul', pour: 'pour', roll: 'roll', spray: 'spray' }[action] || 'dig';
+}
