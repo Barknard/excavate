@@ -15,6 +15,7 @@ import { Marker } from './marker.js';
 import { StopSign } from './stopsign.js';
 import { Goodnight } from './goodnight.js';
 import { TurnMe } from './rotate.js';
+import { FullScreen } from './fullscreen.js';
 import { Extras } from './extras.js';
 
 // The site is huge: 64 x 64 units of sand. At the starting zoom you have to zoom out about four times
@@ -337,6 +338,8 @@ const goodnight = new Goodnight();
 // phones held upright: a picture asks to turn sideways, and the play clock waits
 const turnMe = new TurnMe((on) => { daylight.paused = on; wakeRender(); });
 daylight.paused = turnMe.on;
+// the full screen button (five taps to get back out)
+const fullScreen = new FullScreen();
 
 // fresh sand raked nearly level: no holes, piles, water or orders. The machines stay where they are.
 function resetSandbox() {
@@ -505,4 +508,4 @@ try {
 } catch (e) { /* fine without it */ }
 
 // for testing from the console
-window.excavate = { sand, excavator, fleet, select, toolbar, selBox, daylight, cam, audio, store, input, marker, terrain, particles, goodnight, extras, turnMe };
+window.excavate = { sand, excavator, fleet, select, toolbar, selBox, daylight, cam, audio, store, input, marker, terrain, particles, goodnight, extras, turnMe, fullScreen };

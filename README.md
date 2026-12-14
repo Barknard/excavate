@@ -18,6 +18,11 @@ The sandbox is huge (64 x 64), with ten machines parked in it. A tool bar along 
 - Tap a traffic cone and it wobbles.
 - After the play time (10 minutes by default) the light turns gold, then dusk. Every machine settles and goes to sleep. Taps only get a soft hush.
 
+## Title and full screen
+
+- Every load opens on a title screen: the letters of EXCAVATE drop in one by one and bounce, a hazard stripe slides in, then it fades off (it also covers loading). Once the game is ready, a tap skips it.
+- The square button at the top right goes full screen. Getting out takes **5 taps in a row** on the same button; a pop-up counts down with dots so a grown-up knows what to do. The count starts over after a 2.5 second pause. Esc or the system swipe always work too. iPhone Safari can't put a web page in full screen, so the button hides there; Add to Home Screen opens it full screen instead.
+
 ## Grown-up corner
 
 Hold **two fingers in the top-left corner for 2 seconds** (or press **P** on a keyboard):
