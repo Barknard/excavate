@@ -43,6 +43,7 @@ export function greet(fleet, a, b) {
   else { b.shake = Math.max(b.shake || 0, 0.35); if (b.voice && b.voice.rev) b.voice.rev(); }
   b.idle = 0;
   if (fleet && typeof fleet.onTeam === 'function') fleet.onTeam(a, b);
+  if (fleet && fleet.radio) fleet.radio.event('call', a, b);   // a calls b on the walkie-talkie (radio.js)
 }
 
 // an order for a helper (not the child's): dig at (x, z) for `partner`
@@ -62,6 +63,7 @@ export function letGo(m) {
   m.helping = null;
   if (m.orders) for (let i = m.orders.length - 1; i >= 0; i--) if (m.orders[i].help) m.orders.splice(i, 1);
   if (was && was.job && was.job.mate === m) was.job.mate = null;
+  if (was && m.fleet && m.fleet.radio) m.fleet.radio.event('bye', m, was);   // a little "see you" on the radio
 }
 
 // all the painted areas of the fleet (helpers do not dig in them, haulers do not dump in them unless sent there)

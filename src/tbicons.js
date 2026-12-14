@@ -259,3 +259,68 @@ export const HANDLE = wrap(`
   <path d="M22 36 L32 44 L42 36" fill="none" stroke="#ffffff" stroke-width="4.6"/>`);
 // the same box with the arrow pointing up: the tray is tucked away, tap to bring it back
 export const HANDLE_UP = HANDLE.replace('M22 36 L32 44 L42 36', 'M22 43 L32 35 L42 43');
+
+// ---------------------------------------------------------------- quick build
+// the tray button: a little hill with a tree and a pond, and a sparkle (something appears)
+const star = (x, y, r, c = '#ffd84d') => `<path d="M${x} ${y - r} Q${x + r * 0.2} ${y - r * 0.2} ${x + r} ${y} Q${x + r * 0.2} ${y + r * 0.2} ${x} ${y + r} Q${x - r * 0.2} ${y + r * 0.2} ${x - r} ${y} Q${x - r * 0.2} ${y - r * 0.2} ${x} ${y - r} Z" fill="${c}" stroke-width="1.8"/>`;
+export const BUILD_ICON = wrap(`
+  <path d="M3 56 Q12 30 28 27 Q42 25 50 40 Q55 48 61 56 Z" fill="#8a5a3a"/>
+  <path d="M15 40 Q24 33 33 33" fill="none" stroke="#b98a5f" stroke-width="2.4"/>
+  <path d="M24 52 Q34 46 46 50 Q50 55 44 57 L22 57 Q18 55 24 52 Z" fill="#5fb8f0" stroke-width="2"/>
+  <path d="M28 52 L36 50.5" stroke="#d8f0ff" stroke-width="1.6"/>
+  <path d="M42 34 L42 24" stroke-width="3.2"/><path d="M42 34 L42 24" stroke="#8b5a2b" stroke-width="1.4"/>
+  <circle cx="42" cy="19" r="7.5" fill="#67b350"/><circle cx="38" cy="16" r="2" fill="#9ad67e" stroke="none"/>
+  <path d="M3 57 L61 57" stroke-width="2.6"/>
+  ${star(14, 14, 9)}${star(55, 8, 4.5, '#fff3c4')}`);
+
+// the scene cards in the picker: little pictures of what each one grows
+const card = (body) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 90"><rect x="0" y="0" width="120" height="90" fill="#cfeaf6"/><g stroke="${O}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round">${body}</g></svg>`;
+const ground = (c) => `<path d="M-2 34 Q30 28 60 31 Q90 34 122 29 L122 92 L-2 92 Z" fill="${c}"/>`;
+const rock = (x, y, s = 1, c = '#a3a7ab') => `<ellipse cx="${x}" cy="${y}" rx="${6 * s}" ry="${4.2 * s}" fill="${c}" stroke-width="1.8"/>`;
+const tree = (x, y, s = 1) => `<path d="M${x} ${y} L${x} ${y - 13 * s}" stroke-width="${3.4 * s}"/><path d="M${x} ${y} L${x} ${y - 13 * s}" stroke="#8b5a2b" stroke-width="${1.5 * s}"/>`
+  + `<circle cx="${x}" cy="${y - 19 * s}" r="${9 * s}" fill="#4f9a42"/><circle cx="${x + 5 * s}" cy="${y - 15 * s}" r="${5.5 * s}" fill="#67b350"/>`;
+export const SCENE_CARDS = {
+  lake: card(`${ground('#efd59c')}
+    <ellipse cx="60" cy="60" rx="44" ry="21" fill="#e3c487"/>
+    <ellipse cx="60" cy="60" rx="36" ry="15" fill="#4fa6e0"/>
+    <path d="M38 58 Q50 53 64 55 M58 66 Q70 63 80 65" fill="none" stroke="#bfe5fb" stroke-width="2"/>
+    ${rock(18, 66, 1.1)}${rock(103, 52, 0.8, '#c9b38f')}
+    <path d="M86 77 L104 72" stroke-width="7"/><path d="M86 77 L104 72" stroke="#7d5230" stroke-width="4.4"/>
+    <circle cx="104" cy="72" r="3.4" fill="#e0c08a" stroke-width="1.6"/>`),
+  road: card(`${ground('#9a7150')}
+    <path d="M-4 70 Q28 44 60 58 Q92 72 124 46" fill="none" stroke="${O}" stroke-width="22"/>
+    <path d="M-4 70 Q28 44 60 58 Q92 72 124 46" fill="none" stroke="#b3aea4" stroke-width="17"/>
+    <path d="M-4 70 Q28 44 60 58 Q92 72 124 46" fill="none" stroke="#e9e5dc" stroke-width="2.4" stroke-dasharray="7 8"/>
+    <circle cx="20" cy="78" r="1.6" fill="#76543a" stroke="none"/><circle cx="74" cy="44" r="1.6" fill="#76543a" stroke="none"/><circle cx="100" cy="78" r="1.6" fill="#76543a" stroke="none"/>`),
+  hill: card(`${ground('#e3c487')}
+    <path d="M8 76 Q30 22 60 20 Q90 22 112 76 Z" fill="#8a5a3a"/>
+    <path d="M18 70 Q60 82 98 62 Q72 50 34 54 Q54 42 82 42 Q66 32 52 30" fill="none" stroke="${O}" stroke-width="7.5"/>
+    <path d="M18 70 Q60 82 98 62 Q72 50 34 54 Q54 42 82 42 Q66 32 52 30" fill="none" stroke="#b3aea4" stroke-width="4.4"/>
+    <path d="M40 28 Q50 23 60 23" fill="none" stroke="#b98a5f" stroke-width="2.2"/>`),
+  nature: card(`${ground('#7fae55')}
+    <path d="M112 36 Q90 42 96 52 Q102 62 72 62 Q52 62 46 70" fill="none" stroke="${O}" stroke-width="8"/>
+    <path d="M112 36 Q90 42 96 52 Q102 62 72 62 Q52 62 46 70" fill="none" stroke="#4fa6e0" stroke-width="4.6"/>
+    <ellipse cx="34" cy="74" rx="26" ry="11" fill="#e3c487"/><ellipse cx="34" cy="74" rx="20" ry="7.5" fill="#4fa6e0"/>
+    <path d="M24 73 Q32 70 40 72" fill="none" stroke="#bfe5fb" stroke-width="1.8"/>
+    ${tree(78, 46)}${tree(18, 48, 0.8)}
+    <circle cx="104" cy="74" r="5.5" fill="#5e9e48"/><circle cx="110" cy="76" r="4" fill="#76b85a"/>
+    ${rock(64, 76, 0.7)}`),
+  castle: card(`${ground('#efd59c')}
+    <ellipse cx="60" cy="68" rx="52" ry="16" fill="#4fa6e0"/><ellipse cx="60" cy="66" rx="40" ry="11" fill="#e3c487"/>
+    <path d="M52 84 L68 84 L66 68 L54 68 Z" fill="#c29c62"/>
+    <path d="M36 64 L36 40 L84 40 L84 64 Z" fill="#e8c58a"/>
+    <path d="M36 40 L36 35 L42 35 L42 40 M48 40 L48 35 L54 35 L54 40 M60 40 L60 35 L66 35 L66 40 M72 40 L72 35 L78 35 L78 40" fill="#e8c58a"/>
+    <path d="M28 64 L28 30 L42 30 L42 64 Z M78 64 L78 30 L92 30 L92 64 Z" fill="#dcb57a"/>
+    <path d="M28 30 L28 25 L32 25 L32 30 M38 30 L38 25 L42 25 L42 30 M78 30 L78 25 L82 25 L82 30 M88 30 L88 25 L92 25 L92 30" fill="#dcb57a"/>
+    <path d="M54 64 L54 54 Q60 47 66 54 L66 64 Z" fill="#6a4c2c"/>
+    <path d="M85 25 L85 10" stroke-width="2"/><path d="M85 10 L97 14 L85 18 Z" fill="#e94b3c" stroke-width="1.8"/>`),
+  quarry: card(`${ground('#9a7150')}
+    <ellipse cx="54" cy="62" rx="46" ry="22" fill="#b3aea4"/>
+    <ellipse cx="54" cy="64" rx="34" ry="15" fill="#94908a"/>
+    <ellipse cx="54" cy="66" rx="22" ry="9" fill="#dc9566"/>
+    <ellipse cx="54" cy="67" rx="10" ry="3.6" fill="#4fa6e0" stroke-width="1.6"/>
+    <path d="M100 58 L74 68" stroke="${O}" stroke-width="9"/><path d="M100 58 L74 68" stroke="#b3aea4" stroke-width="6"/>
+    <path d="M86 40 Q98 20 112 40 Z" fill="#a7a298"/>
+    <circle cx="94" cy="36" r="2" fill="#d4cfc5" stroke-width="1.2"/><circle cx="103" cy="33" r="2" fill="#8a867f" stroke-width="1.2"/>
+    ${rock(36, 68, 0.6, '#858b91')}`),
+};

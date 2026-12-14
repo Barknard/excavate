@@ -3,11 +3,15 @@
 import * as THREE from 'three';
 import { Beacon } from './beacon.js';
 import { Ride, Heft, wade, trackSag, sagAt, SAG_N } from './ride.js';
-import { toon, PartBuilder, addOutlineNormals, outlineMaterial, hazardTexture, grilleTexture, glassTexture } from './toon.js';
+import { toon, addOutlineNormals, outlineMaterial, hazardTexture, grilleTexture, glassTexture } from './toon.js';
+import * as D from './detail.js';
+import * as FD from './fleetdetail.js';
+import { ExcavatorPB as PartBuilder } from './detail.js';   // folds the plain toon paints into one atlas mesh per part
 import { Region, inArea } from './region.js';
 import { recruit, letGo, freshPart } from './team.js';
 import { GROUND } from './sim.js';
 import { aroundFixed, clearOfFixed } from './crane.js';
+import { settle, settled, takenBy, overlapAt, blocked, traffic, bump, backOff, moved as movedNow } from './contact.js';
 
 const YELLOW = 0xf2b705, YELLOW_DK = 0xd99a00, DARK = 0x3a3e45, BLACK = 0x1f2124, STEEL = 0xd7dce3, RED = 0xc8452f;
 // count what goes into the bucket by kind of ground (call before adding vol to o.load); the load is whatever most of it is
@@ -193,6 +197,7 @@ export class Excavator {
     lo.add(box(1.0, 0.1, 0.5), m.dark, 0, 0.22, 0);
     lo.add(cyl(0.74, 0.12, 28), m.dark, 0, 0.62, 0);             // swing ring
     lo.add(cyl(0.66, 0.06, 28), m.steel, 0, 0.69, 0);
+    FD.excLower(lo, TRACK_X);
     lo.build(this.lower);
 
     // sprockets (rear) and idlers (front) turn with the tracks
@@ -208,6 +213,7 @@ export class Excavator {
         sp.add(box(0.28, 0.07, 0.07), m.dark, 0, Math.cos(a) * 0.26, Math.sin(a) * 0.26, -a);
       }
       for (let k = 0; k < 6; k++) { const a = k / 6 * Math.PI * 2; sp.add(pin(0.025, 0.36), m.steel, 0, Math.cos(a) * 0.08, Math.sin(a) * 0.08); }
+      FD.excSprocket(sp, sx);
       sp.build(spr, { thickness: 0.014 });
       this.lower.add(spr);
       const idl = new THREE.Group();
@@ -217,6 +223,7 @@ export class Excavator {
       ip.add(pin(0.2, 0.32), m.black);
       ip.add(pin(0.08, 0.36), m.steel);
       for (let k = 0; k < 4; k++) { const a = k / 4 * Math.PI * 2; ip.add(box(0.33, 0.05, 0.05), m.dark, 0, Math.cos(a) * 0.14, Math.sin(a) * 0.14, -a); }
+      FD.excIdler(ip, sx);
       ip.build(idl, { thickness: 0.014 });
       this.lower.add(idl);
       this.wheels.push(spr, idl);
@@ -274,11 +281,18 @@ export class Excavator {
     // cab
     const cx = 0.66, cz = 0.4;
     up.add(rbox(0.96, 0.32, 1.12, 0.05), m.yellow, cx, 0.78, cz);                     // cab base
-    up.add(box(0.9, 1.0, 1.06), m.dark, cx, 1.42, cz);                                // cab shell (dark inside)
-    up.add(box(0.8, 0.86, 0.02), m.glass, cx, 1.44, cz + 0.535, 0, 0, 0, false);        // front glass
-    up.add(box(0.02, 0.86, 0.95), m.glass, cx + 0.455, 1.44, cz, 0, 0, 0, false);        // left glass
-    up.add(box(0.02, 0.86, 0.7), m.glass, cx - 0.455, 1.44, cz + 0.12, 0, 0, 0, false);  // right glass
-    up.add(box(0.8, 0.6, 0.02), m.glass, cx, 1.55, cz - 0.535, 0, 0, 0, false);         // back glass
+    // an open little room with clear glass, so the driver shows: floor, band under the glass, header, back and side walls
+    const cg = D.clearGlass();
+    up.add(box(0.86, 0.04, 1.02), m.dark, cx, 0.96, cz, 0, 0, 0, false);
+    up.add(box(0.9, 0.09, 1.06), m.yellow, cx, 0.98, cz);
+    up.add(box(0.9, 0.06, 1.06), m.yellow, cx, 1.89, cz, 0, 0, 0, false);
+    up.add(box(0.9, 0.32, 0.03), m.yellow, cx, 1.09, cz - 0.52);
+    up.add(box(0.8, 0.28, 0.02), m.dark, cx, 1.1, cz - 0.5, 0, 0, 0, false);
+    up.add(box(0.03, 0.86, 0.32), m.yellow, cx - 0.44, 1.44, cz - 0.37);
+    up.add(box(0.8, 0.86, 0.02), cg, cx, 1.44, cz + 0.535, 0, 0, 0, false);        // front glass
+    up.add(box(0.02, 0.86, 0.95), cg, cx + 0.455, 1.44, cz, 0, 0, 0, false);        // left glass
+    up.add(box(0.02, 0.86, 0.7), cg, cx - 0.455, 1.44, cz + 0.17, 0, 0, 0, false);  // right glass
+    up.add(box(0.8, 0.6, 0.02), cg, cx, 1.55, cz - 0.535, 0, 0, 0, false);         // back glass
     for (const [px, pz] of [[0.46, 0.54], [-0.46, 0.54], [0.46, -0.54], [-0.46, -0.54]])
       up.add(box(0.07, 1.04, 0.07), m.yellow, cx + px, 1.42, cz + pz);                   // pillars
     up.add(box(0.06, 0.06, 1.06), m.yellow, cx + 0.46, 1.0, cz);                         // door sill
@@ -287,9 +301,8 @@ export class Excavator {
     up.add(box(0.012, 0.5, 0.012), m.black, cx + 0.1, 1.38, cz + 0.55, 0, 0, 0.5, false); // wiper
     up.add(box(0.012, 0.012, 0.18), m.black, cx + 0.47, 1.4, cz + 0.2);                  // door handle
     // seat and operator controls seen through the glass
-    up.add(rbox(0.36, 0.42, 0.12, 0.04), m.black, cx, 1.22, cz - 0.3);
-    up.add(box(0.05, 0.18, 0.05), m.black, cx + 0.22, 1.12, cz + 0.05);
-    up.add(box(0.05, 0.18, 0.05), m.black, cx - 0.22, 1.12, cz + 0.05);
+    D.driver(up, { x: cx, y: 0.98, z: cz, w: 0.9, h: 0.94, d: 1.06, lever: true, hat: D.C.WH });
+    FD.excUpper(up, cx, cz, P0);
     // mirror on a stalk
     up.add(cyl(0.015, 0.5, 6), m.dark, cx + 0.58, 1.3, cz + 0.6);
     up.add(rbox(0.04, 0.2, 0.14, 0.015), m.dark, cx + 0.6, 1.58, cz + 0.6);
@@ -343,6 +356,7 @@ export class Excavator {
     // hydraulic hoses running along the boom
     for (const hx of [-0.07, 0.07]) bm.add(tube([[hx, 0.2, 0.1], [hx, 0.38, 0.6], [hx, 0.66, 1.3], [hx, 0.5, 2.0], [hx, 0.27, L1 - 0.1]], 0.028), m.black);
     bm.add(rbox(0.14, 0.1, 0.12, 0.02), m.dark, 0, 0.62, 1.15);                // boom work light
+    FD.excBoom(bm, L1);
     bm.build(this.boom);
 
     // ----- stick -----
@@ -356,6 +370,7 @@ export class Excavator {
     st.add(pin(0.05, 0.36), m.steel, 0, 0.22, 0.25);
     st.add(pin(0.05, 0.36), m.steel, 0, 0.08, L2 - 0.28);
     for (const hx of [-0.05, 0.05]) st.add(tube([[hx, 0.3, -0.3], [hx, 0.25, 0.2], [hx, 0.2, 0.9], [hx, 0.16, L2 - 0.4]], 0.022), m.black);
+    FD.excStick(st, L2);
     st.build(this.stick);
 
     // ----- bucket -----
@@ -379,6 +394,7 @@ export class Excavator {
     }
     bk.add(pin(0.055, 0.42), m.steel, 0, 0, 0);
     bk.add(pin(0.045, 0.42), m.steel, 0, 0.32, -0.05);
+    FD.excBucket(bk);
     bk.build(this.bucket);
     // sand carried in the bucket
     this.loadMesh = new THREE.Mesh(new THREE.SphereGeometry(0.34, 14, 10), m.sand);
@@ -754,6 +770,7 @@ export class Excavator {
 
   // ======================= update =======================
   update(dt, time) {
+    settle(this.fleet, time, dt);   // once a frame for everyone: bodies that overlap are pushed apart (contact.js)
     // asleep and still: almost free. Every quarter second, check whether the sand moved under it.
     if (this.restful && this.state === 'asleep' && this.shake <= 0) {
       this.gcheck = (this.gcheck || 0) - dt;
@@ -850,7 +867,9 @@ export class Excavator {
     if (!(this.state === 'digging' && (this.phase === 1 || this.phase === 2))) this.keepBucketAbove();
     this.audio.setHydraulics(running ? Math.min(1, (this.jointSpeed || 0) / dt / 2.2) : 0, running ? this.strain : 0);
 
-    // idle shiver of a running diesel, and the big shake on start-up
+    // idle shiver of a running diesel, and the big shake on start-up (dies away if the start-up was cut short, or an
+    // asleep excavator would count as busy for ever and keep the picture redrawing)
+    if (this.state !== 'waking' && this.shake > 0) this.shake = Math.max(0, this.shake - dt * 2);
     const shiver = running ? 0.006 : 0;
     const sh = shiver + this.shake * 0.03;
     this.upper.position.x = (Math.random() - 0.5) * sh;
@@ -891,11 +910,38 @@ export class Excavator {
     const pos = this.root.position;
     const goal = this.drive;
     const pv = this.exV; this.exV = 0;   // how far it went last frame (pulling away builds up from a standstill)
-    let dx = goal.x - pos.x, dz = goal.z - pos.z;
+    // stuck behind something (contact.js stops it just short of anything in the way): go round it by a waypoint beside
+    // it, and after a few goes (or with something parked on the spot) stop as close as it got
+    if ((this.blockT || 0) > 0.6) {
+      this.blockT = 0;
+      const b = this.blocker;
+      const near = takenBy(this, b, goal.x, goal.z, goal.finalHeading);
+      // a machine passing over the spot: wait for it (a while); one standing on it: stop here
+      const pass = near && !settled(b) && (goal.waits = (goal.waits || 0) + 1) < 20;
+      if (!pass) goal.blocks = (goal.blocks || 0) + 1;
+      if ((near && !pass) || goal.blocks > 5) return this.giveUpDrive();
+      const w = !pass && b && (goal.blocks >= 2 || !goal.detour) ? this.detourAround(b, goal) : null;
+      if (w) goal.detour = { x: w[0], z: w[1], t: 0 };
+    }
+    if (this.giveWay) {
+      // waited for another machine and still in its way: back off a little, then carry on
+      const b = backOff(this, this.giveWay.dir);
+      this.giveWay = null;
+      if (b) goal.detour = { x: b[0], z: b[1], t: 0 };
+    }
+    let gx = goal.x, gz = goal.z;
+    const W = goal.detour;
+    if (W) {
+      W.t += dt;
+      if (Math.hypot(W.x - pos.x, W.z - pos.z) < 0.6 || W.t > 8) goal.detour = null;
+      else { gx = W.x; gz = W.z; }
+    }
+    let dx = gx - pos.x, dz = gz - pos.z;
     let dist = Math.hypot(dx, dz);
+    if (goal.detour) dist = Math.max(0.5, dist);   // a waypoint is driven through, not stopped at
     // round the tower crane's footing (it never moves), by a waypoint beside it
-    const way = aroundFixed(this.fleet, this, pos.x, pos.z, goal.x, goal.z, 1.7, this.wayPt || (this.wayPt = [0, 0]));
-    if (way[0] !== goal.x || way[1] !== goal.z) { dx = way[0] - pos.x; dz = way[1] - pos.z; dist = Math.max(0.5, Math.hypot(dx, dz)); }
+    const way = aroundFixed(this.fleet, this, pos.x, pos.z, gx, gz, 1.7, this.wayPt || (this.wayPt = [0, 0]));
+    if (way[0] !== gx || way[1] !== gz) { dx = way[0] - pos.x; dz = way[1] - pos.z; dist = Math.max(0.5, Math.hypot(dx, dz)); }
     let moving = 0;
     if (dist < 0.08) {
       // final turn to face the target (or the parking heading)
@@ -905,8 +951,11 @@ export class Excavator {
         const e = wrapAngle(want - this.heading);
         if (Math.abs(e) > 0.04) {
           const st = Math.sign(e) * Math.min(Math.abs(e), dt * 1.4);
+          if (blocked(this, pos.x, pos.z, this.heading + st)) { this.blockT = (this.blockT || 0) + dt; return { moving: 0, arrived: false }; }
+          this.blockT = 0;
           this.heading += st;
           this.turnTracks(st);
+          movedNow(this);
           this.placeOnGround(Math.min(1, dt * 8));
           return { moving: 0.6, arrived: false };
         }
@@ -919,13 +968,30 @@ export class Excavator {
     const e = wrapAngle(want - this.heading);
     if (Math.abs(e) > 0.1) {
       const st = Math.sign(e) * Math.min(Math.abs(e), dt * 1.4);
-      this.heading += st;
-      this.turnTracks(st);
-      moving = 0.6;
+      if (blocked(this, pos.x, pos.z, this.heading + st)) this.blockT = (this.blockT || 0) + dt;
+      else {
+        this.blockT = 0;
+        this.heading += st;
+        this.turnTracks(st);
+        movedNow(this);
+        moving = 0.6;
+      }
     } else {
-      this.heading += e * Math.min(1, dt * 4);
       this.feelTraction(dir, pv);
-      const v = Math.min(dist, dt * 1.6 * this.grip);
+      let v = Math.min(dist, dt * 1.6 * this.grip);
+      // look ahead (slow for what is in the way, or wait for a machine with a better claim), then the move rule
+      v *= traffic(this, v * dir, 0, dt);
+      const nh = this.heading + e * Math.min(1, dt * 4);
+      if (v > 1e-6 && blocked(this, pos.x + Math.sin(nh) * v * dir, pos.z + Math.cos(nh) * v * dir, nh)) {
+        if (!this.blockT) bump(this, this.blocker, this.spd || 0);
+        this.blockT = (this.blockT || 0) + dt;
+        v = 0;
+      }
+      this.spd = v / (dt || 1 / 60);
+      if (v <= 1e-6) { this.layoutShoes(); this.placeOnGround(Math.min(1, dt * 8)); return { moving: 0, arrived: false }; }
+      this.blockT = 0;
+      this.heading = nh;
+      movedNow(this);
       this.exV = v * dir;
       pos.x += Math.sin(this.heading) * v * dir;
       pos.z += Math.cos(this.heading) * v * dir;
@@ -944,6 +1010,35 @@ export class Excavator {
     this.layoutShoes();
     this.placeOnGround(Math.min(1, dt * 8));
     return { moving, arrived: false };
+  }
+
+  // could not get to where it was going: parking, it settles down here; a dig in reach is dug from here; otherwise
+  // that spot is let go, calmly (the arm folds back and the next order, if any, comes up)
+  giveUpDrive() {
+    const pos = this.root.position, T = this.target;
+    this.blockT = 0;
+    if (this.state === 'parking') return { moving: 0, arrived: true };
+    if (T && Math.hypot(T.x - pos.x, T.z - pos.z) < 4.6) return { moving: 0, arrived: true };
+    this.target = null; this.drive = null;
+    this.fromPose = { ...this.pose };
+    this.state = 'stowing'; this.t = 0; this.idle = 0;
+    return { moving: 0, arrived: false };
+  }
+  // a waypoint beside what is in the way, round the side nearer the goal
+  detourAround(o, g) {
+    const pos = this.root.position, op = o.root.position, lim = this.sand.size / 2 - 2;
+    let ax = op.x - pos.x, az = op.z - pos.z;
+    const d = Math.hypot(ax, az) || 1; ax /= d; az /= d;
+    const off = (o.radius ?? 1.9) + 2.2;
+    let best = null, bd = Infinity;
+    for (const sd of [1, -1]) {
+      const wx = op.x - az * sd * off, wz = op.z + ax * sd * off;
+      if (Math.abs(wx) > lim || Math.abs(wz) > lim) continue;
+      let c = Math.hypot(wx - pos.x, wz - pos.z) + Math.hypot(g.x - wx, g.z - wz);
+      if (overlapAt(this, wx, wz, Math.atan2(wx - pos.x, wz - pos.z), 0.1) > 0) c += 40;   // that side is taken too
+      if (c < bd) { bd = c; best = [wx, wz]; }
+    }
+    return best;
   }
 
   turnTracks(st) {

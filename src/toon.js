@@ -130,26 +130,29 @@ function canvasTex(w, h, draw, repeat) {
   return t;
 }
 
-export function hazardTexture() {
-  return canvasTex(256, 64, (g, w, h) => {
-    g.fillStyle = '#f2b705'; g.fillRect(0, 0, w, h);
-    g.fillStyle = '#26221d';
-    for (let x = -h; x < w + h; x += 48) {
-      g.beginPath(); g.moveTo(x, h); g.lineTo(x + 24, h); g.lineTo(x + 24 + h, 0); g.lineTo(x + h, 0); g.closePath(); g.fill();
-    }
-  });
-}
+// The painters are shared with the machines' texture atlas (detail.js), which copies them into one picture; a texture
+// made here carries userData.atlas so the machine part builders can fold it into that atlas instead of a mesh of its own.
+const tagged = (t, key) => { t.userData.atlas = key; return t; };
 
-export function grilleTexture() {
-  return canvasTex(128, 64, (g, w, h) => {
-    g.fillStyle = '#3a3d42'; g.fillRect(0, 0, w, h);
-    g.fillStyle = '#17191c';
-    for (let y = 6; y < h - 4; y += 8) g.fillRect(6, y, w - 12, 4);
-  });
+export function drawHazard(g, w, h) {
+  g.fillStyle = '#f2b705'; g.fillRect(0, 0, w, h);
+  g.fillStyle = '#26221d';
+  for (let x = -h; x < w + h; x += 48) {
+    g.beginPath(); g.moveTo(x, h); g.lineTo(x + 24, h); g.lineTo(x + 24 + h, 0); g.lineTo(x + h, 0); g.closePath(); g.fill();
+  }
 }
+export function hazardTexture() { return tagged(canvasTex(256, 64, drawHazard), 'hazard'); }
 
-export function glassTexture() {
-  return canvasTex(128, 128, (g, w, h) => {
+export function drawGrille(g, w, h) {
+  g.fillStyle = '#3a3d42'; g.fillRect(0, 0, w, h);
+  g.fillStyle = '#17191c';
+  for (let y = 6; y < h - 4; y += 8) g.fillRect(6, y, w - 12, 4);
+}
+export function grilleTexture() { return tagged(canvasTex(128, 64, drawGrille), 'grille'); }
+
+export function glassTexture() { return tagged(canvasTex(128, 128, drawGlass), 'glass'); }
+export function drawGlass(g, w, h) {
+  {
     const gr = g.createLinearGradient(0, 0, w, h);
     gr.addColorStop(0, '#bfe4f2'); gr.addColorStop(1, '#5f9fbf');
     g.fillStyle = gr; g.fillRect(0, 0, w, h);
@@ -157,7 +160,7 @@ export function glassTexture() {
     g.beginPath(); g.moveTo(w * 0.15, h); g.lineTo(w * 0.35, h); g.lineTo(w * 0.85, 0); g.lineTo(w * 0.65, 0); g.fill();
     g.fillStyle = 'rgba(255,255,255,0.3)';
     g.beginPath(); g.moveTo(w * 0.45, h); g.lineTo(w * 0.52, h); g.lineTo(w, h * 0.15); g.lineTo(w, 0.02 * h); g.fill();
-  });
+  }
 }
 
 export function woodTexture() {

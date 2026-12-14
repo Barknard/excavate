@@ -59,7 +59,10 @@ import * as THREE from 'three';
 import { GROUND } from './sim.js';
 import { toon, addOutlineNormals, outlineMaterial, hazardTexture, grilleTexture, glassTexture } from './toon.js';
 import { Beacon, mergeColored } from './beacon.js';
+import * as D from './detail.js';
+import * as FD from './fleetdetail.js';
 import { routeSearch } from './nav.js';
+import { settle, settled, takenBy, overlapAt, blocked, traffic, bump, backOff, standOff, moved as movedNow } from './contact.js';
 import { Ride, Heft, rut, wade, trackSag, sagAt, SAG_N } from './ride.js';
 import { Region, inArea } from './region.js';
 import { DIGGERS, BUCKETERS, YIELD, recruit, greet, helpOrder, letGo, areasOf, sourceSpot, haulAwaySpots, freshPart } from './team.js';
@@ -141,41 +144,9 @@ function loadKind(o, k, vol) {
   if (t[k] > t[o.loadMat | 0]) o.loadMat = k;
 }
 
-// Collects pieces for one rigid part: one vertex-coloured toon mesh, one mesh per textured material, one outline.
-class CB {
-  constructor() { this.col = []; this.tex = new Map(); this.ol = []; }
-  add(geo, color, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0, outline = true) { return this.addM(geo, color, mat(x, y, z, rx, ry, rz), outline); }
-  addM(geo, color, m, outline = true) {
-    this.col.push({ geo, matrix: m, color });
-    if (outline) this.ol.push({ geo, matrix: m });
-    return this;
-  }
-  addT(geo, material, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0, outline = false) {
-    const m = mat(x, y, z, rx, ry, rz);
-    if (!this.tex.has(material)) this.tex.set(material, []);
-    this.tex.get(material).push({ geo, matrix: m });
-    if (outline) this.ol.push({ geo, matrix: m });
-    return this;
-  }
-  build(group, { thickness = 0.02, shadows = true } = {}) {
-    if (this.col.length) {
-      const mesh = new THREE.Mesh(mergeColored(this.col), mats().vc);
-      mesh.castShadow = shadows; mesh.receiveShadow = shadows;
-      group.add(mesh);
-    }
-    for (const [m, list] of this.tex) {
-      const mesh = new THREE.Mesh(mergeColored(list, false), m);
-      mesh.castShadow = false; mesh.receiveShadow = shadows;   // decals and glass: the body already casts the shadow
-      group.add(mesh);
-    }
-    if (this.ol.length && thickness > 0) {
-      const o = new THREE.Mesh(addOutlineNormals(mergeColored(this.ol, false)), outlineMaterial(thickness));
-      o.renderOrder = -1;
-      group.add(o);
-    }
-    return group;
-  }
-}
+// Collects pieces for one rigid part (detail.js): one toon mesh on the shared atlas (glass, hazard and grille pictures
+// folded in), one outline, one fine-detail mesh drawn only up close, and a mesh for clear glass.
+const CB = D.DB;
 
 function marker(parent, name, x, y, z) {
   const o = new THREE.Object3D();
@@ -206,31 +177,51 @@ function wheel(b, r, w, sx = 1, rim = Y, { x = 0, y = 0, z = 0, lugs = 14, dual 
     b.add(cyl(0.018, 0.05, 6).rotateZ(Math.PI / 2), CH, x + face + sx * 0.05, y + Math.cos(a) * r * 0.18, z + Math.sin(a) * r * 0.18, 0, 0, 0, false);
   }
   if (dual) b.add(cyl(r * 0.6, 0.02, 18).rotateZ(Math.PI / 2), DK, x, y, z, 0, 0, 0, false);
+  D.wheelExtras(b, r, w, sx, x, y, z);   // bead ring, rim holes and a valve, up close
+  // a raised shoulder rib between the lugs on both sides of the tread
+  for (const side of [-1, 1]) b.f(new THREE.TorusGeometry(r * 0.985, 0.012, 4, 22).rotateY(Math.PI / 2), BK, x + side * w * 0.36, y, z);
 }
 
 // a closed cab with glass all round; returns the roof top height
-function cab(b, { x = 0, y, z, w, h, d, frame = Y, roof = Y, mirror = 1, glassBack = true, wiper = true }) {
-  const m = mats();
-  b.add(box(w - 0.05, h, d - 0.05), DK, x, y + h / 2, z);                                    // dark inside
-  const gh = h * 0.8, gy = y + h * 0.52;
-  b.addT(box(w - 0.1, gh, 0.02), m.glass, x, gy, z + d / 2 - 0.01);                         // front glass
-  if (glassBack) b.addT(box(w - 0.1, gh * 0.75, 0.02), m.glass, x, gy + gh * 0.1, z - d / 2 + 0.01);
-  b.addT(box(0.02, gh, d - 0.12), m.glass, x + w / 2 - 0.01, gy, z);                        // side glass
-  b.addT(box(0.02, gh, d - 0.12), m.glass, x - w / 2 + 0.01, gy, z);
+function cab(b, { x = 0, y, z, w, h, d, frame = Y, roof = Y, mirror = 1, glassBack = true, wiper = true, lever = false }) {
+  const m = mats(), cg = D.clearGlass();
+  const gh = h * 0.8, gy = y + h * 0.52, g0 = gy - gh / 2, g1 = gy + gh / 2;
+  // a real little room: floor, low walls under the glass, a header band over it, a dark back wall inside
+  b.add(box(w - 0.06, 0.04, d - 0.06), DK, x, y + 0.02, z, 0, 0, 0, false);
+  b.add(box(w - 0.04, g0 - y, 0.04), frame, x, (y + g0) / 2, z + d / 2 - 0.02);
+  for (const sx of [-1, 1]) b.add(box(0.04, g0 - y, d - 0.04), frame, x + sx * (w / 2 - 0.02), (y + g0) / 2, z);
+  b.add(box(w - 0.04, y + h - g1, 0.04), frame, x, (g1 + y + h) / 2, z + d / 2 - 0.02);
+  for (const sx of [-1, 1]) b.add(box(0.04, y + h - g1, d - 0.04), frame, x + sx * (w / 2 - 0.02), (g1 + y + h) / 2, z);
+  const bt = glassBack ? gy + gh * 0.1 - gh * 0.375 : y + h;
+  b.add(box(w - 0.04, bt - y, 0.04), frame, x, (y + bt) / 2, z - d / 2 + 0.02);
+  b.add(box(w - 0.12, bt - y - 0.04, 0.02), DK, x, (y + bt) / 2, z - d / 2 + 0.05, 0, 0, 0, false);
+  if (glassBack) b.add(box(w - 0.04, y + h - (gy + gh * 0.475), 0.04), frame, x, (gy + gh * 0.475 + y + h) / 2, z - d / 2 + 0.02);
+  // clear glass all round, so the driver shows through
+  b.add(box(w - 0.1, gh, 0.02), cg, x, gy, z + d / 2 - 0.01, 0, 0, 0, false);
+  if (glassBack) b.add(box(w - 0.1, gh * 0.75, 0.02), cg, x, gy + gh * 0.1, z - d / 2 + 0.01, 0, 0, 0, false);
+  b.add(box(0.02, gh, d - 0.12), cg, x + w / 2 - 0.01, gy, z, 0, 0, 0, false);
+  b.add(box(0.02, gh, d - 0.12), cg, x - w / 2 + 0.01, gy, z, 0, 0, 0, false);
   for (const [px, pz] of [[1, 1], [-1, 1], [1, -1], [-1, -1]])
     b.add(box(0.07, h + 0.02, 0.07), frame, x + px * (w / 2 - 0.02), y + h / 2, z + pz * (d / 2 - 0.02)); // pillars
   b.add(box(w + 0.02, 0.07, 0.07), frame, x, y + 0.04, z + d / 2 - 0.02);                    // sills
   b.add(box(0.07, 0.07, d), frame, x + w / 2 - 0.02, y + 0.04, z);
   b.add(box(0.07, 0.07, d), frame, x - w / 2 + 0.02, y + 0.04, z);
   b.add(rbox(w + 0.1, 0.09, d + 0.12, 0.035), roof, x, y + h + 0.045, z);                    // roof
-  b.add(box(w, 0.025, 0.16), DK, x, y + h + 0.04, z + d / 2 + 0.1, 0.22, 0, 0);               // sun visor
-  if (wiper) b.add(box(0.012, gh * 0.6, 0.012), BK, x + w * 0.1, y + h * 0.45, z + d / 2 + 0.02, 0, 0, 0.5, false);
-  // seat, wheel and levers through the glass
-  b.add(rbox(0.34, 0.4, 0.12, 0.04), BK, x, y + h * 0.42, z - d * 0.22);
-  b.add(rbox(0.34, 0.08, 0.3, 0.03), BK, x, y + h * 0.2, z - d * 0.08);
-  b.add(torus(0.1, 0.014, 14, 5), BK, x, y + h * 0.45, z + d * 0.25, -0.9, 0, 0, false);
-  b.add(box(0.04, 0.16, 0.04), BK, x + 0.2, y + h * 0.28, z + d * 0.05, 0.3, 0, 0, false);
-  b.add(box(0.04, 0.16, 0.04), BK, x - 0.2, y + h * 0.28, z + d * 0.05, 0.3, 0, 0, false);
+  b.add(box(w, 0.025, 0.07), DK, x, y + h + 0.03, z + d / 2 + 0.07, 0.1, 0, 0);               // sun visor (short, so the driver shows)
+  // door frame and hinges on the left side, a gutter strip round the roof, an aerial with a ball on top
+  D.seam(b, x + w / 2, gy - 0.02, z + 0.02, d - 0.2, gh + 0.06, 'x', frame === Y ? YD : DK, 0.03);
+  D.boltLine(b, [x + w / 2 + 0.01, gy + gh * 0.32, z + d / 2 - 0.09], [x + w / 2 + 0.01, gy - gh * 0.32, z + d / 2 - 0.09], 2, 'x', 1.6, DK);
+  b.f(box(w + 0.12, 0.018, 0.02), DK, x, y + h + 0.005, z + d / 2 + 0.06);
+  b.f(box(w + 0.12, 0.018, 0.02), DK, x, y + h + 0.005, z - d / 2 - 0.06);
+  b.add(cyl(0.008, 0.36, 5), BK, x - w / 2 + 0.06, y + h + 0.27, z - d / 2 + 0.02, -0.12, 0, 0, false);
+  b.add(sphere(0.022, 6, 4), RD, x - w / 2 + 0.06, y + h + 0.45, z - d / 2 - 0.0, 0, 0, 0, false);
+  // two little work lights on the back corners of the roof
+  for (const sx of [-1, 1]) D.workLight(b, x + sx * (w / 2 - 0.1), y + h + 0.15, z - d / 2 + 0.02, -1, 0.85);
+  if (wiper) {
+    for (const wx of w > 1.4 ? [-w * 0.22, w * 0.18] : [w * 0.05]) D.wiper(b, x + wx, g0 + 0.03, z + d / 2, gh * 0.62, 0.55, 1);
+  }
+  // seat, dashboard and the driver (on the left in a wide truck cab, with an empty seat for a friend)
+  D.driver(b, { x, y, z, w, h, d, lever, hat: frame === Y ? WH : undefined });
   // mirror on a stalk and a door handle
   if (mirror) {
     for (const sx of mirror === 2 ? [1, -1] : [1]) {
@@ -836,6 +827,13 @@ export class Machine {
     let load = 0.35;
     if (s.k === 'drive') {
       this.drive = s;
+      if ((s.must || s.goalT) && !s.detour) {
+        // getting no nearer the work (boxed in by machines standing round it): after a while stop trying, calmly
+        const G = s.goalT || (s.goalT = s.rear ? { x: s.rear.x, z: s.rear.z } : { x: s.x, z: s.z });
+        const gd = Math.hypot(this.root.position.x - G.x, this.root.position.z - G.z);
+        if (s.bestD === undefined || gd < s.bestD - 0.5) { s.bestD = gd; s.stall = 0; }
+        else if ((s.stall = (s.stall || 0) + dt) > 25) s.done = true;
+      }
       const r = this.driveStep(dt, s);
       if (s.tool) load = Math.max(load, s.tool.call(this, dt, r, s) || 0.5);
       else load = r ? 0.6 : 0.35;
@@ -868,17 +866,24 @@ export class Machine {
     this.v = 0; this.turn = 0;
     if (s.t > s.maxT || Math.abs(s.turned || 0) > 5.8) { s.done = true; return 0; }   // out of time, or going round in circles
     // stuck behind another machine: back off a little, go round it, and give up on this leg after a few tries
+    if (s.offPlan) { s.offPlan = false; if (s.route) s.route = null; }   // nudged aside by a bump: plan again from here
     if (this.blockT > 0.4) {
       this.blockT = 0;
+      // nosing up to something on purpose (a loader to a truck's side) or backing off to give way: as far as it goes
+      if (s.touch || s.giveWay) { s.arrived = true; this.kb = 0; return 0; }
+      // the spot itself taken (our body there would stand on what stopped us), not just something on the way to it
+      const occupied = takenBy(this, this.blocker, s.x, s.z, s.face);
+      // a machine only passing over the spot: wait for it (a while) instead of giving the spot up
+      if (occupied && !settled(this.blocker) && (s.waits = (s.waits || 0) + 1) < 20) return 0;
       s.blocks = (s.blocks || 0) + 1;
-      const bp = this.blocker && this.blocker.root.position;
-      const occupied = bp && Math.hypot(bp.x - s.x, bp.z - s.z) < (this.blocker.radius ?? 1.9) + this.radius * 0.7;
       if (occupied || s.blocks > (s.detour ? 3 : 7)) { s.done = true; this.kb = 0; return 0; }
       if (S.steer === 'wheel') {
         // wriggle free: the short move (ahead or back, straight or on full lock) that is open and gets nearest the goal
         this.esc = this.escape(s);
         if (!this.esc) { s.done = true; return 0; }
         this.kt = 0; this.kf = 1.1;
+        // working as it goes but stopped twice: plan a way round instead of steering straight back into it
+        if (s.work && s.blocks >= 2) s.workRoute = true;
         // a planned route: plan again from wherever the wriggle leaves us, round whatever was in the way
         if (this.routeWanted(s)) { s.route = null; return 0; }
       }
@@ -979,16 +984,31 @@ export class Machine {
   // rotate in place (crawlers and skid steers)
   turnBy(dh, s) {
     dh *= this.turnGrip;   // turning on the spot: the going counts, pulling away does not
-    if (this.collides(this.root.position.x, this.root.position.z, this.heading + dh, s && s.ignore)) { this.blockT += this.dt; return; }
+    if (this.collides(this.root.position.x, this.root.position.z, this.heading + dh)) { this.blockT += this.dt; return; }
     this.blockT = 0;
     this.heading = wrapAngle(this.heading + dh);
     this.turn = dh;
+    movedNow(this);
     this.travelTurn(dh);
   }
 
   // move d along the heading (negative = backward) while turning by dh
   moveBy(d, dh, s, backing = false) {
     d *= this.grip; dh *= this.grip;
+    // look ahead first (contact.js): slow for whatever is in the way, and give way to a machine with a better claim
+    const k = traffic(this, d, dh, this.dt);
+    if (k <= 0) {
+      this.v = 0; this.turn = 0; this._spd = 0;
+      const gw = this.giveWay;
+      if (gw) {
+        // waited and still in the other's way: back off a little and come again (a planned route is planned afresh)
+        this.giveWay = null;
+        const b = backOff(this, gw.dir);
+        if (b) { this.steps.unshift({ k: 'drive', x: b[0], z: b[1], rev: gw.dir > 0, tol: 0.25, maxT: 5, noRoute: true, giveWay: true }); if (s) s.route = null; }
+      }
+      return 0;
+    }
+    d *= k; dh *= k;
     const pos = this.root.position;
     const nh = this.heading + dh;
     // the rear axle follows its own track (no swinging out of the tail); crawlers and articulated machines pivot mid-way
@@ -997,10 +1017,17 @@ export class Machine {
     let nz = pos.z + Math.cos(this.heading) * pz + Math.cos(mh) * d - Math.cos(nh) * pz;
     [nx, nz] = this.clampXZ(nx, nz);
     this.lastTry = d;
-    if (this.collides(nx, nz, nh, s && s.ignore)) { this.blockT += this.dt; this.v = 0; return 0; }
+    if (this.collides(nx, nz, nh)) {
+      // stopped by something: a soft bump if it came in at a fair speed (contact.js), then the blocked logic takes over
+      if (this.blockT === 0) bump(this, this.blocker, this._spd);
+      this.blockT += this.dt; this.v = 0; this._spd = 0;
+      return 0;
+    }
     this.blockT = 0; this.blocker = null;
     if (s) s.turned = (s.turned || 0) + dh;
     const moved = Math.hypot(nx - pos.x, nz - pos.z) * Math.sign(d);
+    this._spd = Math.abs(moved) / (this.dt || 1 / 60);
+    movedNow(this);
     pos.x = nx; pos.z = nz;
     this.heading = wrapAngle(nh);
     this.v = moved;
@@ -1013,34 +1040,11 @@ export class Machine {
     return moved;
   }
 
-  // footprint test against every other machine; only blocks moves that bring two machines closer while too close
-  collides(nx, nz, nh, ignore) {
-    const pos = this.root.position;
-    // total overlap with every machine nearby, now and after the move: a move may not make it worse
-    let worse = 0, who = null;
-    for (const o of this.fleet) {
-      if (o === this || !o.root || o === ignore || o.dockWith === this) continue;
-      const op = o.root.position;
-      const orad = o.radius ?? 1.9;
-      if (Math.hypot(op.x - nx, op.z - nz) > this.radius + orad + 0.4) continue;
-      const od = o.discs || null, oh = o.heading || 0;
-      const on = od ? od.length : 1;
-      let pNew = 0, pOld = 0;
-      for (const [za, ra] of this.discs) {
-        const ax = nx + Math.sin(nh) * za, az = nz + Math.cos(nh) * za;
-        const cx = pos.x + Math.sin(this.heading) * za, cz = pos.z + Math.cos(this.heading) * za;
-        for (let j = 0; j < on; j++) {
-          const zb = od ? od[j][0] : 0, rb = od ? od[j][1] : orad;
-          const bx = op.x + Math.sin(oh) * zb, bz = op.z + Math.cos(oh) * zb;
-          const lim = ra + rb + 0.08;
-          pNew += Math.max(0, lim - Math.hypot(ax - bx, az - bz));
-          pOld += Math.max(0, lim - Math.hypot(cx - bx, cz - bz));
-        }
-      }
-      if (pNew > pOld + 1e-5 && pNew - pOld > worse) { worse = pNew - pOld; who = o; }
-    }
-    if (who) { this.blocker = who; return true; }
-    return false;
+  // footprint test against every other machine, the crane's footing and the big props (contact.js): a move may not
+  // press deeper in; turning on the spot beside something and moves that ease off always may. Bodies never pass
+  // through each other, so `ignore` (kept for callers) no longer lets one machine drive into another.
+  collides(nx, nz, nh) {
+    return blocked(this, nx, nz, nh);
   }
 
   // wheeled drives to a spot plan a route first (forward and reverse arcs, three-point turns), then drive it
@@ -1149,15 +1153,30 @@ export class Machine {
 
   detourPoint(o, s) {
     const pos = this.root.position, op = o.root.position;
-    let ax = op.x - pos.x, az = op.z - pos.z;
-    const d = Math.hypot(ax, az) || 1;
-    ax /= d; az /= d;
+    const bx = pos.x - op.x, bz = pos.z - op.z, d = Math.hypot(bx, bz) || 1;
     const off = (o.radius ?? 1.9) + this.radius * 0.8 + 0.8;
+    // the leg there must clear the obstacle with our widest part (a low bucket too): when close, the point swings
+    // round toward our side until the straight line to it clears; too close for any line to clear, back away first
+    let side = 0;
+    for (const f of this._feet || []) side = Math.max(side, Math.abs(f[2]) + f[1]);
+    const C = (o.radius ?? 1.9) + (side || this.radius * 0.6) + 0.15;
+    if (d < C + 0.05) {
+      const wx = clamp(pos.x + bx / d * 1.8, -LIM, LIM), wz = clamp(pos.z + bz / d * 1.8, -LIM, LIM);
+      return [wx, wz];
+    }
+    const a0 = Math.atan2(bx, bz);
     let best = null, bd = Infinity;
     for (const sd of [1, -1]) {
-      const wx = op.x - az * sd * off, wz = op.z + ax * sd * off;
+      let wx = 0, wz = 0;
+      for (let th = Math.PI / 2; th > 0.2; th -= 0.15) {
+        const a = a0 + sd * th;
+        wx = op.x + Math.sin(a) * off; wz = op.z + Math.cos(a) * off;
+        const lx = wx - pos.x, lz = wz - pos.z, t = clamp(-(bx * lx + bz * lz) / (lx * lx + lz * lz || 1), 0, 1);
+        if (Math.hypot(bx + lx * t, bz + lz * t) >= C) break;
+      }
       if (Math.abs(wx) > LIM || Math.abs(wz) > LIM) continue;
-      const c = Math.hypot(wx - pos.x, wz - pos.z) + Math.hypot(s.x - wx, s.z - wz);
+      let c = Math.hypot(wx - pos.x, wz - pos.z) + Math.hypot(s.x - wx, s.z - wz);
+      if (overlapAt(this, wx, wz, Math.atan2(wx - pos.x, wz - pos.z), 0.1) > 0) c += 40;   // that side is taken too
       if (c < bd) { bd = c; best = [wx, wz]; }
     }
     return best;
@@ -1238,6 +1257,7 @@ export class Machine {
 
   // ======================= update =======================
   update(dt, time) {
+    settle(this.fleet, time, dt);   // once a frame for everyone: bodies that overlap are pushed apart (contact.js)
     if (this.state === 'asleep' && this.quiet) {
       // asleep costs almost nothing; still settle onto the sand if someone digs or piles under it
       this.gcheck = (this.gcheck || 0) - dt;
@@ -1541,7 +1561,7 @@ export class Bulldozer extends Machine {
     const l0 = lamp(b, 0.36, 1.33, 1.06), l1 = lamp(b, -0.36, 1.33, 1.06);
     // cab on a deck
     b.add(rbox(1.1, 0.2, 1.1, 0.05), Y, 0, 0.74, -0.5);
-    const roofY = cab(b, { y: 0.82, z: -0.5, w: 1.0, h: 1.06, d: 1.0, mirror: 2 });
+    const roofY = cab(b, { y: 0.82, z: -0.5, w: 1.0, h: 1.06, d: 1.0, mirror: 2, lever: true });
     rails(b, [[0.56, 1.05, -0.95], [0.6, 1.5, -0.8], [0.6, 1.5, -0.2], [0.56, 1.05, -0.06]]);
     rails(b, [[-0.56, 1.05, -0.95], [-0.6, 1.5, -0.8], [-0.6, 1.5, -0.2], [-0.56, 1.05, -0.06]]);
     b.add(box(0.26, 0.03, 0.16), DK, 0.66, 0.56, -0.1);
@@ -1560,6 +1580,7 @@ export class Bulldozer extends Machine {
       b.add(box(0.08, 0.5, 0.12), DK, x, 0.16, -1.84, -0.15, 0, 0);
       b.add(cyl(0.05, 0.14, 6, 0.012).rotateX(-2.4), ST, x, -0.08, -1.8);
     }
+    FD.dozerBody(b);
     b.build(root);
     marker(root, 'beaconAt', 0.3, roofY, -0.78);
     marker(root, 'exhaustAt', ...ex);
@@ -1575,6 +1596,7 @@ export class Bulldozer extends Machine {
       sp.add(pin(0.12, 0.32), ST);
       for (let j = 0; j < 10; j++) { const a = j / 10 * TAU; sp.add(box(0.26, 0.07, 0.07), DK, 0, Math.cos(a) * 0.26, Math.sin(a) * 0.26, -a); }
       for (let j = 0; j < 6; j++) { const a = j / 6 * TAU; sp.add(pin(0.022, 0.34), ST, 0, Math.cos(a) * 0.08, Math.sin(a) * 0.08, 0, 0, 0, false); }
+      FD.dozerSprocket(sp, sx);
       sp.build(spr, { thickness: 0.014 });
       root.add(spr);
     }
@@ -1602,6 +1624,7 @@ export class Bulldozer extends Machine {
     bl.add(box(BW * 0.9, 0.05, 0.14), Y, 0, by + 0.82, bz + 0.1);                   // spill guard
     bl.add(box(BW * 0.8, 0.1, 0.1), YD, 0, by + 0.25, bz - 0.12);
     bl.add(tube([[0.95, by + 0.35, 0.3], [0.75, by + 0.5, 1.0], [0.55, by + 0.55, bz - 0.15]], 0.035), Y);
+    FD.dozerBlade(bl, by, bz, BW);
     bl.build(blade);
     // a rolling log of sand in front of the blade
     const rg = new THREE.CylinderGeometry(1, 1, BW * 0.82, 12, 1).rotateZ(Math.PI / 2);
@@ -1850,6 +1873,7 @@ export class MotorGrader extends Machine {
       b.add(cyl(0.06, 0.5, 10), Y, sx * 0.45, 0.98, 0.65, 0, 0, sx * 0.25);
       b.add(cyl(0.032, 0.35, 8), ST, sx * 0.55, 0.7, 0.6, 0, 0, sx * 0.25);
     }
+    FD.graderBody(b);
     b.build(root);
     marker(root, 'beaconAt', 0.33, roofY, -0.6);
     marker(root, 'exhaustAt', ...ex);
@@ -1867,6 +1891,7 @@ export class MotorGrader extends Machine {
     for (const sx of [-1, 1]) bl.add(box(0.04, 0.5, 0.16), YD, sx * GR_HW, 0.25, 0.14);
     for (const x of [-0.4, 0.4]) bl.add(box(0.08, 0.2, 0.1), DK, x, 0.58, 0.08);
     bl.add(box(GR_HW * 1.6, 0.06, 0.06), DK, 0, 0.42, 0.06);
+    FD.graderBlade(bl, GR_HW);
     bl.build(blade);
     root.add(blade);
 
@@ -1976,6 +2001,7 @@ function loaderBucket(b, w, s = 1, teeth = 7) {
   for (const x of [-w * 0.3, w * 0.3]) b.add(box(0.05, 0.55 * s, 0.08 * s), YD, x, 0.1 * s, -0.16 * s, 0, 0, 0, false);
   for (const x of [-0.5 * s, 0.5 * s]) b.add(pin(0.06 * s, 0.26 * s), ST, x, 0, 0);
   b.add(pin(0.05 * s, 0.24 * s), ST, 0, 0.36 * s, -0.12 * s);
+  FD.loaderBucket(b, w, s, teeth);
 }
 function loadBlob(parent, s, w) {
   const mesh = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 10), mats().sand);
@@ -2114,8 +2140,11 @@ class LoaderBase extends Machine {
       let nx = Math.cos(truck.heading), nz = -Math.sin(truck.heading);
       const p = this.root.position;
       if ((p.x - B.x) * nx + (p.z - B.z) * nz < 0) { nx = -nx; nz = -nz; }
-      const [ax, az] = this.clampXZ(B.x + nx * (L.dumpReach + 2.4), B.z + nz * (L.dumpReach + 2.4));
-      const cx = B.x + nx * L.dumpReach, cz = B.z + nz * L.dumpReach;
+      // stand right up against the truck's side with the bucket raised over it: its body touches, never overlaps
+      // (contact.js), and the raised bucket reaches over the side into the bed
+      const reach = Math.max(L.dumpReach, standOff(this, truck, B.x, B.z, nx, nz) + 0.05);
+      const [ax, az] = this.clampXZ(B.x + nx * (reach + 2.4), B.z + nz * (reach + 2.4));
+      const cx = B.x + nx * reach, cz = B.z + nz * reach;
       steps.push({ k: 'call', fn() { this.dockWith = truck; } });
       steps.push({ k: 'drive', x: ax, z: az, tol: 0.5 });
       // only nose in from the lined-up spot; if that leg was cut short, line up again (twice at most), else tip on the ground
@@ -2125,7 +2154,8 @@ class LoaderBase extends Machine {
         const [blx, blz] = this.toLocal(B.x, B.z);
         const lined = Math.hypot(p.x - ax, p.z - az) < 1.3 || (blz > 1.5 && Math.abs(blx) < blz * 0.35);
         if (lined && truck.canReceive()) {
-          this.steps.unshift({ k: 'drive', x: cx, z: cz, tol: 0.22, ignore: truck, speed: 0.9 }, this.poseStep(L.H, 1.1), this.dumpStep(truck));
+          // bucket up first, then creep in until it touches the side (touch: stopping against it counts as there)
+          this.steps.unshift(this.poseStep(L.H, 1.1), { k: 'drive', x: cx, z: cz, tol: 0.22, speed: 0.9, touch: true }, this.dumpStep(truck));
         } else if (tries++ < 2 && truck.canReceive()) {
           this.steps.unshift({ k: 'drive', x: ax, z: az, tol: 0.5 }, nose);
         } else {
@@ -2135,8 +2165,9 @@ class LoaderBase extends Machine {
         }
       } };
       steps.push(nose);
+      // back away with the bucket still up (lowered against the truck it would sweep into the side), then lower it
+      steps.push(this.straight(-2.6));
       steps.push(this.poseStep(L.C, 0.8));
-      steps.push(this.straight(-2.6, { ignore: truck }));
       steps.push({ k: 'call', fn() { this.dockWith = null; } });
     } else {
       const D = o.dumpAt || this.sideDump(o) || { x: o.x + 3, z: o.z };
@@ -2243,6 +2274,7 @@ export class WheelLoader extends LoaderBase {
     ladder(b, 0.6, 0.3, 1.0, -0.15);
     rails(b, [[0.55, 1.1, -1.85], [0.58, 1.6, -1.6], [0.58, 1.6, -1.1]]);
     const l0 = lamp(b, 0.38, roofY + 0.06, -0.04), l1 = lamp(b, -0.38, roofY + 0.06, -0.04);
+    FD.loaderBody(b);
     b.build(root);
     marker(root, 'beaconAt', 0, roofY, -0.85);
     marker(root, 'exhaustAt', ...ex);
@@ -2263,6 +2295,7 @@ export class WheelLoader extends LoaderBase {
     }
     f.add(pin(0.07, 1.18), ST, 0, 1.35, 0.25);
     f.add(box(0.3, 0.3, 0.3), DK, 0, 1.0, 0.55);                                    // tilt ram mount
+    FD.loaderFront(f);
     f.build(front);
     axle(front, 'wF', [0.85, -0.85], 0.48, 0.36, 0.75, Y);
     root.add(front);
@@ -2277,6 +2310,7 @@ export class WheelLoader extends LoaderBase {
     a.add(profile([[0.95, 0.0], [1.0, 0.5], [1.18, 0.5], [1.15, 0.0]], 0.16), DK);    // bell crank
     a.add(box(0.1, 0.08, 0.95), DK, 0, 0.42, 1.55, 0.25, 0, 0);                        // tilt link
     for (const sx of [-1, 1]) a.add(pin(0.06, 0.2), ST, sx * 0.5, 0, L);
+    FD.loaderArms(a, 0.5, L, 0.14);
     a.build(arms);
     const bucket = new THREE.Group(); bucket.name = 'bucket';
     bucket.position.set(0, 0, L);
@@ -2345,14 +2379,15 @@ export class SkidSteer extends LoaderBase {
     const cy = 0.7, ch = 0.82, cz = 0.05;
     for (const [px, pz] of [[1, 1], [-1, 1], [1, -1], [-1, -1]]) b.add(box(0.07, ch, 0.07), DK, px * 0.38, cy + ch / 2, cz + pz * 0.34);
     for (const sx of [-1, 1]) {
-      b.addT(box(0.02, ch * 0.75, 0.6), m.glass, sx * 0.38, cy + ch * 0.5, cz);
+      b.addT(box(0.02, ch * 0.75, 0.6), D.clearGlass(), sx * 0.38, cy + ch * 0.5, cz);
       for (let k = 0; k < 4; k++) b.add(box(0.012, ch * 0.75, 0.012), BK, sx * 0.395, cy + ch * 0.5, cz - 0.24 + k * 0.16, 0, 0, 0, false);
     }
-    b.addT(box(0.72, ch * 0.8, 0.02), m.glass, 0, cy + ch * 0.48, cz + 0.35);
+    b.addT(box(0.72, ch * 0.8, 0.02), D.clearGlass(), 0, cy + ch * 0.48, cz + 0.35);
     b.add(rbox(0.86, 0.08, 0.82, 0.03), Y, 0, cy + ch + 0.04, cz);
     b.add(rbox(0.32, 0.34, 0.1, 0.03), BK, 0, cy + 0.3, cz - 0.2);
     b.add(box(0.04, 0.2, 0.04), BK, 0.16, cy + 0.2, cz + 0.12, 0.3, 0, 0, false);
     b.add(box(0.04, 0.2, 0.04), BK, -0.16, cy + 0.2, cz + 0.12, 0.3, 0, 0, false);
+    FD.skidBody(b);
     // arm towers at the back
     for (const sx of [-1, 1]) b.add(box(0.12, 0.6, 0.3), Y, sx * 0.55, 0.9, -0.55);
     const ex = stack(b, -0.28, 1.0, -0.62, 0.25, 0.04);
@@ -2370,6 +2405,7 @@ export class SkidSteer extends LoaderBase {
     for (const sx of [-1, 1]) a.add(profile([[-0.1, 0.08], [0.45, 0.22], [1.1, 0.12], [L + 0.06, 0.06], [L + 0.06, -0.08], [1.1, -0.04], [0.45, 0.06], [-0.1, -0.08]], 0.1), Y, sx * 0.6, 0, 0);
     a.add(pin(0.05, 1.3), Y, 0, 0.0, L - 0.15);
     for (const sx of [-1, 1]) a.add(rod(0.045, 0.4), YD, sx * 0.35, 0.18, L - 0.25, -0.35, 0, 0);
+    FD.loaderArms(a, 0.6, L, 0.1);
     a.build(arms);
     const bucket = new THREE.Group(); bucket.name = 'bucket';
     bucket.position.set(0, 0, L);
@@ -2452,6 +2488,7 @@ export class Backhoe extends Machine {
     b.add(rbox(0.7, 0.5, 0.38, 0.06), Y, 0, 0.86, -1.42);                           // kingpost frame
     b.addT(box(0.62, 0.12, 0.02), m.hazard, 0, 0.7, -1.62);
     b.add(box(0.26, 0.03, 0.16), DK, 0.62, 0.5, 0.0);
+    FD.backhoeBody(b);
     // front loader arms with the bucket
     b.build(root);
     marker(root, 'beaconAt', -0.3, roofY, -0.7);
@@ -2478,6 +2515,7 @@ export class Backhoe extends Machine {
       s.add(box(0.3, 0.05, 0.3), DK, 0, -0.83, 0);
       s.add(cyl(0.035, 0.5, 8), ST, -sx * 0.06, -0.3, 0.1, 0, 0, 0, false);
       s.add(pin(0.05, 0.2), ST);
+      FD.backhoeStab(s, sx);
       s.build(g, { thickness: 0.016 });
       root.add(g);
     }
@@ -2502,6 +2540,7 @@ export class Backhoe extends Machine {
     bm.add(pin(0.055, 0.32), ST, 0, 0, L1);
     bm.add(pin(0.045, 0.4), ST, 0, 0.42, 0.95);
     for (const hx of [-0.06, 0.06]) bm.add(tube([[hx, 0.12, 0.05], [hx, 0.36, 0.6], [hx, 0.4, 1.05], [hx, 0.2, L1 - 0.1]], 0.02), BK);
+    FD.backhoeBoom(bm, L1);
     bm.build(boom);
     const stick = new THREE.Group(); stick.name = 'hstick';
     stick.position.set(0, 0, L1);
@@ -2509,6 +2548,7 @@ export class Backhoe extends Machine {
     sk.add(profile([[-0.3, 0.04], [-0.2, 0.2], [0.5, 0.11], [L2 + 0.05, 0.05], [L2 + 0.05, -0.07], [0.5, -0.1], [-0.25, -0.08]], 0.16), Y);
     sk.add(pin(0.045, 0.28), ST, 0, 0, L2);
     sk.add(pin(0.04, 0.26), ST, 0, 0.18, -0.22);
+    FD.backhoeStick(sk, L2);
     sk.build(stick);
     const bucket = new THREE.Group(); bucket.name = 'hbucket';
     bucket.position.set(0, 0, L2);
@@ -2519,6 +2559,7 @@ export class Backhoe extends Machine {
     for (const sx of [-1, 1]) bb.add(profile([...shell, [0.56, -0.04], [-0.05, -0.04]], 0.025), YD, sx * 0.26, 0, 0);
     for (let k = 0; k < 4; k++) bb.add(cyl(0.03, 0.1, 6, 0.008).rotateX(Math.PI / 2 + 1.19), ST, -0.18 + k * 0.12, -0.07, 0.58, 0, 0, 0, false);
     bb.add(pin(0.04, 0.3), ST);
+    FD.backhoeBucket(bb);
     bb.build(bucket);
     const blob = new THREE.Mesh(new THREE.SphereGeometry(0.2, 12, 8), m.sand);
     blob.name = 'hload'; blob.visible = false; blob.castShadow = true;
@@ -2840,7 +2881,7 @@ class TruckBase extends Machine {
     const pos = this.root.position;
     // there (or as near as it could get after a few goes): the helper may start loading
     const tries = this.helpTries || 0;
-    if (Math.hypot(spot.x - pos.x, spot.z - pos.z) < 1.5 || (tries >= 3 && this.bedNear(dig))) { this.atHelper = dig; return; }
+    if ((Math.hypot(spot.x - pos.x, spot.z - pos.z) < 1.5 || tries >= 3) && this.bedNear(dig)) { this.atHelper = dig; return; }
     // the spot beside the friend could not be reached: have the friend dig close to where the truck is instead
     if (tries >= 5 && this.job && this.job.mate === dig) { this.job.anchor = { x: pos.x, z: pos.z, near: true }; this.helpTries = 0; }
     this.atHelper = null;
@@ -2899,7 +2940,9 @@ class TruckBase extends Machine {
     let sx = dz, sz = -dx;
     const R = Z || p;
     if ((R.x - E.x) * sx + (R.z - E.z) * sz < 0) { sx = -sx; sz = -sz; }
-    const bed = -this.spec.bed[2], lat = back ? 3.0 : 3.5;
+    // bodies now touch instead of passing through: close enough that the bed stays in the arm's dump reach (under 4 m
+    // from the excavator's swing) even when the truck comes in nose first the other way, but clear of its tracks
+    const bed = -this.spec.bed[2], lat = back ? 3.0 : 3.2;
     const bx = E.x + sx * lat, bz = E.z + sz * lat;
     const [x, z] = this.clampXZ(bx + dx * bed, bz + dz * bed, 0.5);
     return { x, z, pre: this.clampXZ(x - dx * 3.5, z - dz * 3.5, 0.5) };
@@ -2920,7 +2963,13 @@ class TruckBase extends Machine {
   // close enough for this friend to fill: in an arm's swing of a digger; a short drive for a bucket machine
   bedNear(h) {
     const b = this.bedWorld(), e = h.root.position;
-    return Math.hypot(b.x - e.x, b.z - e.z) < (BUCKETERS.includes(h.kind) ? 12 : 5.2);
+    if (h.kind === 'backhoe') {
+      // its arm swings from a pivot behind the cab and tips no further than this (else the sand goes on the ground)
+      const px = e.x - Math.sin(h.heading) * 1.62, pz = e.z - Math.cos(h.heading) * 1.62;
+      return Math.hypot(b.x - px, b.z - pz) < 4.3;
+    }
+    // an excavator tips into a bed under 4 m from its swing (any further and the sand lands beside the truck)
+    return Math.hypot(b.x - e.x, b.z - e.z) < (BUCKETERS.includes(h.kind) ? 12 : 3.9);
   }
 }
 
@@ -2942,6 +2991,7 @@ export class DumpTruck extends TruckBase {
     const root = new THREE.Group();
     const b = new CB();
     const c = truckChassis(b, Y);
+    FD.truck(b, 7);
     b.add(box(0.2, 0.18, 0.3), DK, 0, 0.8, -2.0);                                   // bed hinge
     b.add(box(0.3, 0.2, 0.25), DK, 0, 0.55, 0.5);                                   // ram mount
     b.build(root);
@@ -2965,6 +3015,7 @@ export class DumpTruck extends TruckBase {
     d.add(box(BW, 0.06, 0.6), RD, 0, 1.04, BL + 0.28);                              // cab guard
     for (const x of [-0.6, 0, 0.6]) d.add(box(0.06, 0.06, 0.6), DK, x, 1.0, BL + 0.28, 0, 0, 0, false);
     d.add(box(BW + 0.06, 0.08, 0.08), DK, 0, 1.06, BL + 0.58);
+    FD.dumpBed(d, BL, BW, BH2);
     d.build(bed);
     const gate = new THREE.Group(); gate.name = 'gate';
     gate.position.set(0, BH2 + 0.04, -0.02);
@@ -2972,6 +3023,7 @@ export class DumpTruck extends TruckBase {
     g.add(box(BW - 0.08, BH2, 0.06), RD, 0, -BH2 / 2, 0);
     g.add(box(BW - 0.08, 0.06, 0.08), DK, 0, -BH2 + 0.03, -0.02);
     for (const sx of [-1, 1]) g.add(pin(0.04, 0.14), ST, sx * (BW / 2 - 0.1), 0, 0);
+    FD.dumpGate(g, BW, BH2);
     g.build(gate);
     bed.add(gate);
     const load = new THREE.Mesh(new THREE.SphereGeometry(1, 18, 10, 0, TAU, 0, Math.PI / 2), mats().sand);
@@ -3204,6 +3256,7 @@ export class MixerTruck extends TruckBase {
     const root = new THREE.Group();
     const b = new CB();
     const c = truckChassis(b, WH);
+    FD.truck(b, 8);
     b.add(rbox(0.36, 0.6, 0.24, 0.05), Y, 0, 1.15, 0.62);                          // front pedestal
     for (const sx of [-1, 1]) {
       b.add(box(0.12, 1.0, 0.12), Y, sx * 0.5, 1.15, -1.75);                       // rear pedestal
@@ -3245,6 +3298,7 @@ export class MixerTruck extends TruckBase {
     dr.add(dg, 'vertex');
     dr.add(torus(0.62, 0.035, 24, 5), DK, 0, 0, -0.95, 0, 0, 0, false);              // roller track
     for (let k = 0; k < 6; k++) { const a = k / 6 * TAU; dr.add(box(0.05, 0.05, 0.5), DK, Math.cos(a) * 0.74, Math.sin(a) * 0.74, 0.15, 0, 0, a, false); }
+    FD.mixerDrum(dr);
     dr.build(spin);
     root.add(drum);
     // the chute
@@ -3254,6 +3308,7 @@ export class MixerTruck extends TruckBase {
     ch.add(new THREE.CylinderGeometry(0.17, 0.17, 0.95, 10, 1, true, Math.PI / 2, Math.PI).rotateX(Math.PI / 2).rotateZ(Math.PI), GR, 0, 0, -0.47);
     ch.add(box(0.36, 0.03, 0.95), DK, 0, -0.17, -0.47, 0, 0, 0, false);
     ch.add(pin(0.05, 0.4), ST);
+    FD.mixerChute(ch);
     ch.build(chute);
     root.add(chute);
     return root;
@@ -3380,6 +3435,7 @@ export class WaterTruck extends TruckBase {
     const root = new THREE.Group();
     const b = new CB();
     const c = truckChassis(b, Y);
+    FD.truck(b, 9);
     // the tank, with white bands, a walkway and a hatch
     b.add(rod(0.72, 2.5, 22).scale(1, 0.86, 1), BL, 0, 1.45, -0.82);
     for (const z of [0.42, -2.07]) b.add(sphere(0.72, 18, 8).scale(1, 0.86, 0.16), BL, 0, 1.45, z);
@@ -3394,6 +3450,7 @@ export class WaterTruck extends TruckBase {
     b.add(pin(0.04, 1.7), DK, 0, 0.5, -2.25);
     for (const x of NOZZLES) b.add(cyl(0.035, 0.1, 8, 0.02).rotateX(0.7), CH, x, 0.45, -2.3, 0, 0, 0, false);
     b.add(cyl(0.04, 0.16, 8), CH, 0.55, 0.62, 2.3, 1.2, 0, 0, false);
+    FD.waterTank(b);
     b.build(root);
     marker(root, 'beaconAt', -0.55, c.roofY, 1.25);
     marker(root, 'exhaustAt', ...c.ex);
@@ -3476,6 +3533,7 @@ export class RoadRoller extends Machine {
     for (const sx of [-1, 1]) rails(b, [[sx * 0.56, 1.1, 0.1], [sx * 0.62, 1.35, 0.15], [sx * 0.62, 1.35, -0.62]], 0.018, DK);
     const ex = stack(b, 0.4, 1.55, -1.45, 0.45);
     const l0 = lamp(b, 0.42, 2.02, 0.12), l1 = lamp(b, -0.42, 2.02, 0.12);
+    FD.rollerBody(b);
     b.build(root);
     marker(root, 'beaconAt', 0.3, 2.12, -0.5);
     marker(root, 'exhaustAt', ...ex);
@@ -3495,6 +3553,7 @@ export class RoadRoller extends Machine {
     f.add(box(1.95, 0.05, 0.06), DK, 0, 0.38, 1.38);                                 // scraper bar
     f.add(pin(0.025, 1.9), ST, 0, 1.05, 1.06, 0, 0, 0, false);                       // spray bar
     f.add(box(0.4, 0.3, 0.3), DK, 0, 0.75, 0.0);
+    FD.rollerFront(f);
     f.build(front);
     const drum = new THREE.Group(); drum.name = 'drum';
     drum.position.set(0, 0.55, 0.8);
@@ -3505,6 +3564,7 @@ export class RoadRoller extends Machine {
       dm.add(cyl(0.2, 0.07, 14).rotateZ(Math.PI / 2), Y, sx * 0.97, 0, 0);
       for (let k = 0; k < 5; k++) { const a = k / 5 * TAU; dm.add(cyl(0.04, 0.06, 6).rotateZ(Math.PI / 2), CH, sx * 0.98, Math.cos(a) * 0.32, Math.sin(a) * 0.32, 0, 0, 0, false); }
     }
+    FD.rollerDrum(dm);
     dm.build(drum);
     front.add(drum);
     root.add(front);

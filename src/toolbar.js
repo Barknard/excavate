@@ -2,7 +2,9 @@
 // machine, with big buttons for small fingers. A round handle at the bottom left tucks the tray away and brings it back.
 // Tapping a machine button selects it and brings the camera to it; tapping a machine in the world does the same.
 // Beside the bucket sits the ground picker: each tap moves on to the next kind the bucket pours (sand, soil, gravel, clay).
-import { TRAY, HANDLE, HANDLE_UP, GROUND_ICONS, GROUND_COLORS, bucketIcon } from './tbicons.js';
+// Beside the reset sits quick build: it opens a picker of picture cards (lake, road, hill, nature, castle, quarry), and a
+// tapped card grows that scene in the sand in front of the camera (build.js). A tap outside the cards closes it.
+import { TRAY, HANDLE, HANDLE_UP, GROUND_ICONS, GROUND_COLORS, bucketIcon, BUILD_ICON, SCENE_CARDS } from './tbicons.js';
 const src = (svg) => 'data:image/svg+xml,' + encodeURIComponent(svg);
 
 const CSS = `
@@ -58,6 +60,22 @@ const CSS = `
 @keyframes tb-beacon{0%,100%{box-shadow:0 0 0 0 rgba(255,154,31,.55)}50%{box-shadow:0 0 0 6px rgba(255,154,31,0)}}
 #tools .machines button.awake b{display:block}
 #tools button.reset{--p:0;--c:#fff8ec;--d:#3f8a4c;background:conic-gradient(#7fd18f calc(var(--p)*1turn), var(--c) 0)}
+#tools button.build{--c:#c8f0d2;--d:#3f9a6a}
+#buildPick{position:fixed;inset:0;z-index:9;display:flex;align-items:center;justify-content:center;background:rgba(42,33,24,.28);
+  touch-action:manipulation;-webkit-user-select:none;user-select:none;opacity:1;transition:opacity .2s ease}
+#buildPick.hide{opacity:0;pointer-events:none}
+#buildPick .cards{display:grid;grid-template-columns:repeat(3,auto);gap:16px;padding:22px;border-radius:30px;border:4px solid #2a2118;
+  background:linear-gradient(#fff3d6,#f3dca8);box-shadow:0 7px 0 #2a2118,0 14px 30px rgba(0,0,0,.25);transition:transform .3s cubic-bezier(.5,1.6,.5,1)}
+#buildPick.hide .cards{transform:scale(.85) translateY(30px)}
+#buildPick button{all:unset;box-sizing:border-box;width:170px;height:134px;border-radius:22px;border:3.5px solid #2a2118;overflow:hidden;cursor:pointer;
+  background:#cfeaf6;box-shadow:0 6px 0 #2a2118;transition:transform .12s ease, box-shadow .12s ease;display:block}
+#buildPick button img{width:100%;height:100%;display:block;pointer-events:none}
+#buildPick button:active{transform:translateY(5px);box-shadow:0 1px 0 #2a2118}
+@media (hover:hover){#buildPick button:hover{transform:translateY(-3px) rotate(-1.5deg)}}
+@media (max-height:540px), (max-width:560px){
+  #buildPick .cards{gap:10px;padding:14px;border-radius:22px;border-width:3px}
+  #buildPick button{width:min(128px,26vw);height:min(100px,20vw,28vh);border-radius:16px;border-width:3px;box-shadow:0 4px 0 #2a2118}
+}
 #toolsHandle{all:unset;position:fixed;left:calc(env(safe-area-inset-left,0px) + 12px);bottom:calc(env(safe-area-inset-bottom,0px) + 19px);z-index:6;
   width:72px;height:72px;border-radius:50%;background:#ffd84d;border:4px solid #2a2118;box-shadow:0 6px 0 #2a2118,0 10px 18px rgba(0,0,0,.2);
   display:flex;align-items:center;justify-content:center;cursor:pointer;touch-action:manipulation;box-sizing:border-box;transition:transform .12s ease, box-shadow .12s ease}
@@ -104,7 +122,8 @@ const GROUND_TIPS = ['Sand', 'Soil', 'Gravel', 'Clay'].map((n) => `Bucket ground
 
 export class Toolbar {
   // onGround(): the ground picker was tapped (the caller picks the next kind and calls showGround)
-  constructor({ onTool, onMachine, onSize, onReset, tucked = false, onTuck, onGround }) {
+  // onBuild(id): a quick-build card was tapped (id is one of the keys of SCENE_CARDS)
+  constructor({ onTool, onMachine, onSize, onReset, tucked = false, onTuck, onGround, onBuild }) {
     const st = document.createElement('style'); st.textContent = CSS; document.head.appendChild(st);
     this.el = document.createElement('div'); this.el.id = 'tools';
     this.tip = document.createElement('div'); this.tip.className = 'tooltip-excavate';
@@ -134,6 +153,13 @@ export class Toolbar {
     this.hover(sz, 'Brush size ([ and ] keys)');
     row1.appendChild(sz);
     const sep = document.createElement('div'); sep.className = 'sep'; row1.appendChild(sep);
+    if (onBuild) {
+      this.buildBtn = this.button(BUILD_ICON, 'Quick build: pick a scene to grow in the sand', () => this.openBuild());
+      this.buildBtn.classList.add('build');
+      this.buildBtn.setAttribute('aria-label', 'Quick build');
+      row1.appendChild(this.buildBtn);
+      this.makeBuildPicker(onBuild);
+    }
     this.resetBtn = this.holdButton(onReset);
     row1.appendChild(this.resetBtn);
     this.mrow = document.createElement('div'); this.mrow.className = 'machines'; this.el.appendChild(this.mrow);
@@ -159,6 +185,27 @@ export class Toolbar {
     if (img) img.src = src(this.tucked ? HANDLE_UP : HANDLE);
     this.tip.style.opacity = 0;
   }
+
+  // the quick-build picker: big picture cards over a dimmed screen; a card builds its scene, a tap beside them closes it
+  makeBuildPicker(onBuild) {
+    const el = this.buildPick = document.createElement('div'); el.id = 'buildPick'; el.className = 'hide';
+    el.setAttribute('aria-hidden', 'true');
+    const cards = document.createElement('div'); cards.className = 'cards'; el.appendChild(cards);
+    const names = { lake: 'Lake', road: 'Road', hill: 'Hill', nature: 'Nature', castle: 'Castle', quarry: 'Quarry' };
+    for (const id of Object.keys(SCENE_CARDS)) {
+      const b = document.createElement('button');
+      b.innerHTML = `<img alt="" src="${src(SCENE_CARDS[id])}">`;
+      b.setAttribute('aria-label', names[id] || id);
+      b.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); this.closeBuild(); onBuild(id); });
+      cards.appendChild(b);
+    }
+    el.addEventListener('click', (e) => { if (e.target === el) this.closeBuild(); });
+    for (const t of ['pointerdown', 'touchstart', 'wheel']) el.addEventListener(t, (e) => e.stopPropagation(), { passive: true });
+    document.body.appendChild(el);
+  }
+  openBuild() { if (this.buildPick) { this.buildPick.classList.remove('hide'); this.buildPick.setAttribute('aria-hidden', 'false'); this.tip.style.opacity = 0; } }
+  closeBuild() { if (this.buildPick) { this.buildPick.classList.add('hide'); this.buildPick.setAttribute('aria-hidden', 'true'); } }
+  get buildOpen() { return !!this.buildPick && !this.buildPick.classList.contains('hide'); }
 
   // Reset only fires after a steady 1.2 s hold: a ring fills around the button while it is held.
   holdButton(fn) {

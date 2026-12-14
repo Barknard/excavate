@@ -1,0 +1,304 @@
+// Walkie-talkie chatter: the machines (and the crew's radio man) talk to each other while they work. Each exchange is
+// two short lines of cute babble, never real words: the first machine says something (a click, a squelch, a burst of
+// chipmunk syllables, a click off), the other answers with a short "roger" in its own voice. A little speech bubble
+// with radio squiggles and a tiny picture (a pile of sand, a truck, a hook) floats over whoever is talking.
+//
+// What they talk about is what is really happening (team.js and the machines' own state):
+//   call   one machine calls a free friend over to help (team.js greet): "bring sand?" / "roger"
+//   bye    a helper is let go (team.js letGo): a little wave / "roger"
+//   load   a digger tips a scoop into a truck or the mixer: "here you go" / "roger"
+//   full   a truck's bed is full and it heads off: "full, off I go" / "roger"
+//   dump   a dump truck tips its bed where the load goes
+//   hook   the tower crane hooks something on, drop: it lets it down (the radio man on the ground answers when near)
+//   check  nobody has said anything for a while and two machines are busy: an ambient check-in
+//
+// Calm by design: at most one exchange every 8 to 15 s across the whole site, quieter than the machines, nothing while
+// the day has not started, after sunset, with the sound off, the phone upright, or when nobody is working, and only
+// when one of the two is on screen. An event that comes while the radio is busy waits a few seconds at most, then
+// lapses. Costs nothing per frame when quiet: a check a few times a second, and two small DOM bubbles moved only while
+// shown. It never asks the picture to keep drawing.
+//
+// API: new Radio({ audio, camera, canvas, fleet, crew, playing })   fleet.radio = radio (team.js calls event)
+//   event(kind, a, b) a speaks first, b answers    update(dt)    stats (counts, for tests)
+import * as THREE from 'three';
+
+// voice pitch by kind: little machines squeak, big ones are lower (all still chipmunks)
+const VOICE = {
+  excavator: 1.0, crane: 0.92, bulldozer: 0.8, grader: 1.06, loader: 0.9, skidsteer: 1.38, backhoe: 1.16,
+  dumptruck: 0.76, mixer: 0.86, watertruck: 1.0, roller: 1.24, worker: 1.3,
+};
+const GAP = [8, 15];          // seconds of quiet after an exchange, across the whole site
+const AMBIENT = [24, 40];     // a check-in when nobody has said anything for this long
+const WAIT = 5;               // how long an event may wait for the radio to be free (a call for help: longer,
+const WAIT_CALL = 10;         // the friend is still on its way over)
+const HAULERS = ['dumptruck', 'mixer'];
+const DIGGERS = ['excavator', 'loader', 'skidsteer', 'backhoe'];
+const rnd = (a, b) => a + Math.random() * (b - a);
+const asleep = (m) => m.state === 'asleep' || m.state === 'sleeping';
+const up = (m) => !!m && (m.kind === 'worker' || (!m.parked && !asleep(m)));
+// working: awake and actually doing something this moment
+const working = (m) => up(m) && m.kind !== 'worker' && !!m.root.userData.busy &&
+  (m.state === 'working' || m.state === 'driving' || !!m.target || !!(m.orders && m.orders.length));
+
+// what each kind of talk sounds like: [speaker icon, tone, syllables min, max], the answer is always a short "roger"
+const TALK = {
+  call: ['sand', 'ask', 5, 7], bye: ['wave', 'tell', 4, 5], load: ['scoop', 'tell', 3, 5], full: ['truck', 'tell', 5, 7],
+  dump: ['pile', 'tell', 4, 6], hook: ['hook', 'tell', 4, 6], drop: ['down', 'tell', 4, 5], check: ['ask', 'ask', 4, 6],
+};
+// which talk wins the waiting slot when two come close together
+const RANK = { call: 5, full: 4, hook: 3, drop: 3, dump: 3, bye: 2, load: 1, check: 0 };
+
+// ------------------------------------------------------------------ the bubble
+const CSS = `
+.radio-bubble { position: fixed; left: 0; top: 0; width: 66px; height: 50px; margin: -50px 0 0 -33px; pointer-events: none;
+  z-index: 11; opacity: 0; transform-origin: 50% 100%; transition: opacity .18s ease-out; filter: drop-shadow(0 2px 2px rgba(0,0,0,.25)); }
+.radio-bubble.on { opacity: 1; }
+.radio-bubble svg { width: 100%; height: 100%; display: block; transform: scale(.7); transition: transform .2s ease-out; }
+.radio-bubble.on svg { transform: scale(1); }
+.radio-bubble .sq { opacity: .35; animation: radio-sq 0.9s ease-in-out infinite; }
+.radio-bubble .sq.b { animation-delay: .15s; } .radio-bubble .sq.c { animation-delay: .3s; }
+@keyframes radio-sq { 0%, 100% { opacity: .35; } 50% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .radio-bubble .sq { animation: none; opacity: .8; } }
+`;
+const INK = '#2a2118';
+// tiny pictures, drawn in a 24 x 24 box
+const ICON = {
+  sand: `<path d="M2 19 C6 9 10 6 12 6 C14 6 18 9 22 19 Z" fill="#e8c27a" stroke="${INK}" stroke-width="1.6" stroke-linejoin="round"/>
+    <circle cx="9" cy="14" r="1" fill="#b98b45"/><circle cx="14" cy="11" r="1" fill="#b98b45"/><circle cx="16" cy="15" r="1" fill="#b98b45"/>`,
+  pile: `<path d="M3 20 C7 13 10 11 12 11 C14 11 17 13 21 20 Z" fill="#e8c27a" stroke="${INK}" stroke-width="1.6" stroke-linejoin="round"/>
+    <path d="M12 2 V8 M9 5.5 L12 8.5 L15 5.5" fill="none" stroke="${INK}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>`,
+  truck: `<path d="M2 8 H14 L15 15 H2 Z" fill="#f2b705" stroke="${INK}" stroke-width="1.5" stroke-linejoin="round"/>
+    <path d="M3 8 C5 4 10 4 12 8" fill="#e8c27a" stroke="${INK}" stroke-width="1.3"/>
+    <path d="M15 10 H19 L22 13 V15 H15 Z" fill="#f2b705" stroke="${INK}" stroke-width="1.5" stroke-linejoin="round"/>
+    <circle cx="6" cy="17" r="2.4" fill="${INK}"/><circle cx="18" cy="17" r="2.4" fill="${INK}"/>`,
+  scoop: `<path d="M4 8 H18 L20 12 C18 17 9 18 5 16 Z" fill="#f2b705" stroke="${INK}" stroke-width="1.5" stroke-linejoin="round"/>
+    <path d="M6 8 C8 4 13 4 16 8" fill="#e8c27a" stroke="${INK}" stroke-width="1.3"/>
+    <path d="M20 12 L23 10" stroke="${INK}" stroke-width="1.6" stroke-linecap="round"/>`,
+  hook: `<path d="M12 1 V9" stroke="${INK}" stroke-width="1.6"/><rect x="8" y="7" width="8" height="5" rx="1" fill="#f2b705" stroke="${INK}" stroke-width="1.4"/>
+    <path d="M12 12 V16 C12 21 18 21 18 16" fill="none" stroke="#7b8590" stroke-width="2.6" stroke-linecap="round"/>`,
+  down: `<path d="M12 1 V7" stroke="${INK}" stroke-width="1.4"/><rect x="7" y="7" width="10" height="7" rx="3" fill="#a3a7ab" stroke="${INK}" stroke-width="1.4"/>
+    <path d="M12 15 V21 M9 18.5 L12 21.5 L15 18.5" fill="none" stroke="${INK}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>`,
+  wave: `<path d="M8 21 C5 18 5 14 6 11 L6 7 C6 5.6 8 5.6 8 7 V11 V4.5 C8 3 10 3 10 4.5 V11 V3.5 C10 2 12 2 12 3.5 V11 V5 C12 3.6 14 3.6 14 5 V13
+    C15 11 17 10.5 18 11.5 C16 14 15 18 13 21 Z" fill="#f1c19a" stroke="${INK}" stroke-width="1.3" stroke-linejoin="round"/>`,
+  ask: `<path d="M8 8 C8 4.5 16 4 16 8.5 C16 11.5 12 11.5 12 15" fill="none" stroke="${INK}" stroke-width="2.6" stroke-linecap="round"/>
+    <circle cx="12" cy="19.5" r="1.7" fill="${INK}"/>`,
+  ok: `<circle cx="12" cy="12" r="9" fill="#7bc95a" stroke="${INK}" stroke-width="1.5"/>
+    <path d="M7.5 12.5 L10.8 15.5 L16.5 9" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>`,
+};
+function bubbleSVG(icon) {
+  // a round white bubble with a tail at the bottom middle, radio squiggles on the left, the picture on the right
+  return `<svg viewBox="0 0 66 50" aria-hidden="true">
+  <path d="M10 3 H56 C61 3 63 5 63 10 V30 C63 35 61 37 56 37 H39 L33 46 L27 37 H10 C5 37 3 35 3 30 V10 C3 5 5 3 10 3 Z"
+    fill="#fffdf6" stroke="${INK}" stroke-width="2.2" stroke-linejoin="round"/>
+  <g fill="none" stroke="#3b7fd0" stroke-width="2.4" stroke-linecap="round">
+    <path class="sq" d="M15 15 Q12 20 15 25"/><path class="sq b" d="M20 12 Q15.5 20 20 28"/><path class="sq c" d="M25 9 Q19 20 25 31"/>
+  </g>
+  <g transform="translate(32 8) scale(1.05)">${ICON[icon] || ICON.ok}</g>
+</svg>`;
+}
+
+class Bubble {
+  constructor() {
+    const el = this.el = document.createElement('div');
+    el.className = 'radio-bubble';
+    el.setAttribute('aria-hidden', 'true');
+    el.style.display = 'none';
+    document.body.appendChild(el);
+    this.who = null; this.icon = ''; this.on = false; this.x = -1e4; this.y = -1e4; this.hideT = 0;
+  }
+  show(who, icon) {
+    if (this.icon !== icon) { this.el.innerHTML = bubbleSVG(icon); this.icon = icon; }
+    this.who = who; this.hideT = 0;
+    this.x = this.y = -1e4;
+    this.el.style.display = '';
+    void this.el.offsetWidth;   // lay it out hidden first, so it fades and grows in rather than popping
+    this.el.classList.add('on');
+    this.on = true;
+  }
+  hide() {
+    if (!this.on) return;
+    this.on = false; this.el.classList.remove('on'); this.hideT = 0.3;
+  }
+}
+
+// ------------------------------------------------------------------ the radio
+export class Radio {
+  constructor({ audio, camera, canvas, fleet, crew = null, playing = () => true }) {
+    this.audio = audio; this.camera = camera; this.canvas = canvas; this.fleet = fleet; this.crew = crew; this.playing = playing;
+    this.time = 0;
+    this.next = 1;                       // the first exchange can come as soon as there is something to say
+    this.quietSince = 0; this.ambient = rnd(...AMBIENT);
+    this.pending = null;
+    this.talk = null;                    // the exchange under way
+    this.pollT = 0;
+    this.seen = new Map();               // per machine: load, tilt, what the crane holds (to notice changes)
+    this.stats = { exchanges: 0, lines: 0, dropped: 0, byKind: {}, starts: [] };
+    const st = document.createElement('style'); st.textContent = CSS; document.head.appendChild(st);
+    this.bubbles = [new Bubble(), new Bubble()];
+    this.v = new THREE.Vector3();
+  }
+
+  // something worth a word happened: a speaks first, b answers
+  event(kind, a, b) {
+    if (!TALK[kind] || !a || !b || a === b) return;
+    if (this.pending && this.pending.until > this.time && (RANK[this.pending.kind] || 0) > (RANK[kind] || 0)) { this.stats.dropped++; return; }
+    if (this.pending) this.stats.dropped++;
+    this.pending = { kind, a, b, until: this.time + (kind === 'call' ? WAIT_CALL : WAIT) };
+  }
+
+  // the radio may speak at all just now
+  canTalk() {
+    const A = this.audio;
+    return !!A && A.ready && !A.muted && A.volume > 0.01 && this.playing() && !(typeof document !== 'undefined' && document.hidden);
+  }
+
+  update(dt) {
+    this.time += dt;
+    const ok = this.canTalk();
+    if (!ok) { this.pending = null; if (this.talk) this.stop(); }
+    else {
+      if ((this.pollT -= dt) <= 0) { this.pollT = 0.25; this.poll(); }
+      if (this.talk) this.step(dt);
+      else if (this.time >= this.next) this.begin();
+    }
+    this.place(dt);
+    return false;   // the bubbles are DOM: they never keep the picture drawing
+  }
+
+  // ---- watching the site a few times a second ----
+  poll() {
+    const crane = this.fleet.find((m) => m.kind === 'crane');
+    for (const m of this.fleet) {
+      let s = this.seen.get(m);
+      const load = m.load || 0, tilt = m.tilt || 0, held = m.held || null;
+      if (!s) { s = { load, tilt, held }; this.seen.set(m, s); continue; }
+      if (HAULERS.includes(m.kind) && m.capacity && up(m)) {
+        const cap = m.capacity, giver = this.giverFor(m);
+        if (giver && load >= cap * 0.85 && s.load < cap * 0.85 && m.kind === 'dumptruck') this.event('full', m, giver);
+        else if (giver && load - s.load > cap * 0.05) this.event('load', giver, m);
+        if (m.kind === 'dumptruck' && tilt > 0.3 && s.tilt <= 0.3) { const b = this.partnerFor(m); if (b) this.event('dump', m, b); }
+      }
+      if (m === crane && held !== s.held && up(m)) {
+        const b = this.partnerFor(m);
+        if (b) this.event(held ? 'hook' : 'drop', m, b);
+      }
+      s.load = load; s.tilt = tilt; s.held = held;
+    }
+    // nobody has said anything for a while: two busy machines check in with each other
+    if (!this.talk && !this.pending && this.time - this.quietSince > this.ambient && this.time >= this.next) {
+      this.ambient = rnd(...AMBIENT);
+      this.quietSince = this.time;
+      const busy = this.fleet.filter((m) => working(m) && this.onScreen(m));
+      const w = this.crew && this.crew.walkie ? this.crew.walkie() : null;
+      if (w && busy.length && this.onScreen(w) && Math.random() < 0.4) this.event('check', w, busy[(Math.random() * busy.length) | 0]);
+      else if (busy.length >= 2) {
+        const a = busy[(Math.random() * busy.length) | 0];
+        let b = null, bd = Infinity;
+        for (const m of this.fleet) {
+          if (m === a || !working(m)) continue;
+          const d = a.root.position.distanceTo(m.root.position);
+          if (d < bd) { bd = d; b = m; }
+        }
+        if (b && bd < 30) this.event('check', a, b);
+      }
+    }
+  }
+  // who fills this hauler: its teammate, a machine helping it, or a digger right beside it
+  giverFor(h) {
+    if (h.job && h.job.mate) return h.job.mate;
+    let best = null, bd = 7;
+    for (const m of this.fleet) {
+      if (m === h || !DIGGERS.includes(m.kind) || !up(m)) continue;
+      if (m.helping === h || h.haulMate === m || m.haulMate === h) return m;
+      const d = m.root.position.distanceTo(h.root.position);
+      if (d < bd && m.root.userData.busy) { bd = d; best = m; }
+    }
+    return best;
+  }
+  // who answers a machine with no teammate: its teammate if any, the radio man nearby, or the nearest busy machine
+  partnerFor(a) {
+    if (a.job && a.job.mate && up(a.job.mate)) return a.job.mate;
+    const w = this.crew && this.crew.walkie ? this.crew.walkie() : null;
+    const p = a.root.position;
+    if (w && (a.kind === 'crane' || w.root.position.distanceTo(p) < 22)) return w;
+    let best = null, bd = 30;
+    for (const m of this.fleet) {
+      if (m === a || !working(m)) continue;
+      const d = m.root.position.distanceTo(p);
+      if (d < bd) { bd = d; best = m; }
+    }
+    return best;
+  }
+
+  // ---- an exchange ----
+  begin() {
+    const P = this.pending;
+    if (!P) return;
+    this.pending = null;
+    if (P.until < this.time || !up(P.a) || !P.b || P.b.parked || !(this.onScreen(P.a) || this.onScreen(P.b))) { this.stats.dropped++; return; }
+    const [icon, tone, s0, s1] = TALK[P.kind];
+    const ic = P.kind === 'call' && DIGGERS.includes(P.a.kind) ? 'truck' : P.kind === 'call' && P.a.kind === 'mixer' ? 'scoop' : icon;
+    this.talk = { kind: P.kind, lines: [
+      { who: P.a, icon: ic, tone, syl: Math.round(rnd(s0, s1 + 0.49)) },
+      { who: P.b, icon: 'ok', tone: 'ok', syl: 2 },
+    ], i: -1, t: 0.01 };
+    this.stats.exchanges++;
+    this.stats.byKind[P.kind] = (this.stats.byKind[P.kind] || 0) + 1;
+    this.stats.starts.push(+this.time.toFixed(2));
+  }
+  step(dt) {
+    const T = this.talk;
+    if ((T.t -= dt) > 0) return;
+    if (T.i >= 0) this.bubbles[T.i].hide();
+    if (T.i === 0 && T.gap === undefined) { T.gap = true; T.t = rnd(0.25, 0.45); return; }   // a breath before the answer
+    T.i++;
+    const L = T.lines[T.i];
+    if (!L || !up(L.who)) { this.finish(); return; }
+    const dur = this.audio.radioTalk({ pitch: VOICE[L.who.kind] || 1, syl: L.syl, tone: L.tone, gain: 1 });
+    if (!dur) { this.finish(); return; }
+    this.stats.lines++;
+    this.bubbles[T.i].show(L.who, L.icon);
+    T.t = dur;
+    if (this.crew && this.crew.heard) { const p = L.who.root.position; this.crew.heard(p.x, p.z, dur, L.who); }
+  }
+  finish() {
+    for (const b of this.bubbles) b.hide();
+    this.talk = null;
+    this.next = this.time + rnd(...GAP);
+    this.quietSince = this.time;
+  }
+  stop() { for (const b of this.bubbles) b.hide(); this.talk = null; this.next = Math.max(this.next, this.time + rnd(...GAP)); }
+
+  // ---- screen ----
+  topOf(m, out) {
+    const p = m.root.position;
+    let y = (m.halfSize ? m.halfSize.y : 2) + 0.5;
+    if (m.kind === 'crane') y = 8.6;          // the operator's cab, not the top of the tower
+    else if (m.kind === 'worker') y = 1.55;
+    return out.set(p.x, p.y + y, p.z);
+  }
+  onScreen(m) {
+    if (!m || !this.camera) return false;
+    const v = this.topOf(m, this.v).project(this.camera);
+    return Math.abs(v.x) < 1.05 && Math.abs(v.y) < 1.05;
+  }
+  place(dt) {
+    let R = null;   // the canvas box, read only when a bubble is shown
+    for (const b of this.bubbles) {
+      if (!b.on) {
+        if (b.hideT > 0 && (b.hideT -= dt) <= 0) { b.el.style.display = 'none'; b.who = null; }
+        if (!b.who) continue;
+      }
+      const v = this.topOf(b.who, this.v).project(this.camera);
+      if (!R) R = this.canvas.getBoundingClientRect();
+      const x = R.left + (v.x + 1) / 2 * R.width, y = R.top + (1 - v.y) / 2 * R.height;
+      const out = Math.abs(v.x) > 1.1 || Math.abs(v.y) > 1.1;
+      const cx = Math.max(R.left + 36, Math.min(R.right - 36, x)), cy = Math.max(R.top + 54, Math.min(R.bottom - 8, y));
+      if (Math.abs(cx - b.x) > 0.3 || Math.abs(cy - b.y) > 0.3) {
+        b.x = cx; b.y = cy;
+        b.el.style.transform = `translate(${cx.toFixed(1)}px, ${cy.toFixed(1)}px)`;
+      }
+      if (out !== b.out) { b.out = out; b.el.style.visibility = out ? 'hidden' : ''; }
+    }
+  }
+}

@@ -21,6 +21,8 @@
 import * as THREE from 'three';
 import { toon, addOutlineNormals, outlineMaterial, hazardTexture, glassTexture } from './toon.js';
 import { Beacon, mergeColored } from './beacon.js';
+import * as D from './detail.js';
+import * as FD from './fleetdetail.js';
 
 // ------------------------------------------------------------------ palette (as the other machines)
 const Y = 0xf2b705, YD = 0xd99a00, DK = 0x3a3e45, BK = 0x1f2124, ST = 0xd7dce3, RD = 0xd8402f, WH = 0xf6f3ea;
@@ -55,52 +57,9 @@ function mat(x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0) {
   _me.set(rx, ry, rz, 'YXZ'); _mq.setFromEuler(_me); _mp.set(x, y, z);
   return new THREE.Matrix4().compose(_mp, _mq, ONE);
 }
-// one rigid part: a vertex-coloured toon mesh, a mesh per textured material, and one outline hull
-class CB {
-  constructor() { this.col = []; this.tex = new Map(); this.ol = []; }
-  add(geo, color, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0, outline = true) { return this.addM(geo, color, mat(x, y, z, rx, ry, rz), outline); }
-  addM(geo, color, m, outline = true) {
-    this.col.push({ geo, matrix: m, color });
-    if (outline) this.ol.push({ geo, matrix: m });
-    return this;
-  }
-  addT(geo, material, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0) {
-    if (!this.tex.has(material)) this.tex.set(material, []);
-    this.tex.get(material).push({ geo, matrix: mat(x, y, z, rx, ry, rz) });
-    return this;
-  }
-  // a straight bar from a to c (lattice members, ties, rails)
-  bar(a, c, t, color, outline = true) {
-    const dx = c[0] - a[0], dy = c[1] - a[1], dz = c[2] - a[2], len = Math.hypot(dx, dy, dz) || 1e-3;
-    const q = new THREE.Quaternion().setFromUnitVectors(UP, new THREE.Vector3(dx / len, dy / len, dz / len));
-    const m = new THREE.Matrix4().compose(new THREE.Vector3((a[0] + c[0]) / 2, (a[1] + c[1]) / 2, (a[2] + c[2]) / 2), q, ONE);
-    return this.addM(new THREE.BoxGeometry(t, len, t), color, m, outline);
-  }
-  rod(a, c, r, color, outline = true) {
-    const dx = c[0] - a[0], dy = c[1] - a[1], dz = c[2] - a[2], len = Math.hypot(dx, dy, dz) || 1e-3;
-    const q = new THREE.Quaternion().setFromUnitVectors(UP, new THREE.Vector3(dx / len, dy / len, dz / len));
-    const m = new THREE.Matrix4().compose(new THREE.Vector3((a[0] + c[0]) / 2, (a[1] + c[1]) / 2, (a[2] + c[2]) / 2), q, ONE);
-    return this.addM(new THREE.CylinderGeometry(r, r, len, 6, 1), color, m, outline);
-  }
-  build(group, { thickness = 0.018, shadows = true } = {}) {
-    if (this.col.length) {
-      const mesh = new THREE.Mesh(mergeColored(this.col), vcMat());
-      mesh.castShadow = shadows; mesh.receiveShadow = shadows;
-      group.add(mesh);
-    }
-    for (const [m, list] of this.tex) {
-      const mesh = new THREE.Mesh(mergeColored(list, false), m);
-      mesh.castShadow = false; mesh.receiveShadow = shadows;
-      group.add(mesh);
-    }
-    if (this.ol.length && thickness > 0) {
-      const o = new THREE.Mesh(addOutlineNormals(mergeColored(this.ol, false)), outlineMaterial(thickness));
-      o.renderOrder = -1;
-      group.add(o);
-    }
-    return group;
-  }
-}
+// one rigid part (detail.js): one toon mesh on the shared atlas, one outline hull, fine detail drawn only up close,
+// and a mesh for the clear pane; bar(a, c, t) and rod(a, c, r) draw straight members between two points
+const CB = D.CranePB;
 const box = (w, h, d) => new THREE.BoxGeometry(w, h, d);
 const cyl = (r, h, seg = 14, r2) => new THREE.CylinderGeometry(r2 ?? r, r, h, seg);
 function rbox(w, h, d, r = 0.04) {
@@ -166,6 +125,7 @@ function buildTower() {
   // the fixed half of the slewing ring
   b.add(cyl(0.64, 0.16, 20), DK, 0, MAST_TOP + 0.08, 0);
   b.add(box(MAST_W + 0.16, 0.12, MAST_W + 0.16), Y, 0, MAST_TOP - 0.02, 0);
+  FD.craneTower(b, { PAD, PAD_H, MAST_W, MAST_TOP, y0, n, sec });
   b.build(g);
   return g;
 }
@@ -261,6 +221,7 @@ function buildTop() {
   // a little floodlight on the cab roof
   b.add(box(0.14, 0.1, 0.08), DK, cx + 0.2, cy + ch + 0.15, cz + 0.4);
   b.add(new THREE.CircleGeometry(0.04, 10), 0xfff2c0, cx + 0.2, cy + ch + 0.15, cz + 0.441, 0, 0, 0, false);
+  FD.craneTop(b, { cx, cy, cz, cw, ch, cd, JB, CJIB_L });
   b.build(g);
   return g;
 }
@@ -274,6 +235,7 @@ function buildTrolley() {
   }
   b.add(rbox(0.98, 0.14, 0.7, 0.03), Y, 0, -0.27, 0);
   b.add(box(0.98, 0.05, 0.12), RD, 0, -0.27, 0.36, 0, 0, 0, false);
+  FD.craneTrolley(b);
   for (const sx of [-1, 1]) b.add(cyl(0.12, 0.05, 14).rotateZ(Math.PI / 2), ST, sx * 0.11, -0.4, 0);
   b.build(g);
   return g;
@@ -299,6 +261,7 @@ function buildBlock() {
   // the safety latch: a little yellow tongue from the shank across the mouth of the hook
   const a0 = [Math.cos(1.75) * R, cy + Math.sin(1.75) * R + 0.02, 0], a1 = [Math.cos(tipA) * R - 0.01, cy + Math.sin(tipA) * R + 0.04, 0];
   b.bar(a0, a1, 0.035, 0xffc21a);
+  FD.craneBlock(b, w, d);
   b.build(g, { thickness: 0.016 });
   return g;
 }

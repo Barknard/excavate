@@ -1,6 +1,7 @@
 // Every sound in Excavate is made in code with Web Audio: six-cylinder diesel, hydraulic pump whine, track clank,
-// bucket scrape and clunk, pouring sand, hose water. Real machine sounds only: no music, no voices,
-// no reward chimes. Everything runs through a gentle limiter and a low overall volume.
+// bucket scrape and clunk, pouring sand, hose water. Real machine sounds only: no music, no voices (the one exception
+// is the machines' walkie-talkie babble, radioTalk, which has no real words), no reward chimes. Everything runs through
+// a gentle limiter and a low overall volume.
 
 export class Audio {
   constructor() {
@@ -325,6 +326,26 @@ export class Audio {
     o.connect(g).connect(this.master); o.start(t); o.stop(t + 0.2);
   }
 
+  // two machines touching (contact.js): a soft, round rubber-bumper "bonk", a falling note with a muffled thud under it.
+  // v 0..1 (how hard), pitch: a little higher for a rock or a log. Never more than about four a second.
+  bonk(v = 1, pitch = 1) {
+    if (!this.ready) return;
+    const c = this.ctx, t = c.currentTime;
+    if (t - (this.bonkAt || -9) < 0.25) return;
+    this.bonkAt = t;
+    const a = 0.1 * Math.max(0.2, Math.min(1, v)), f = 230 * pitch * (0.94 + Math.random() * 0.12);
+    const o = c.createOscillator(); o.type = 'sine';
+    o.frequency.setValueAtTime(f, t); o.frequency.exponentialRampToValueAtTime(f * 0.55, t + 0.16);
+    const o2 = c.createOscillator(); o2.type = 'triangle';
+    o2.frequency.setValueAtTime(f * 2.02, t); o2.frequency.exponentialRampToValueAtTime(f * 1.1, t + 0.1);
+    const g2 = c.createGain(); g2.gain.value = 0.25;
+    const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 900;
+    const g = c.createGain(); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(a, t + 0.012); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.26);
+    o.connect(lp); o2.connect(g2).connect(lp); lp.connect(g).connect(this.master);
+    o.start(t); o2.start(t); o.stop(t + 0.3); o2.stop(t + 0.3);
+    this.thump(t, 0.12 * v, 70);
+  }
+
   valve() { // the hose tap turning
     if (!this.ready) return;
     this.burst(this.ctx.currentTime, 0.25, 'bandpass', 2400, 0.05, 6, 0);
@@ -333,6 +354,21 @@ export class Audio {
   sleepy() { // the only answer to a tap once the sun has set: a soft hush
     if (!this.ready) return;
     this.burst(this.ctx.currentTime, 0.6, 'lowpass', 600, 0.05, 0.7, 0);
+  }
+
+  whoosh() { // a quick-build scene growing (build.js): a soft rising whoosh of sand and three faint sparkles
+    if (!this.ready) return;
+    const c = this.ctx, t = c.currentTime;
+    const s = c.createBufferSource(); s.buffer = this.noise; s.loop = true;
+    const f = c.createBiquadFilter(); f.type = 'bandpass'; f.Q.value = 1.2;
+    f.frequency.setValueAtTime(260, t); f.frequency.exponentialRampToValueAtTime(1300, t + 1.4); f.frequency.exponentialRampToValueAtTime(500, t + 3);
+    const g = c.createGain(); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.07, t + 0.9); g.gain.exponentialRampToValueAtTime(0.0001, t + 3.1);
+    s.connect(f).connect(g).connect(this.master); s.start(t, Math.random()); s.stop(t + 3.2);
+    [1568, 2093, 2637].forEach((hz, i) => {
+      const at = t + 2.4 + i * 0.16, o = c.createOscillator(), og = c.createGain(); o.type = 'sine'; o.frequency.value = hz;
+      og.gain.setValueAtTime(0.0001, at); og.gain.exponentialRampToValueAtTime(0.025, at + 0.01); og.gain.exponentialRampToValueAtTime(0.0001, at + 0.5);
+      o.connect(og).connect(this.master); o.start(at); o.stop(at + 0.55);
+    });
   }
 
   thump(t, v, f) {
@@ -381,6 +417,88 @@ export class Audio {
     o.frequency.setValueAtTime(1050, t); o.frequency.linearRampToValueAtTime(1450, t + 0.07); o.frequency.linearRampToValueAtTime(1150, t + 0.16);
     const g = c.createGain(); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.03, t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.18);
     o.connect(g).connect(this.master); o.start(t); o.stop(t + 0.2);
+  }
+
+  // ---------- walkie-talkie ----------
+  // One line of machine radio chatter: a click and a soft squelch, a little burst of chipmunk babble (no real words:
+  // buzzy vowels with pitch glides through two formant filters), squeezed into a narrow "radio" band with a touch of
+  // fuzz and crackle, then a squelch tail and a click off. Every node is made for this one line and let go when it
+  // ends (radioLive counts lines still sounding). It sits under the machines, through the same master and limiter.
+  //   pitch: the speaker's voice (1 middle, small machines higher, big ones lower)
+  //   syl: how many syllables (about eight a second)   tone: 'ask' rises at the end, 'tell' falls a little,
+  //   'ok' is a short two-note "roger"   gain: 0..1 extra quietness
+  //   returns how long the line lasts in seconds (0 when there is no sound to make)
+  radioTalk({ pitch = 1, syl = 7, tone = 'tell', gain = 1 } = {}) {
+    if (!this.ready || this.muted || this.volume <= 0.01) return 0;
+    const c = this.ctx, R = Math.random, t0 = c.currentTime + 0.02;
+    // the plan: syllables with their vowel, start and end pitch
+    const VOW = [[800, 1250], [500, 1850], [330, 2250], [520, 950], [360, 820], [650, 1650]];
+    const n = tone === 'ok' ? 2 : Math.max(3, syl | 0);
+    const f0 = 300 * pitch * (0.94 + R() * 0.12);
+    const plan = [];
+    let t = t0 + 0.13;   // after the click and the squelch
+    for (let k = 0; k < n; k++) {
+      let d = tone === 'ok' ? (k ? 0.17 : 0.11) : 0.07 + R() * 0.055;
+      if (tone !== 'ok' && k === n - 1) d += 0.05;
+      let a = f0 * (0.9 + R() * 0.32), b = a * (0.86 + R() * 0.3);
+      if (tone === 'ok') { a = f0 * (k ? 1.08 : 1.22); b = f0 * (k ? 0.8 : 1.16); }
+      else if (k === n - 1) b = tone === 'ask' ? a * 1.45 : a * 0.84;
+      plan.push({ t, d, v: VOW[(R() * VOW.length) | 0], a, b, cons: tone !== 'ok' && R() < 0.55 });
+      t += d + 0.026 + R() * 0.03;
+    }
+    const tEnd = t + 0.13;
+    // the radio: a narrow band and a soft fuzz
+    if (!this.radioCurve) {
+      const cv = new Float32Array(256);
+      for (let i = 0; i < 256; i++) { const x = i / 127.5 - 1; cv[i] = Math.tanh(1.6 * x) / Math.tanh(1.6); }
+      this.radioCurve = cv;
+    }
+    const out = c.createGain(); out.gain.value = 0.05 * gain;
+    const hp = c.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 480; hp.Q.value = 0.7;
+    const sh = c.createWaveShaper(); sh.curve = this.radioCurve;
+    const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 3000; lp.Q.value = 1.2;
+    hp.connect(sh).connect(lp).connect(out).connect(this.master);
+    // the voice: one buzzy oscillator with a little wobble, through two formants
+    const o = c.createOscillator(); o.type = 'sawtooth'; o.frequency.value = f0;
+    const vib = c.createOscillator(); vib.frequency.value = 6.5 + R() * 3;
+    const vg = c.createGain(); vg.gain.value = f0 * 0.035;
+    vib.connect(vg).connect(o.frequency);
+    const F1 = c.createBiquadFilter(); F1.type = 'bandpass'; F1.Q.value = 4;
+    const F2 = c.createBiquadFilter(); F2.type = 'bandpass'; F2.Q.value = 6;
+    const g2 = c.createGain(); g2.gain.value = 0.7;
+    const env = c.createGain(); env.gain.value = 0;
+    o.connect(F1).connect(env); o.connect(F2).connect(g2).connect(env);
+    env.connect(hp);
+    // the noise: the clicks, the squelch, consonants and the odd crackle, all on one envelope
+    const ns = c.createBufferSource(); ns.buffer = this.noise; ns.loop = true;
+    const nbp = c.createBiquadFilter(); nbp.type = 'bandpass'; nbp.frequency.value = 2600; nbp.Q.value = 0.6;
+    const ng = c.createGain(); ng.gain.value = 0;
+    ns.connect(nbp).connect(ng).connect(hp);
+    const V = 1, HISS = 0.035, SQ = 0.3;
+    const e = env.gain, q = ng.gain;
+    e.setValueAtTime(0, t0);
+    q.setValueAtTime(0, t0); q.linearRampToValueAtTime(0.8, t0 + 0.003); q.linearRampToValueAtTime(0, t0 + 0.012);   // click on
+    q.linearRampToValueAtTime(SQ, t0 + 0.035); q.linearRampToValueAtTime(HISS, t0 + 0.11);                          // squelch
+    const S = 1.3 * (0.9 + R() * 0.2);   // chipmunk formants
+    for (const s of plan) {
+      o.frequency.setValueAtTime(s.a, s.t); o.frequency.linearRampToValueAtTime(s.b, s.t + s.d);
+      F1.frequency.setValueAtTime(s.v[0] * S, s.t); F2.frequency.setValueAtTime(s.v[1] * S, s.t);
+      e.setValueAtTime(0, s.t); e.linearRampToValueAtTime(V, s.t + 0.014);
+      e.setValueAtTime(V, s.t + s.d - 0.028); e.linearRampToValueAtTime(0, s.t + s.d);
+      if (s.cons) { q.setValueAtTime(HISS, s.t - 0.012); q.linearRampToValueAtTime(0.32, s.t - 0.005); q.linearRampToValueAtTime(HISS, s.t + 0.02); }
+      const gap = s.t + s.d + 0.006;
+      if (R() < 0.3) { q.setValueAtTime(0.5, gap); q.setValueAtTime(HISS, gap + 0.004); }   // a crackle
+    }
+    q.setValueAtTime(HISS, tEnd - 0.125); q.linearRampToValueAtTime(SQ * 0.7, tEnd - 0.11);                  // squelch tail
+    q.linearRampToValueAtTime(0, tEnd - 0.02);
+    q.linearRampToValueAtTime(0.6, tEnd - 0.017); q.linearRampToValueAtTime(0, tEnd - 0.008);               // click off
+    for (const s of [o, vib, ns]) { s.start(t0); s.stop(tEnd); }
+    this.radioLive = (this.radioLive || 0) + 1;
+    o.onended = () => {
+      this.radioLive--;
+      for (const nd of [out, hp, sh, lp, o, vib, vg, F1, F2, g2, env, ns, nbp, ng]) { try { nd.disconnect(); } catch (err) { /* ignore */ } }
+    };
+    return tEnd - t0 + 0.02;
   }
 
   // soft rain: a hiss of fine drops over a low patter, 0..1

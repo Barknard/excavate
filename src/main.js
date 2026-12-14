@@ -18,6 +18,9 @@ import { TurnMe } from './rotate.js';
 import { FullScreen } from './fullscreen.js';
 import { Extras } from './extras.js';
 import { TowerCrane } from './crane.js';
+import { Builder } from './build.js';
+import { Crew } from './crew.js';
+import { Radio } from './radio.js';
 
 // The site is huge: 64 x 64 units of sand. At the starting zoom you have to zoom out about four times
 // before the edges come into view.
@@ -72,6 +75,15 @@ daylight.sessionLength = store.data.minutes * 60;
 const extras = new Extras({ sand, fleet, particles, audio, daylight, view: viewInfo, asleep: () => input.asleep });
 extras.load(savedSand ? store.data.extras : null);
 crane.props = extras;   // the rocks, sticks and toys it can hook on to
+// quick build: a picked scene (lake, road, hill, ...) grows in the sand in front of the camera (build.js)
+const builder = new Builder({ sand, extras, fleet, audio, depth: DEPTH });
+scene.add(builder.group);
+// the site crew strolling about, and the machines' walkie-talkie chatter (team.js and the radio's own watch call it)
+const sitePlaying = () => daylight.running && !daylight.over && !daylight.paused && !input.asleep;
+const crew = new Crew({ sand, fleet, extras, view: viewInfo, playing: sitePlaying });
+const radio = new Radio({ audio, camera, canvas, fleet, crew, playing: () => sitePlaying() && !panel.isOpen });
+fleet.radio = radio;
+scene.add(crew.group);
 
 scene.add(terrain.mesh, terrain.water, scenery.group, particles.points, particles.grains.mesh, particles.waterfx.group, marker.group, extras.group);
 for (const m of fleet) { scene.add(m.root); m.root.userData.machine = true; }
@@ -277,6 +289,15 @@ function viewInfo() {
   const hw = (camera.right - camera.left) / 2, hh = (camera.top - camera.bottom) / 2 / Math.sin(cam.elev);
   return { x: cam.target.x, z: cam.target.z, r: Math.min(hw, hh) };
 }
+// where a quick-build scene grows: the middle of the sand above the tray, as big as the screen shows at the close zoom
+function buildArea() {
+  const w = window.innerWidth, h = window.innerHeight;
+  const ppu = Math.min(w, h) / (CLOSE_SPAN * THREE.MathUtils.clamp(Math.min(w, h) / 700, 0.62, 1)), sin = Math.sin(THREE.MathUtils.degToRad(40));
+  const tb = !toolbar.tucked && toolbar.el.getBoundingClientRect ? toolbar.el.getBoundingClientRect() : null;
+  const hidden = tb && tb.top > h * 0.4 ? h - tb.top : 0;   // the tray covers the bottom of the screen
+  const c = cam.view === 'whole' ? new THREE.Vector3() : cam.target.clone().addScaledVector(down, -hidden / 2 / cam.ppu / Math.sin(cam.elev));
+  return { x: c.x, z: c.z, ra: w / 2 / ppu, rb: (h - hidden) / 2 / ppu / sin };
+}
 function panBy(dxPx, dyPx) {
   if (cam.view === 'whole') return;
   cam.follow = null; cam.vel.set(0, 0, 0);
@@ -362,6 +383,7 @@ function resetSandbox() {
   particles.clear();
   sand.fill(DEPTH, SEED, true);
   extras.reset();
+  builder.clear();
   terrain.clearMarks();
   terrain.updateAll();
   saveNow();
@@ -428,7 +450,7 @@ const input = new Input({
     panBy,
     select,
     commanded,
-    poke: (w) => extras.poke(w),
+    poke: (w) => extras.poke(w) | crew.poke(w),
     stamp: (w, r) => extras.stamp(w, r),
   },
 });
@@ -443,6 +465,7 @@ const toolbar = new Toolbar({
   onTuck(v) { store.data.trayTucked = v; store.save(); },
   // the ground picker: the next kind for the bucket (sand, soil, gravel, clay), and the bucket in hand
   onGround() { audio.unlock(); setGround((input.bucketMat + 1) % 4, true); select('bucket'); },
+  onBuild(id) { audio.unlock(); if (!started) { started = true; daylight.start(); } builder.build(id, buildArea()); wakeRender(); },
 });
 function setGround(g, save) {
   input.bucketMat = g >= 0 && g < 4 ? g | 0 : 0;
@@ -486,6 +509,9 @@ function frame(now) {
   busy = updateCamera(dt) || busy;
   busy = daylight.update(dt) || busy;
   busy = extras.update(dt, time) || busy;
+  busy = builder.update(dt) || busy;
+  busy = crew.update(dt, time) || busy;
+  radio.update(dt);   // never keeps the picture drawing by itself
   busy = sand.busy() || busy;
   busy = updateRing() || busy;
   busy = marker.update(input.machine || excavator, fleet) || busy;
@@ -529,4 +555,4 @@ try {
 } catch (e) { /* fine without it */ }
 
 // for testing from the console
-window.excavate = { sand, excavator, fleet, select, toolbar, selBox, daylight, cam, audio, store, input, marker, terrain, particles, goodnight, extras, turnMe, fullScreen, crane };
+window.excavate = { sand, excavator, fleet, select, toolbar, selBox, daylight, cam, audio, store, input, marker, terrain, particles, goodnight, extras, turnMe, fullScreen, crane, crew, radio, builder, buildArea };

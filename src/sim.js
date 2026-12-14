@@ -12,8 +12,12 @@
 //
 // mat[i]  the kind of ground on top of the cell: 0 sand, 1 soil, 2 gravel, 3 clay (see GROUND below).
 //         It travels with the stuff: a scoop reports what it cut (outMoist.mat), addMound(..., mat) lays it down,
-//         slumps and water-carried sediment take it along. A deposit thinner than GROUND_LAYER changes a cell's
-//         ground only now and then (chance = thickness / GROUND_LAYER), so thin dustings speckle and borders blur.
+//         slumps and water-carried sediment take it along.
+// Two layers per cell: the top kind mat[i], top[i] thick, lies on under[i] (when under[i] === mat[i] the cell is one
+// kind all the way down and top[i] is 0). Whatever lands on a cell covers it: a new kind piles up in fresh[i] (of
+// kind freshMat[i]) until it is GROUND_LAYER thick, then becomes the top layer and the old top becomes what lies
+// under. Digging takes the fresh dusting, then the top layer, then the kind underneath, and once the top layer is
+// dug through the cell shows the kind under it again. So soil poured on sand is soil, and a hole through it is sand.
 
 export const BLOCK = 16;
 
@@ -40,7 +44,7 @@ export const GROUND = [
     soak: 0.1, hold: 1.4, drain: 0, dryRate: 0.22, erode: 0.3, grain: 1.1,
     col: ['#dc9566', '#bf7346', '#a35e38'], gcol: ['#d08a5a', '#b26a40', '#97552f'] },
 ];
-export const GROUND_LAYER = 0.04;   // a deposit this thick always changes the ground on top
+export const GROUND_LAYER = 0.004;  // this much of a new kind landed on a cell (all at once or bit by bit) covers it
 const GROUND_SEED = 7;              // the starting patches are the same every fresh fill
 const rad = (d) => Math.tan(d * Math.PI / 180);
 const G_TD = Float32Array.from(GROUND, (g) => rad(g.angDry));
@@ -55,7 +59,6 @@ const G_HOLD = Float32Array.from(GROUND, (g) => g.hold);
 const G_DRAIN = Float32Array.from(GROUND, (g) => g.drain);
 const G_DRY = Float32Array.from(GROUND, (g) => g.dryRate);
 const G_ERODE = Float32Array.from(GROUND, (g) => g.erode);
-const INV_LAYER = 1 / GROUND_LAYER;
 
 // resting slope (tan) of ground g at moisture m under water depth w
 export function restingTanG(g, m, w) {
@@ -120,7 +123,11 @@ export class Sand {
     this.sed = new Float32Array(N);
     this.mat = new Uint8Array(N);     // kind of ground on top (index into GROUND)
     this.sedMat = new Uint8Array(N);  // kind of ground the water is carrying in sed
-    this.rs = 1;                      // a cheap random stream for thin deposits
+    this.under = new Uint8Array(N);   // kind of ground under the top layer (the same as mat: one kind all the way down)
+    this.top = new Float32Array(N);   // how thick the top layer is (0 when it is one kind all the way down)
+    this.fresh = new Float32Array(N); // a new kind landing bit by bit, not yet thick enough to cover the cell
+    this.freshMat = new Uint8Array(N);
+    this._gs = new Float64Array(GROUND.length);
     const NB = this.nb * this.nb;
     this.wake = new Uint8Array(NB);      // frames left for a block's water to keep simulating
     this.inR = new Uint8Array(NB);       // blocks simulated this frame (moving ones and their neighbours)
@@ -233,6 +240,7 @@ export class Sand {
           }
         }
     }
+    this.under.set(mat); this.top.fill(0); this.fresh.fill(0);
     this.dirty.fill(1);
   }
 
@@ -265,14 +273,60 @@ export class Sand {
     return j * n + i;
   }
 
-  // lay ground g on cell k under a deposit of thickness a: always when thick, now and then when thin
+  // a deposit of thickness a of ground g lands on cell k (the height is already added by the caller).
+  // The same kind as the top makes the top layer thicker; a new kind piles up in fresh until GROUND_LAYER of it has
+  // landed (one big dump or many thin pours alike), then it is the top and the old top lies under it.
   cover(k, g, a) {
-    if (this.mat[k] === g) return;
-    if (a < GROUND_LAYER) {
-      this.rs = (Math.imul(this.rs, 1664525) + 1013904223) | 0;
-      if ((this.rs >>> 0) / 4294967296 >= a * INV_LAYER) return;
+    const mat = this.mat;
+    if (mat[k] === g) {
+      if (this.under[k] !== g) this.top[k] += a;
+      this.fresh[k] = 0;
+      return;
     }
-    this.mat[k] = g;
+    let t = a;
+    if (this.freshMat[k] === g) t += this.fresh[k];
+    if (t < GROUND_LAYER) { this.fresh[k] = t; this.freshMat[k] = g; return; }
+    // the old top goes under; a paper-thin old top is lost into the new layer and the deeper kind stays under
+    if (mat[k] === this.under[k] || this.top[k] >= GROUND_LAYER) this.under[k] = mat[k];
+    mat[k] = g;
+    this.top[k] = this.under[k] === g ? 0 : t;
+    this.fresh[k] = 0;
+  }
+  // t of the cell's height was taken off the top (the height is already lowered by the caller): the fresh dusting
+  // goes first, then the top layer, and a top dug right through shows the kind under it
+  lose(k, t) {
+    const f = this.fresh[k];
+    if (f > 0) { if (f >= t) { this.fresh[k] = f - t; return; } this.fresh[k] = 0; t -= f; }
+    const u = this.under[k];
+    if (this.mat[k] === u) return;
+    const r = this.top[k] - t;
+    if (r > 0) this.top[k] = r; else { this.mat[k] = u; this.top[k] = 0; }
+  }
+  // what a bite of t off the top of cell k is made of, added into gs (by kind)
+  biteKinds(k, t, gs) {
+    const f = this.fresh[k];
+    if (f > 0) { const a = f < t ? f : t; gs[this.freshMat[k]] += a; t -= a; }
+    if (t <= 0) return;
+    const g = this.mat[k], u = this.under[k];
+    if (g === u) { gs[g] += t; return; }
+    const a = this.top[k] < t ? this.top[k] : t;
+    gs[g] += a; gs[u] += t - a;
+  }
+  // Quick build (build.js): cell k becomes ground g, topT thick, over kind u (u === g: one kind all the way down)
+  setGround(k, g, u = g, topT = 0) {
+    this.mat[k] = g; this.under[k] = u; this.top[k] = u === g ? 0 : Math.max(GROUND_LAYER, topT); this.fresh[k] = 0;
+  }
+  // Quick build: set the water at cell k to v (kept in the water bookkeeping; call wakeCells over the cells after)
+  setWaterCell(k, v) {
+    const n = this.n, B = BLOCK, b = (((k / n) | 0) / B | 0) * this.nb + ((k % n) / B | 0);
+    const d = v - this.w[k];
+    if (d === 0) return;
+    this.w[k] = v;
+    this.blockW[b] += d;
+    this.waterTotal += d;
+    if (d > 0) { this.poured += d; this.wetBlock[b] = 1; } else this.dried -= d;
+    this.wake[b] = W_WAKE; this.wdirty[b] = 1;
+    this.waterOn = true; this.pourFrame = this.frame;
   }
 
   wakeCells(i0, j0, i1, j1) {
@@ -316,8 +370,9 @@ export class Sand {
     }
     if (want <= 0) { if (outMoist) outMoist.mat = this.materialAt(x, z); return 0; }
     const f = Math.min(1, maxVol / want);
-    let got = 0, mo = 0, g0 = 0, g1 = 0, g2 = 0, g3 = 0;
-    const mat = this.mat;
+    let got = 0, mo = 0;
+    const gs = this._gs;
+    gs.fill(0);
     for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
       const d = Math.hypot(i - ci, j - cj) / rc;
       if (d > 1) continue;
@@ -328,17 +383,16 @@ export class Sand {
         this.h[k] -= take;
         got += take;
         mo += take * this.m[k];
-        const g = mat[k];
-        if (g === 0) g0 += take; else if (g === 1) g1 += take; else if (g === 2) g2 += take; else g3 += take;
+        // what the bite takes: the top layer first, then what lies under it
+        this.biteKinds(k, take, gs);
+        this.lose(k, take);
       }
     }
     if (outMoist) {
       outMoist.v = got > 0 ? mo / got : 0;
       // the kind of ground most of the bite was (ties go to the lower index)
-      let best = 0, bv = g0;
-      if (g1 > bv) { best = 1; bv = g1; }
-      if (g2 > bv) { best = 2; bv = g2; }
-      if (g3 > bv) best = 3;
+      let best = 0;
+      for (let q = 1; q < gs.length; q++) if (gs[q] > gs[best]) best = q;
       outMoist.mat = best;
     }
     this.wakeCells(i0, j0, i1, j1);
@@ -346,7 +400,7 @@ export class Sand {
   }
 
   // Add a soft mound of the given volume (cell-height units). mat (optional): the kind of ground it is made of;
-  // it covers the cells where it lands thick enough (see cover). Without it the ground under it keeps its kind.
+  // it covers the cells where it lands (see cover). Without it the mound is more of the ground it lands on.
   addMound(x, z, r, vol, moist = 0, mat = -1) {
     if (vol <= 0) return;
     const n = this.n;
@@ -363,7 +417,7 @@ export class Sand {
     if (wsum <= 0) { // fall back to the nearest cell
       const k = this.idx(Math.round(Math.min(n - 1, Math.max(0, ci))), Math.round(Math.min(n - 1, Math.max(0, cj))));
       this.h[k] += vol;
-      if (g >= 0) this.cover(k, g, vol);
+      this.cover(k, g >= 0 ? g : this.mat[k], vol);
     } else {
       for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
         const d = Math.hypot(i - ci, j - cj) / rc;
@@ -373,7 +427,7 @@ export class Sand {
         const h0 = this.h[k];
         this.m[k] = (this.m[k] * h0 + moist * a) / Math.max(1e-6, h0 + a);
         this.h[k] = h0 + a;
-        if (g >= 0) this.cover(k, g, a);
+        this.cover(k, g >= 0 ? g : this.mat[k], a);
       }
     }
     this.wakeCells(i0, j0, i1, j1);
@@ -438,7 +492,11 @@ export class Sand {
     }
     if (!cnt) return;
     const mean = sum / cnt;
-    for (const k of cells) this.h[k] += (mean - this.h[k]) * strength;
+    for (const k of cells) {
+      const d = (mean - this.h[k]) * strength;
+      this.h[k] += d;
+      if (d > 0) this.cover(k, this.mat[k], d); else if (d < 0) this.lose(k, -d);
+    }
     this.wakeCells(i0, j0, i1, j1);
   }
 
@@ -511,6 +569,7 @@ export class Sand {
       if (t <= 0) continue;
       if (t > sed[k]) this.sedMat[k] = this.mat[k];
       h[k] -= t; sed[k] += t; got += t;
+      this.lose(k, t);
     }
     if (got > 0) this.wakeCells(i0, j0, i1, j1);
     return got;
@@ -527,7 +586,7 @@ export class Sand {
 
   settle() {
     const n = this.n, B = BLOCK, nb = this.nb, h = this.h, m = this.m, w = this.w, dx = this.dx, mat = this.mat;
-    let rs = this.rs;
+    const under = this.under, fresh = this.fresh, top = this.top;
     const diag = dx * Math.SQRT2;
     const NI = [1, -1, 0, 0, 1, -1, 1, -1];
     const NJ = [0, 0, 1, -1, 1, 1, -1, -1];
@@ -582,6 +641,8 @@ export class Sand {
           // Without it, piles creep forever as damp sand slowly dries, and the game never rests.
           if (maxEx < slack) continue;
           const amount = Math.min(hk, maxEx * 0.42);
+          // what slides is the top layer, or mostly what lies under it when the slide cuts deeper than the top
+          const gd = under[k] !== g && top[k] < amount * 0.5 ? under[k] : g;
           for (let q = 0; q < 8; q++) {
             if (ex[q] <= 0) continue;
             const k2 = (j + NJ[q]) * n + (i + NI[q]);
@@ -589,13 +650,12 @@ export class Sand {
             const h2 = h[k2];
             m[k2] = (m[k2] * h2 + m[k] * a) / Math.max(1e-6, h2 + a);
             h[k2] = h2 + a;
-            // what slides down covers what it lands on (thin slides only now and then, see cover)
-            if (mat[k2] !== g) {
-              if (a >= GROUND_LAYER) mat[k2] = g;
-              else { rs = (Math.imul(rs, 1664525) + 1013904223) | 0; if ((rs >>> 0) / 4294967296 < a * INV_LAYER) mat[k2] = g; }
-            }
+            // what slides down covers what it lands on (see cover; a plain one-kind cell of the same kind needs nothing)
+            if (mat[k2] !== gd) this.cover(k2, gd, a); else if (under[k2] !== gd) top[k2] += a;
           }
           h[k] = hk - amount;
+          if (fresh[k] > 0) this.lose(k, amount);
+          else if (g !== under[k]) { const r = top[k] - amount; if (r > 0) top[k] = r; else { mat[k] = under[k]; top[k] = 0; } }
           moved += amount;
           // a real slide (not a creep): remember a few, so loose grains can be seen tumbling down it
           if (amount > dx * 0.12 && this.slideN < 32 && Math.random() < 0.06) {
@@ -621,7 +681,6 @@ export class Sand {
         if (x >= 0 && y >= 0 && x < nb && y < nb) this.awake[y * nb + x] = 1;
       }
     }
-    this.rs = rs;
     return total;
   }
 
@@ -838,12 +897,16 @@ export class Sand {
               // gravel barely budges, clay and soil hold together better than sand
               const ge = G_ERODE[gk];
               const take = Math.min((cap - sk) * dt * 3 * (0.4 + Math.min(1.5, g)) * ge, eroMax * ge, hk - 0.1);
-              if (take > 0) { if (take > sk) sedMat[k] = gk; h[k] = hk - take; sed[k] = sk + take; eroded += take; }
+              if (take > 0) {
+                if (take > sk) sedMat[k] = gk;
+                h[k] = hk - take; sed[k] = sk + take; eroded += take;
+                if (gk !== this.under[k] || this.fresh[k] > 0) this.lose(k, take);
+              }
             }
           } else if (sk > 0) {
             const drop = Math.min(sk, (sk - cap) * dt * 2 + (wk < 0.01 ? sk * dt * 4 : 0));
             h[k] += drop; sed[k] = sk - drop; eroded += drop;
-            if (sedMat[k] !== gk) this.cover(k, sedMat[k], drop);
+            if (sedMat[k] !== gk) this.cover(k, sedMat[k], drop); else if (this.under[k] !== gk) this.top[k] += drop;
           }
           bw += wk; wet++;
           if (wk > newMaxD) newMaxD = wk;
@@ -1009,6 +1072,15 @@ export class Sand {
     const o = { n: this.n, size: this.size, h: b64(new Uint8Array(hq.buffer)), m: b64(mq) };
     if (anyW) o.w = b64(new Uint8Array(wq.buffer));
     o.g = b64(rleEncode(this.mat));   // kinds of ground: big patches, so a run-length list stays small
+    // the second layer, only when some cell has one: the kind under it and how thick the top is
+    let layered = false;
+    for (let k = 0; k < N; k++) if (this.under[k] !== this.mat[k]) { layered = true; break; }
+    if (layered) {
+      const tq = new Uint16Array(N);
+      for (let k = 0; k < N; k++) tq[k] = this.under[k] === this.mat[k] ? 0 : Math.max(1, Math.min(65535, Math.round(this.top[k] * 4000)));
+      o.u = b64(rleEncode(this.under));
+      o.t = b64(new Uint8Array(tq.buffer));
+    }
     return o;
   }
   deserialize(o) {
@@ -1028,6 +1100,14 @@ export class Sand {
     }
     // a save from before there were kinds of ground gets the starting patches (the shape of its sand is kept)
     if (!(o.g && rleDecode(unb64(o.g), this.mat))) this.paintGround(false);
+    this.under.set(this.mat); this.top.fill(0); this.fresh.fill(0);
+    if (o.u && o.t) {
+      const tb = unb64(o.t), u = new Uint8Array(N);
+      if (tb.length === N * 2 && rleDecode(unb64(o.u), u)) {
+        const tq = new Uint16Array(tb.buffer, tb.byteOffset, N);
+        for (let k = 0; k < N; k++) if (u[k] !== this.mat[k] && tq[k]) { this.under[k] = u[k]; this.top[k] = tq[k] / 4000; }
+      }
+    }
     this.sedMat.fill(0);
     this.resetWaterState();
     this.awake.fill(1);

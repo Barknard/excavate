@@ -90,6 +90,13 @@ export class Ride {
   }
 }
 
+// A knock from outside (two machines bumping, see contact.js): a kick to the springs' speeds, so the body bobs and
+// rocks a moment and settles by itself. dy in units a second, dp (nose down) and dr (roll) in radians a second.
+export function jolt(ride, dy, dp, dr) {
+  if (!ride) return;
+  ride.vy += dy; ride.vp += dp; ride.vr += dr;
+}
+
 // Driving through water: each wheel or track corner that is in water pushes a bow wave out to its side, throws up a
 // few drops, and stirs a pinch of sand into the water (which the flow carries off and drops where it slows).
 // x, z: machine centre; h: heading; hl, hw: half length and half width of the footprint; dist: distance moved (signed).

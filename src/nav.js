@@ -2,6 +2,7 @@
 // picks the way a driver would: pull forward, back up on the right lock, three-point turn, reverse into a spot.
 // The moves copy Machine.moveBy exactly (forward: the rear axle follows the arc; backing: the centre does),
 // so a planned route replays on the sand the way it was planned.
+import { feet, obstacleDiscs } from './contact.js';
 
 const STEP = 0.7, SUB = 4, CELL = 0.45, NH = 32, MAX_EXP = 7000;
 const TAU = Math.PI * 2;
@@ -51,20 +52,15 @@ export function* routeSearch(m, goal, opts = {}) {
   const S = m.spec, R = S.turnR, pivot = S.pivot || 0, lim = opts.lim;
   const p = m.root.position;
   const tol = Math.max(0.3, goal.tol || 0.3);
-  // other machines as discs (a little wider than when driving, so routes keep a sensible gap)
-  const obs = [];
-  for (const o of m.fleet) {
-    if (o === m || !o.root || o === opts.ignore || o.dockWith === m) continue;
-    const op = o.root.position, oh = o.heading || 0;
-    if (o.discs) for (const [zb, rb] of o.discs) obs.push(op.x + Math.sin(oh) * zb, op.z + Math.cos(oh) * zb, rb);
-    else obs.push(op.x, op.z, o.radius ?? 1.9);
-  }
-  const discs = m.discs;
+  // every other machine's footprint, the crane's footing and the big props as circles (contact.js), a little wider than
+  // when driving so routes keep a sensible gap; the machine's own footprint as it is now (a low bucket included)
+  const obs = obstacleDiscs(m);
+  const discs = feet(m).map((d) => d.slice());
   const pen = (x, z, h) => {
     let s = 0;
     const sh = Math.sin(h), ch = Math.cos(h);
-    for (const [za, ra] of discs) {
-      const ax = x + sh * za, az = z + ch * za;
+    for (const [za, ra, xa] of discs) {
+      const ax = x + sh * za + ch * xa, az = z + ch * za - sh * xa;
       for (let j = 0; j < obs.length; j += 3) {
         const l = ra + obs[j + 2] + 0.18, dx = ax - obs[j], dz = az - obs[j + 1];
         if (Math.abs(dx) > l || Math.abs(dz) > l) continue;
