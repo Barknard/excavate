@@ -1,7 +1,7 @@
 // Keeps Excavate playable offline once it has been opened from the website.
-const CACHE = 'excavate-v16';
+const CACHE = 'excavate-v17';
 const FILES = ['./', './index.html', './manifest.webmanifest', './vendor/three.min.js',
-  './src/audio.js', './src/beacon.js', './src/cursors.js', './src/daylight.js', './src/excavator.js',
+  './src/audio.js', './src/beacon.js', './src/crane.js', './src/cursors.js', './src/daylight.js', './src/excavator.js',
   './src/grains.js', './src/ride.js', './src/stopsign.js', './src/goodnight.js', './src/rotate.js', './src/fullscreen.js', './src/nav.js', './src/tbicons.js', './src/extras.js', './src/hose.js', './src/input.js', './src/main.js', './src/marker.js', './src/parent.js',
   './src/particles.js', './src/scenery.js', './src/sim.js', './src/terrain.js', './src/toolbar.js',
   './src/toon.js', './src/paint.js', './src/region.js', './src/team.js', './src/vehicles.js', './src/waterfx.js',

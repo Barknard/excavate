@@ -155,6 +155,24 @@ export const TRAY = {
     <path d="M38 38 Q42 34 47 33" fill="none" stroke="#ffffff" stroke-width="2" opacity=".85"/>
     ${wheel(15, 49, 8)}`),
 
+  crane: wrap(`
+    <rect x="9" y="54" width="22" height="6" rx="1.5" fill="#c3beb3"/>
+    <rect x="16" y="19" width="8" height="35" fill="${Y}"/>
+    <path d="M16 24 L24 30 L16 36 L24 42 L16 48 L24 54" fill="none" stroke-width="1.6"/>
+    <path d="M20 19 L20 7 M20 7 L58 15 M20 7 L4 15" fill="none" stroke-width="1.4"/>
+    <path d="M14 15 L60 15 L60 19 L14 19 Z" fill="${Y}"/>
+    <path d="M26 15 L29 19 L32 15 L35 19 L38 15 L41 19 L44 15 L47 19 L50 15 L53 19 L56 15 L59 19" fill="none" stroke-width="1.3"/>
+    <path d="M3 15 L16 15 L16 19 L3 19 Z" fill="${YD}"/>
+    <rect x="3" y="19" width="7" height="8" rx="1" fill="#a39e94"/>
+    <rect x="24" y="19" width="7" height="7" rx="1.5" fill="${Y}"/>${glass('M26 21 L30 21 L30 25 L26 25 Z')}
+    ${beacon(20, 7)}
+    <rect x="44" y="19" width="6" height="3" fill="${STEEL}"/>
+    <path d="M47 22 L47 35" stroke-width="1.6"/>
+    <rect x="43" y="35" width="8" height="7" rx="1.2" fill="#d8402f"/><path d="M43.6 38.5 L50.4 38.5" stroke="#ffffff" stroke-width="1.8"/>
+    <path d="M47 42 L47 45 Q47 50 51 50 Q54 50 54 46" fill="none" stroke="${STEEL}" stroke-width="3.4"/>
+    <path d="M47 42 L47 45 Q47 50 51 50 Q54 50 54 46" fill="none" stroke="${O}" stroke-width="1"/>
+    <path d="M47 44.5 L53.5 46" stroke="#ffc21a" stroke-width="1.6"/>`),
+
   // ---------------------------------------------------------------- hand tools
   shovel: wrap(`
     <path d="M57 6 L29 34" stroke-width="7"/><path d="M57 6 L29 34" stroke="#c98d4f" stroke-width="4"/>

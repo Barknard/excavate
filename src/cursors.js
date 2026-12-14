@@ -44,6 +44,12 @@ export const ICONS = {
     <path d="M1 30 L31 30" stroke="#c9a877" stroke-width="2"/>`, 12, 29),
   spray: svg(`<rect x="3" y="6" width="18" height="12" rx="5" fill="#3d86c6"/><path d="M21 12 L26 12" stroke-width="2.4"/>
     <circle cx="26" cy="19" r="1.6" fill="#9fd3f5"/><circle cx="22" cy="23" r="1.6" fill="#9fd3f5"/><circle cx="28" cy="25" r="1.6" fill="#9fd3f5"/><circle cx="24" cy="28.5" r="1.4" fill="#9fd3f5"/>`, 25, 30),
+  // the crane's hook: a striped hook block on its cable, the hook's point is the hot spot
+  lift: svg(`<path d="M16 1 L16 9" stroke-width="2"/><rect x="11" y="9" width="10" height="8" rx="1.5" fill="#d8402f"/>
+    <path d="M11.6 13 L20.4 13" stroke="#ffffff" stroke-width="2"/>
+    <path d="M16 17 L16 21 Q16 28 21.5 28 Q26 28 26 22.5" fill="none" stroke-width="4.6"/>
+    <path d="M16 17 L16 21 Q16 28 21.5 28 Q26 28 26 22.5" fill="none" stroke="#c9d0d6" stroke-width="2.4"/>
+    <path d="M16.5 20.5 L25.5 22.5" stroke="#ffc21a" stroke-width="1.6"/>`, 21, 29),
   // over a machine: a hard hat inside the orange pick-me corners of the selection box (the hot spot is the middle)
   pick: svg(`<path d="M2 9 L2 2 L9 2 M23 2 L30 2 L30 9 M30 23 L30 30 L23 30 M9 30 L2 30 L2 23" fill="none" stroke-width="4.4"/>
     <path d="M2 9 L2 2 L9 2 M23 2 L30 2 L30 9 M30 23 L30 30 L23 30 M9 30 L2 30 L2 23" fill="none" stroke="#ff9a1f" stroke-width="2.4"/>
@@ -60,5 +66,5 @@ export function cursorFor(id) {
 
 // which cursor a machine's job uses
 export function machineCursorId(action) {
-  return { dig: 'dig', push: 'push2', grade: 'grade', scoop: 'scoop', haul: 'haul', pour: 'pour', roll: 'roll', spray: 'spray' }[action] || 'dig';
+  return { dig: 'dig', push: 'push2', grade: 'grade', scoop: 'scoop', haul: 'haul', pour: 'pour', roll: 'roll', spray: 'spray', lift: 'lift' }[action] || 'dig';
 }

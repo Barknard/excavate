@@ -17,6 +17,7 @@ import { Goodnight } from './goodnight.js';
 import { TurnMe } from './rotate.js';
 import { FullScreen } from './fullscreen.js';
 import { Extras } from './extras.js';
+import { TowerCrane } from './crane.js';
 
 // The site is huge: 64 x 64 units of sand. At the starting zoom you have to zoom out about four times
 // before the edges come into view.
@@ -45,7 +46,9 @@ const scene = new THREE.Scene();
 const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 260);
 
 const sand = new Sand(N, SIZE);
-const savedSand = !!(store.data.sand && sand.deserialize(store.data.sand));
+// every visit starts with a fresh sandbox (Eddie, Dec 14): nothing of the last game's sand is kept, only the grown-up settings
+if (store.data.sand || store.data.extras) { store.data.sand = null; store.data.extras = null; store.save(); }
+const savedSand = false;
 if (!savedSand) sand.fill(DEPTH, SEED);
 const audio = new Audio();
 audio.setVolume(store.data.volume);
@@ -55,6 +58,10 @@ const scenery = new Scenery(SIZE);
 const excavator = new Excavator({ sand, audio, particles, terrain, home: { ...HOME } });
 const fleet = [excavator];
 excavator.fleet = fleet;
+// the tower crane stands in the middle of the sandbox (second in the tray); placed first so the others park clear of it.
+// It sits a little to screen right of the excavator's home, so its mast never hides the excavator from the camera.
+const crane = new TowerCrane({ sand, audio, particles, fleet, dotTexture: particles.dotTexture, home: { x: 3, z: -3 } });
+fleet.push(crane);
 createFleet({ sand, audio, particles, terrain, fleet, dotTexture: particles.dotTexture, around: HOME });
 for (const m of fleet) m.startHome = { ...m.home };
 const marker = new Marker(sand);
@@ -64,6 +71,7 @@ daylight.sessionLength = store.data.minutes * 60;
 // toys in the sand, castles, a seagull, crabs, a worker, mud and the odd shower
 const extras = new Extras({ sand, fleet, particles, audio, daylight, view: viewInfo, asleep: () => input.asleep });
 extras.load(savedSand ? store.data.extras : null);
+crane.props = extras;   // the rocks, sticks and toys it can hook on to
 
 scene.add(terrain.mesh, terrain.water, scenery.group, particles.points, particles.grains.mesh, particles.waterfx.group, marker.group, extras.group);
 for (const m of fleet) { scene.add(m.root); m.root.userData.machine = true; }
@@ -250,6 +258,12 @@ function cameraFocus() {
   if (!m) return null;
   const p = m.root.position;
   focus.set(p.x, 0.5, p.z);
+  if (m.focusAt) {
+    // the crane stands still: keep its hook in view, between the tower and where the hook is
+    const h = m.focusAt();
+    focus.x += (h.x - p.x) * 0.6; focus.z += (h.z - p.z) * 0.6;
+    return focus;
+  }
   const goal = m.target || (m.drive && (m.state === 'driving' || m.state === 'parking') ? m.drive : null);
   if (goal) { focus.x += (goal.x - p.x) * 0.45; focus.z += (goal.z - p.z) * 0.45; }
   return focus;
@@ -318,9 +332,7 @@ function commanded(m) { cam.follow = m; wakeRender(); }
 // ---------------- session and saving ----------------
 let started = false, dirtySave = false, saveClock = 0;
 function saveNow() {
-  store.data.sand = sand.serialize();
-  store.data.extras = extras.serialize();
-  store.save();
+  store.save();   // settings only; the sand starts fresh on every visit
   dirtySave = false;
 }
 
@@ -517,4 +529,4 @@ try {
 } catch (e) { /* fine without it */ }
 
 // for testing from the console
-window.excavate = { sand, excavator, fleet, select, toolbar, selBox, daylight, cam, audio, store, input, marker, terrain, particles, goodnight, extras, turnMe, fullScreen };
+window.excavate = { sand, excavator, fleet, select, toolbar, selBox, daylight, cam, audio, store, input, marker, terrain, particles, goodnight, extras, turnMe, fullScreen, crane };

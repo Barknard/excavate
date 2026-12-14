@@ -239,6 +239,8 @@ export class Input {
     if (!w || !this.sand.inside(w.x, w.z, 0.05)) { p.cur = null; return; }
     p.cur = w;
     if (p.mode === 'machine') {
+      // the tower crane paints nothing: a drag is a tap where the finger lifts
+      if (this.machine && this.machine.kind === 'crane') return;
       // paint the work patch: a fat stroke of orange marking paint, about as wide as the machine works
       const P = this.marker.paint;
       if (!P.painting) {
@@ -271,7 +273,9 @@ export class Input {
     if (this.asleep) { if (quick && this.ptrs.size === 0) this.sleepyTap(); return; }
     if (p.machine) { if (!p.moved) this.tapMachine(p.machine); return; }
     // toys hop, crabs hide, the gull flies off and the worker waves when tapped
-    const poked = quick && p.cur && this.hooks.poke ? this.hooks.poke(p.cur) : false;
+    // (not with the crane picked: then a tap on a toy, rock or stick is for the hook)
+    const craneTap = p.mode === 'machine' && this.machine && this.machine.kind === 'crane';
+    const poked = quick && p.cur && this.hooks.poke && !craneTap ? this.hooks.poke(p.cur) : false;
     if (p.mode === 'machine') { this.machineUp(p, quick); return; }
     if (p.mode === 'shovel') {
       // a tap that just filled the shovel keeps the load; anything else puts it down where the finger lifts

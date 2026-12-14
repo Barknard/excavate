@@ -38,6 +38,8 @@ function mats() {
     crab: toon(0xe2553a), crabDark: toon(0xb53a27),
     skin: toon(0xf1c19a), vest: toon(0xff7a1a), stripe: toon(0xf6f3b0), pants: toon(0x3b5a8a), boot: toon(0x5a3a22), hat: toon(0xffcc00),
     mud: toon(0x5a3d24),
+    rockGrey: toon(0xa3a7ab), rockTan: toon(0xc9b38f), rockDark: toon(0x858b91), rockLight: toon(0xd8d2c4),
+    bark: toon(0x7d5230), barkDark: toon(0x5a3a20), woodEnd: toon(0xe0c08a), leaf: toon(0x72c04c), leafDark: toon(0x4f9a35),
   };
   return M;
 }
@@ -98,6 +100,64 @@ const TOYS = {
   } },
 };
 const TOY_SET = ['duck', 'duck', 'duck', 'bone', 'bone', 'skull', 'chest'];
+
+// ---- things lying on the sand for the crane to pick up: smooth rocks, two big boulders, sticks and a log ----
+// prop: lies on the surface from the start; sink: how far it settles into soaked sand; floats + draft: wood bobs on
+// water (rocks sink); hop: how much a poke lifts it (a boulder only rocks); heavy: a deeper knock when it lands.
+// A smooth river rock: a lumpy ball, flatter underneath, with smooth (ellipsoid) normals so the toon bands stay soft.
+function rockGeo(r, sy, sz, seed) {
+  const g = new THREE.SphereGeometry(1, 16, 11);
+  const p = g.attributes.position, n = g.attributes.normal;
+  let minY = 1e9;
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+    const k = 1 + 0.07 * Math.sin(x * 3.1 + seed) + 0.05 * Math.sin(y * 4.3 + seed * 2) + 0.05 * Math.sin(z * 5.7 + seed * 3);
+    const X = x * k * r, Y = y * k * r * sy * (y < 0 ? 0.6 : 1), Z = z * k * r * sz;
+    p.setXYZ(i, X, Y, Z);
+    const a = r, b = r * sy * (y < 0 ? 0.6 : 1), c = r * sz;
+    const nx = X / (a * a), ny = Y / (b * b), nz = Z / (c * c), l = Math.hypot(nx, ny, nz) || 1;
+    n.setXYZ(i, nx / l, ny / l, nz / l);
+    minY = Math.min(minY, Y);
+  }
+  g.translate(0, -minY - 0.02, 0);
+  return g;
+}
+const leafGeo = () => sph(1, 0.16, 0.025, 0.09, 10, 6);
+const PROPS = {
+  pebble: { h: 0.27, r: 0.32, prop: true, sink: 0.04, hop: 0.7, make: () => built((pb, m) => pb.add(rockGeo(0.27, 0.62, 0.8, 1.3), m.rockGrey)) },
+  rock: { h: 0.42, r: 0.46, prop: true, sink: 0.07, hop: 0.5, heavy: true, make: () => built((pb, m) => pb.add(rockGeo(0.42, 0.64, 0.78, 2.7), m.rockTan)) },
+  rock2: { h: 0.46, r: 0.62, prop: true, sink: 0.08, hop: 0.4, heavy: true, make: () => built((pb, m) => {
+    pb.add(rockGeo(0.4, 0.72, 0.85, 4.1), m.rockDark, -0.1, 0, 0);
+    pb.add(rockGeo(0.22, 0.8, 0.9, 5.3), m.rockGrey, 0.38, 0, 0.08);
+  }) },
+  boulder: { h: 0.9, r: 0.82, prop: true, sink: 0.16, hop: 0, heavy: true, make: () => built((pb, m) => {
+    pb.add(rockGeo(0.78, 0.74, 0.86, 6.2), m.rockGrey);
+    pb.add(rockGeo(0.2, 0.7, 0.8, 7.7), m.rockDark, 0.62, 0, 0.42);
+  }, 0.02) },
+  boulder2: { h: 0.8, r: 0.74, prop: true, sink: 0.14, hop: 0, heavy: true, make: () => built((pb, m) => pb.add(rockGeo(0.7, 0.72, 0.92, 9.4), m.rockTan), 0.02) },
+  stick: { h: 0.13, r: 0.75, prop: true, sink: 0.01, hop: 1, floats: true, draft: 0.06, floatD: 0.05, make: () => built((pb, m) => {
+    pb.add(cyl(0.042, 0.055, 1.5, 7).rotateZ(Math.PI / 2), m.bark, 0, 0.055, 0);
+    pb.add(cyl(0.022, 0.03, 0.46, 6).rotateZ(Math.PI / 2), m.bark, 0.38, 0.06, 0.15, 0, -0.62, 0);
+    pb.add(leafGeo(), m.leaf, 0.62, 0.07, 0.36, 0, -0.9, 0);
+  }, 0.012) },
+  branch: { h: 0.14, r: 0.78, prop: true, sink: 0.01, hop: 1, floats: true, draft: 0.06, floatD: 0.05, make: () => built((pb, m) => {
+    pb.add(cyl(0.04, 0.06, 1.3, 7).rotateZ(Math.PI / 2), m.barkDark, -0.1, 0.06, 0);
+    pb.add(cyl(0.028, 0.04, 0.72, 6).rotateZ(Math.PI / 2), m.barkDark, 0.62, 0.06, -0.22, 0, 0.5, 0);
+    pb.add(leafGeo(), m.leaf, 0.98, 0.07, -0.42, 0, 0.3, 0);
+    pb.add(leafGeo(), m.leafDark, 0.42, 0.075, 0.16, 0, -1.1, 0);
+  }, 0.012) },
+  log: { h: 0.38, r: 0.66, prop: true, sink: 0.04, hop: 0.4, heavy: true, floats: true, draft: 0.16, floatD: 0.12, make: () => built((pb, m) => {
+    pb.add(cyl(0.17, 0.19, 1.25, 12).rotateZ(Math.PI / 2), m.bark, 0, 0.18, 0);
+    for (const s of [-1, 1]) pb.add(cyl(0.15, 0.16, 0.02, 12).rotateZ(Math.PI / 2), m.woodEnd, s * 0.63, 0.18, 0, 0, 0, 0, false);
+    for (let k = 0; k < 4; k++) { const a = 0.6 + k * 1.5; pb.add(box(0.9 - k * 0.12, 0.025, 0.03), m.barkDark, -0.05 + (k % 2) * 0.1, 0.18 + Math.cos(a) * 0.185, Math.sin(a) * 0.185, a, 0, 0, false); }
+    pb.add(cyl(0.02, 0.026, 0.3, 6), m.bark, 0.18, 0.46, 0.02, 0, 0, -0.4);
+    pb.add(leafGeo(), m.leaf, 0.3, 0.6, 0.02, 0.5, 0, -0.5);
+    pb.add(leafGeo(), m.leafDark, 0.12, 0.58, 0.1, -0.4, 1.4, 0.3);
+  }) },
+};
+Object.assign(TOYS, PROPS);
+// the start view shows the first few (they are scattered near the middle, under the crane's reach)
+const PROP_SET = ['rock', 'stick', 'boulder', 'pebble', 'log', 'rock2', 'branch', 'pebble', 'rock', 'boulder2', 'stick'];
 
 function castleGeometryGroup() {
   return built((pb, m) => {
@@ -214,15 +274,16 @@ export class Extras {
   // ---------------- saving ----------------
   serialize() {
     return {
-      toys: this.toys.map((t) => [TOY_SET.indexOf(t.k) >= 0 ? t.k : 'duck', +t.x.toFixed(3), +t.z.toFixed(3), +t.y.toFixed(3), +t.yaw.toFixed(2), t.st === 'buried' ? 0 : 1]),
+      toys: this.toys.map((t) => [TOYS[t.k] ? t.k : 'duck', +t.x.toFixed(3), +t.z.toFixed(3), +t.y.toFixed(3), +t.yaw.toFixed(2), t.st === 'buried' ? 0 : 1]),
       castles: this.castles.filter((c) => c.st === 'up').map((c) => [+c.x.toFixed(3), +c.z.toFixed(3), +c.base.toFixed(3), +c.s.toFixed(3), +c.yaw.toFixed(2), c.level, c.parent ? this.castles.indexOf(c.parent) : -1]),
     };
   }
   load(saved) {
     this.clearToys(); this.clearCastles();
     const ok = saved && Array.isArray(saved.toys) && saved.toys.length;
-    if (!ok) { this.buryToys(); return; }
+    if (!ok) { this.buryToys(); this.scatterProps(); return; }
     for (const [k, x, z, y, yaw, out] of saved.toys) if (TOYS[k] && isFinite(x + z + y)) this.addToy(k, x, z, y, yaw, out ? 'out' : 'buried');
+    if (!this.toys.some((t) => t.spec.prop)) this.scatterProps();   // a save from before the crane: rocks and sticks join in
     if (Array.isArray(saved.castles)) {
       const made = [];
       for (const [x, z, base, s, yaw, level, pi] of saved.castles) {
@@ -233,7 +294,7 @@ export class Extras {
   }
   reset() {   // fresh raked sand: new toys buried, every castle gone, helpers leave
     this.clearToys(); this.clearCastles();
-    this.buryToys();
+    this.buryToys(); this.scatterProps();
     for (const c of this.crabs) if (c.st !== 'off') { c.st = 'off'; c.obj.root.visible = false; }
     if (this.gull && this.gull.st === 'stand') this.gullFlyOff();
   }
@@ -275,7 +336,44 @@ export class Extras {
     this.placeToy(t);
     return t;
   }
-  clearToys() { for (const t of this.toys) this.group.remove(t.obj); this.toys.length = 0; }
+  clearToys() { for (const t of this.toys) { this.group.remove(t.obj); t.st = 'gone'; } this.toys.length = 0; }
+  // rocks, sticks and a log lying on the sand, mostly within the crane's reach, clear of the machines and each other
+  scatterProps() {
+    const s = this.sand, lim = s.size / 2 - 3;
+    const taken = this.toys.map((t) => [t.x, t.z]);
+    const crane = this.fleet.find((m) => m.kind === 'crane'), cx = crane ? crane.root.position.x : 0, cz = crane ? crane.root.position.z : 0;
+    PROP_SET.forEach((k, n) => {
+      for (let tries = 0; tries < 80; tries++) {
+        const a = Math.random() * TAU, d = n < 4 ? rnd(4.5, 9) : rnd(6, 23);
+        const x = cx + Math.sin(a) * d, z = cz + Math.cos(a) * d;
+        if (Math.abs(x) > lim || Math.abs(z) > lim) continue;
+        if (taken.some(([p, q]) => Math.hypot(p - x, q - z) < 3)) continue;
+        if (this.fleet.some((m) => Math.hypot(m.root.position.x - x, m.root.position.z - z) < (m.radius || 2) + 2.2)) continue;
+        if (s.sample(s.w, x, z) > 0.02) continue;
+        taken.push([x, z]);
+        this.addToy(k, x, z, s.heightAt(x, z), Math.random() * TAU, 'out');
+        break;
+      }
+    });
+  }
+  // ---- for the crane: the nearest thing lying out on the sand within r of (x, z), and holding / letting go ----
+  hookable(x, z, r) {
+    let best = null, bd = Infinity;
+    for (const t of this.toys) {
+      if (t.st !== 'out') continue;
+      const d = Math.hypot(t.x - x, t.z - z) - t.spec.r * 0.5;
+      if (d < r && d < bd) { bd = d; best = t; }
+    }
+    return best;
+  }
+  hold(t) { t.st = 'held'; t.vy = 0; t.hop = 0; t.float = false; }
+  release(t) {
+    if (t.st !== 'held') return;
+    t.st = 'out'; t.vy = 0; t.hop = 0;
+    const s = this.sand, g = s.heightAt(t.x, t.z), wd = s.sample(s.w, t.x, t.z);
+    if (wd > 0.03) this.particles.splash({ x: t.x, y: g + wd, z: t.z }, 6);
+    else this.particles.dust({ x: t.x, y: g + 0.05, z: t.z }, t.spec.heavy ? 3 : 2);
+  }
   buryToys() {
     const s = this.sand, lim = s.size / 2 - 5;
     const taken = [];
@@ -326,6 +424,7 @@ export class Extras {
         }
         continue;
       }
+      if (t.st === 'held') continue;   // the crane carries it (crane.js places it)
       const g = s.heightAt(t.x, t.z), wd = s.sample(s.w, t.x, t.z);
       if (t.st === 'pop') {
         busy = true;
@@ -348,17 +447,23 @@ export class Extras {
       }
       const lim = s.size / 2 - sp.r;
       t.x = clamp(t.x, -lim, lim); t.z = clamp(t.z, -lim, lim);
-      t.float = t.k === 'duck' && wd > 0.07;
+      t.float = sp.floats ? wd > sp.floatD : t.k === 'duck' && wd > 0.07;
       if (t.float) {
-        // a duck floats, bobs and drifts with the water
-        const want = g + wd - 0.14 + Math.sin(time * 2 + t.bob) * 0.015;
+        // a duck (or a stick, or the log) floats, bobs and drifts with the water
+        const want = g + wd - (sp.draft ?? 0.14) + Math.sin(time * 2 + t.bob) * 0.015;
         t.y += (want - t.y) * Math.min(1, dt * 4); t.vy = 0;
         t.x += s.sample(s.vx, t.x, t.z) * 0.7 * dt; t.z += s.sample(s.vz, t.x, t.z) * 0.7 * dt;
         t.yaw += Math.sin(time * 0.4 + t.bob) * dt * 0.3;
         moved = true;
       } else if (t.y > g + 0.005 || t.vy > 0) {
         t.vy -= 9.8 * dt; t.y += t.vy * dt;
-        if (t.y <= g) { t.y = g; t.vy = t.vy < -2 ? -t.vy * 0.25 : 0; }
+        if (t.y <= g) {
+          if (sp.prop && t.vy < -1.6 && wd < 0.03) { this.particles.dust({ x: t.x, y: g + 0.05, z: t.z }, sp.heavy ? 2 : 1); this.soft(sp.heavy ? 0.05 : 0.03, sp.heavy ? 420 : 700); }
+          t.y = g; t.vy = t.vy < -2 && !sp.heavy ? -t.vy * 0.25 : 0;
+        }
+        moved = true;
+      } else if (sp.sink && t.y > g - sp.sink * s.sample(s.m, t.x, t.z) + 0.003) {
+        t.y -= Math.min(dt * 0.08, t.y - (g - sp.sink * s.sample(s.m, t.x, t.z)));   // settles slowly into soft wet sand
         moved = true;
       } else if (g > t.y + sp.h + 0.1) {
         t.st = 'buried'; t.chk = 0.2;             // sand piled right over it
@@ -627,8 +732,10 @@ export class Extras {
     let hit = false;
     for (const t of this.toys) {
       if (t.st !== 'out' || Math.hypot(t.x - w.x, t.z - w.z) > t.spec.r + 0.35) continue;
-      t.vy = 1.6; t.hop = 0.6; t.yaw += 0.6; hit = true;
+      const hop = t.spec.hop ?? 1;
+      t.vy = 1.6 * hop; t.hop = 0.6; t.yaw += 0.6 * hop; hit = true;
       if (t.k === 'duck' && this.audio.squeak) this.audio.squeak();
+      else if (t.spec.prop) this.soft(0.035, t.spec.heavy ? 450 : 750);
       else if (t.k === 'chest' && t.lid) t.lid.rotation.x = -1.2;
       else this.soft(0.04, 800);
     }

@@ -7,6 +7,7 @@ import { toon, PartBuilder, addOutlineNormals, outlineMaterial, hazardTexture, g
 import { Region, inArea } from './region.js';
 import { recruit, letGo, freshPart } from './team.js';
 import { GROUND } from './sim.js';
+import { aroundFixed, clearOfFixed } from './crane.js';
 
 const YELLOW = 0xf2b705, YELLOW_DK = 0xd99a00, DARK = 0x3a3e45, BLACK = 0x1f2124, STEEL = 0xd7dce3, RED = 0xc8452f;
 // count what goes into the bucket by kind of ground (call before adding vol to o.load); the load is whatever most of it is
@@ -744,7 +745,9 @@ export class Excavator {
     let mx = p.x - dx * want, mz = p.z - dz * want;
     const lim = this.sand.size / 2 - 1.75;
     mx = Math.max(-lim, Math.min(lim, mx)); mz = Math.max(-lim, Math.min(lim, mz));
-    this.drive = { x: mx, z: mz };
+    const spot = { x: mx, z: mz };
+    clearOfFixed(this.fleet, this, spot, 2.1);   // never stand on the crane's footing
+    this.drive = spot;
     this.state = 'driving';
     this.t = 0;
   }
@@ -888,8 +891,11 @@ export class Excavator {
     const pos = this.root.position;
     const goal = this.drive;
     const pv = this.exV; this.exV = 0;   // how far it went last frame (pulling away builds up from a standstill)
-    const dx = goal.x - pos.x, dz = goal.z - pos.z;
-    const dist = Math.hypot(dx, dz);
+    let dx = goal.x - pos.x, dz = goal.z - pos.z;
+    let dist = Math.hypot(dx, dz);
+    // round the tower crane's footing (it never moves), by a waypoint beside it
+    const way = aroundFixed(this.fleet, this, pos.x, pos.z, goal.x, goal.z, 1.7, this.wayPt || (this.wayPt = [0, 0]));
+    if (way[0] !== goal.x || way[1] !== goal.z) { dx = way[0] - pos.x; dz = way[1] - pos.z; dist = Math.max(0.5, Math.hypot(dx, dz)); }
     let moving = 0;
     if (dist < 0.08) {
       // final turn to face the target (or the parking heading)

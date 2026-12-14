@@ -534,4 +534,79 @@ export class Audio {
     };
     return api;
   }
+
+  // The tower crane's voice: no diesel at all, it is electric. A soft motor whine that rises with the swing and the
+  // trolley, the winch going click-click-click as the cable runs, a clink when the hook takes hold and a soft thump
+  // when a load is set down. Like machineVoice, safe before the AudioContext exists, and its continuous nodes only
+  // exist while it is switched on.
+  //   returns { start(), stop(), setMotion(whine0to1, winch0to1), clink(), thump(heavy), horn() }
+  craneVoice() {
+    const A = this;
+    const st = { n: null, want: false, tickT: 0, last: -1 };
+    const now = () => A.ctx.currentTime;
+    const set = (p, v, tc) => p.setTargetAtTime(v, now(), tc);
+    const build = () => {
+      if (!A.ready || st.n) return !!st.n;
+      const c = A.ctx, t = c.currentTime;
+      const o = c.createOscillator(); o.type = 'sawtooth'; o.frequency.value = 150;
+      const o2 = c.createOscillator(); o2.type = 'triangle'; o2.frequency.value = 302;
+      const bp = c.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 560; bp.Q.value = 3;
+      const g = c.createGain(); g.gain.value = 0;
+      const g2 = c.createGain(); g2.gain.value = 0.5;
+      o.connect(bp); o2.connect(g2).connect(bp);
+      bp.connect(g).connect(A.master);
+      o.start(t); o2.start(t);
+      st.n = { o, o2, bp, g };
+      st.last = -1;
+      return true;
+    };
+    const api = {
+      start() { st.want = true; if (A.ready) build(); },
+      stop() {
+        st.want = false;
+        const n = st.n;
+        if (!A.ready || !n) return;
+        st.n = null;
+        const t = now();
+        n.g.gain.cancelScheduledValues(t); n.g.gain.setValueAtTime(n.g.gain.value, t); n.g.gain.linearRampToValueAtTime(0, t + 0.6);
+        for (const s of [n.o, n.o2]) { try { s.stop(t + 0.7); } catch (e) { /* already stopped */ } }
+        setTimeout(() => { try { n.g.disconnect(); } catch (e) { /* ignore */ } }, 1000);
+      },
+      setMotion(whine, winch) {
+        whine = Math.max(0, Math.min(1, whine || 0)); winch = Math.max(0, Math.min(1, winch || 0));
+        if (!A.ready) return;
+        if (!st.n) { if (st.want && (whine > 0.01 || winch > 0.01)) build(); else return; }
+        const n = st.n; if (!n) return;
+        const m = Math.max(whine, winch * 0.7);
+        if (Math.abs(m - st.last) > 0.01) {
+          st.last = m;
+          set(n.g.gain, m * 0.016, 0.15);
+          set(n.o.frequency, 150 + m * 120, 0.25); set(n.o2.frequency, 302 + m * 240, 0.25);
+          set(n.bp.frequency, 560 + m * 500, 0.25);
+        }
+        // the winch drum: a little ratchet click for every turn's worth of cable
+        const t = now();
+        if (winch > 0.04 && t > st.tickT) {
+          st.tickT = t + 0.13 / winch;
+          A.metal(t, 0.006 + 0.006 * winch, 2.1 + Math.random() * 0.2, 0.05);
+        }
+      },
+      // the hook taking hold: a bright little clink
+      clink() {
+        if (!A.ready) return;
+        const t = now();
+        A.metal(t, 0.03, 2.6, 0.32);
+        A.metal(t + 0.07, 0.014, 3.1, 0.22);
+      },
+      // a load set down on the sand
+      thump(heavy) {
+        if (!A.ready) return;
+        const t = now();
+        A.thump(t, heavy ? 0.2 : 0.1, heavy ? 62 : 95);
+        A.burst(t, 0.22, 'lowpass', 500, heavy ? 0.06 : 0.035, 0.7, 0);
+      },
+      horn() { A.horn(1.25, 0.35); },
+    };
+    return api;
+  }
 }
