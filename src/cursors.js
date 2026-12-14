@@ -50,6 +50,11 @@ export const ICONS = {
     <path d="M16 17 L16 21 Q16 28 21.5 28 Q26 28 26 22.5" fill="none" stroke-width="4.6"/>
     <path d="M16 17 L16 21 Q16 28 21.5 28 Q26 28 26 22.5" fill="none" stroke="#c9d0d6" stroke-width="2.4"/>
     <path d="M16.5 20.5 L25.5 22.5" stroke="#ffc21a" stroke-width="1.6"/>`, 21, 29),
+  // the flatbed: a flat orange deck carrying a grey rock, the deck's back corner is the hot spot
+  carry: svg(`<path d="M2 18 L22 18 L22 22 L2 22 Z" fill="#ee7a22"/><path d="M20 18 L20 9 L22.5 9 L22.5 18" fill="#ee7a22"/>
+    <path d="M5 18 Q5 10 11 10 Q17 10 17 18 Z" fill="#a3a7ab"/><path d="M8 13.5 Q9.5 12 11.5 12" fill="none" stroke="#e6e8ea" stroke-width="1.3"/>
+    <circle cx="7" cy="25" r="3.2" fill="#3a3e45"/><circle cx="18" cy="25" r="3.2" fill="#3a3e45"/>
+    <path d="M22.5 14 L29 14 L30 22 L22.5 22 Z" fill="#f2b705"/><path d="M4 30 L28 30" stroke="#c9a877" stroke-width="2"/>`, 3, 29),
   // over a machine: a hard hat inside the orange pick-me corners of the selection box (the hot spot is the middle)
   pick: svg(`<path d="M2 9 L2 2 L9 2 M23 2 L30 2 L30 9 M30 23 L30 30 L23 30 M9 30 L2 30 L2 23" fill="none" stroke-width="4.4"/>
     <path d="M2 9 L2 2 L9 2 M23 2 L30 2 L30 9 M30 23 L30 30 L23 30 M9 30 L2 30 L2 23" fill="none" stroke="#ff9a1f" stroke-width="2.4"/>
@@ -58,6 +63,15 @@ export const ICONS = {
     <path d="M11 13.5 Q12 11.8 13.5 11.5" fill="none" stroke="#fff6cf" stroke-width="1.4"/>`, 16, 16),
 };
 ICONS.push_machine = ICONS.push2;
+// job ring jobs (jobring.js): bring sand and drop it here, tip the load here, put the sand in a truck
+ICONS.fill = svg(`<path d="M3 30 Q9 19 16 19 Q23 19 29 30 Z" fill="#e3c286"/><path d="M16 2 L16 12" stroke-width="4.2"/>
+  <path d="M16 2 L16 12" stroke="#5ea53f" stroke-width="2.2"/><path d="M10.5 10 L16 16.5 L21.5 10 Z" fill="#5ea53f"/>
+  <circle cx="9" cy="15" r="1.3" fill="#e3c286"/><circle cx="23.5" cy="14" r="1.3" fill="#e3c286"/>`, 16, 29);
+ICONS.dump = svg(`<path d="M4 4 L22 10 L19 22 L3 16 Z" fill="#c8452f"/><path d="M19 22 L24 27" stroke-width="2.4"/>
+  <path d="M14 30 Q18 21 23 21 Q28 21 31 30 Z" fill="#e3c286"/><circle cx="21" cy="17" r="1.4" fill="#e3c286"/><circle cx="24" cy="19" r="1.2" fill="#e3c286"/>`, 22, 29);
+ICONS.load = svg(`<path d="M4 18 L28 18 L26 28 L6 28 Z" fill="#c8452f"/><ellipse cx="16" cy="18" rx="10" ry="2.6" fill="#e3c286"/>
+  <path d="M9 3 L22 3 Q25 8 21 12 L11 12 Q7 8 9 3 Z" fill="#f2b705"/>
+  <circle cx="14" cy="15" r="1.3" fill="#e3c286"/><circle cx="18" cy="14.5" r="1.2" fill="#e3c286"/>`, 16, 29);
 
 export function cursorFor(id) {
   const c = ICONS[id] || ICONS.shovel;
@@ -66,5 +80,5 @@ export function cursorFor(id) {
 
 // which cursor a machine's job uses
 export function machineCursorId(action) {
-  return { dig: 'dig', push: 'push2', grade: 'grade', scoop: 'scoop', haul: 'haul', pour: 'pour', roll: 'roll', spray: 'spray', lift: 'lift' }[action] || 'dig';
+  return { dig: 'dig', push: 'push2', grade: 'grade', scoop: 'scoop', haul: 'haul', pour: 'pour', roll: 'roll', spray: 'spray', lift: 'lift', carry: 'carry' }[action] || 'dig';
 }

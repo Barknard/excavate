@@ -31,7 +31,7 @@ const LOW = 1.2;                  // a bucket lower than this (above the machine
 const LOOK = 2.4;                 // how far ahead a driving machine looks
 const PUSH_MIN = 0.012;           // overlaps smaller than this are left alone (no jitter)
 const PUSH_MAX = 0.09;            // the most a body is pushed in one frame (soft, not a snap)
-const YIELD_BACK = 2.4;           // a machine that has waited this long and is still in the way backs off
+const YIELD_BACK = 1.1;           // a machine that has waited this long and is still in the way pulls aside
 const YIELD_MAX = 6;              // waiting for a crossing machine ends after this long
 
 // bodies, fitted to the models (see the head comment): two or three circles as wide as the body along its length
@@ -45,6 +45,7 @@ const BODY = {
   dumptruck: [[1.22, 1.14, 0], [0.06, 1.14, 0], [-1.1, 1.14, 0]],
   mixer: [[1.22, 1.14, 0], [0.06, 1.14, 0], [-1.1, 1.14, 0], [-2.45, 0.68, 0]],
   watertruck: [[1.24, 1.14, 0], [0, 1.14, 0], [-1.22, 1.14, 0]],
+  flatbed: [[1.22, 1.14, 0], [0.06, 1.14, 0], [-1.1, 1.14, 0]],
   roller: [[0.46, 1.1, 0], [-0.62, 1.1, 0]],
 };
 // big props the machines go round (st 'out' only: one the crane is carrying is in the air): [x, r] along the prop's
@@ -208,6 +209,12 @@ const rank = (m) => {
 };
 const moving = (o) => !o.prop && FRAME - (o._movedF || -99) < 12;
 export function moved(m) { m._movedF = FRAME; }
+// nose to nose: m is stopped by o while o, driving somewhere, is stopped by m. 1: m has the lesser claim (it pulls
+// aside), -1: m goes first (it waits for o to pull aside), 0: not a standoff
+export function standoff(m, o) {
+  if (!o || o.fixed || o.prop || o.blocker !== m || !o.drive || moving(o) || o.drive.giveWay || o.drive.hold) return 0;
+  return rank(m) < rank(o) ? 1 : -1;
+}
 // standing still for a good while (or fixed): something that will still be there, not a machine passing by
 export function settled(o) { return !o || o.fixed || o.prop || FRAME - (o._movedF || -999) > 90; }
 
@@ -244,12 +251,13 @@ export function traffic(m, d, dh, dt) {
   if (a) {
     k = clamp((a.dist - 0.2) / 1.6, 0.3, 1);
     const o = a.who;
-    if (!o.prop && !o.fixed && moving(o) && o.waitFor !== m && !(m.yieldCool > 0)) {
+    if (!o.prop && !o.fixed && moving(o) && o.waitFor !== m && !(lastTime < (m.yieldCool || 0)) && !(m.drive && m.drive.giveWay)) {
       const oa = o._ahead, headOn = !!(oa && oa.who === m && FRAME - (o._trafF || -9) < 4);
       if (headOn ? rank(m) < rank(o) : a.dist < 1.6) {
         m.waitFor = o; m.yieldT = (m.yieldT || 0) + dt;
-        if (headOn && m.yieldT > YIELD_BACK) { m.giveWay = { from: o, dir }; m.yieldT = 0; m.yieldCool = 5; }
-        else if (m.yieldT > YIELD_MAX) { m.yieldT = 0; m.yieldCool = 3; }
+        // face to face: the one with the lesser claim pulls over to the side and lets the other by (sideStep)
+        if (headOn && m.yieldT > YIELD_BACK) { m.giveWay = { from: o, dir, f: FRAME }; m.yieldT = 0; m.yieldCool = lastTime + 4; }
+        else if (m.yieldT > YIELD_MAX) { m.yieldT = 0; m.yieldCool = lastTime + 3; }
         m._traf = 0;
         return 0;
       }
@@ -259,6 +267,88 @@ export function traffic(m, d, dh, dt) {
   m.yieldT = Math.max(0, (m.yieldT || 0) - dt);
   m._traf = k;
   return k;
+}
+
+// ------------------------------------------------------------------ stepping aside
+// the way o is going: toward the spot it drives to (when that is a fair way off), else along its nose (or its tail,
+// whichever points at `toward`)
+function wayOf(o, toward) {
+  const op = o.root.position, g = o.drive;
+  if (g && g.x !== undefined) {
+    const dx = g.x - op.x, dz = g.z - op.z, d = Math.hypot(dx, dz);
+    if (d > 1.5) return [dx / d, dz / d];
+  }
+  let ux = Math.sin(o.heading || 0), uz = Math.cos(o.heading || 0);
+  if (toward && (toward.x - op.x) * ux + (toward.z - op.z) * uz < 0) { ux = -ux; uz = -uz; }
+  return [ux, uz];
+}
+const halfW = (m) => { let r = 0; for (const d of body(m)) r = Math.max(r, d[1] + Math.abs(d[2])); return r; };
+// m's body at (x, z, h) against o's body slid along its way (s0 to s1 along (ux, uz), facing that way): clear?
+// (m counts as the circle round its whole body: it may arrive there turned any way)
+function clearOfPath(m, x, z, o, ux, uz, s0, s1) {
+  const Fo = body(o), op = o.root.position, oh = Math.atan2(ux, uz), r = m._bodyR;
+  for (let s = s0; s <= s1; s += 0.8) {
+    const no = place(Fo, op.x + ux * s, op.z + uz * s, oh, WB);
+    for (let j = 0; j < no; j += 3) {
+      const l = r + WB[j + 2] + 0.15, ex = x - WB[j], ez = z - WB[j + 1];
+      if (ex * ex + ez * ez < l * l) return false;
+    }
+  }
+  return true;
+}
+// a spot for m to stand while o goes by: off to the side of o's way, on the side m already leans to (or the side of
+// m's own goal), as near as is open; null when nothing is open
+export function sideStep(m, o) {
+  const p = m.root.position, op = o.root.position;
+  const [ux, uz] = wayOf(o, p), nx = uz, nz = -ux;
+  const along = (p.x - op.x) * ux + (p.z - op.z) * uz, lat = (p.x - op.x) * nx + (p.z - op.z) * nz;
+  let pref = Math.sign(lat);
+  if (Math.abs(lat) < 0.4) {
+    const g = m.drive, gl = g && g.x !== undefined ? (g.x - op.x) * nx + (g.z - op.z) * nz : 0;
+    pref = Math.abs(gl) > 0.5 ? Math.sign(gl) : (m.fleet ? m.fleet.indexOf(m) : 0) % 2 ? 1 : -1;
+  }
+  body(m);
+  const C = m._bodyR + halfW(o) + 0.65, L = m.sand ? m.sand.size / 2 - 1.9 : 1e9;
+  const save = m._feet, sf = m._feetF;
+  m._feet = m._body; m._feetF = FRAME; m._reach = m._bodyR; m.nBody = m._feet.length;   // a tool held up does not count
+  let best = null, bc = Infinity;
+  for (const side of [pref, -pref]) for (const back of [0.6, 2, 3.6]) {
+    const sl = side * Math.max(C, Math.abs(lat) + 0.3), sa = Math.max(along, 0) + back;
+    const x = op.x + ux * sa + nx * sl, z = op.z + uz * sa + nz * sl;
+    if (x < -L || x > L || z < -L || z > L) continue;
+    const dd = Math.hypot(x - p.x, z - p.z), c = dd + (side === pref ? 0 : 2.5);
+    if (c >= bc || dd > 5.2) continue;   // further than a short shuffle: better to wait where it is
+    if (overlapAt(m, x, z, m.heading, GAP * 2, false) > 0 || overlapAt(m, x, z, m.heading + 1.57, GAP * 2, false) > 0) continue;
+    if (!clearOfPath(m, x, z, o, ux, uz, 0, sa + 4)) continue;
+    bc = c; best = [x, z, ux, uz];
+  }
+  m._feet = save; m._feetF = sf === FRAME ? -1 : sf;
+  return best;
+}
+// m pulled aside for o, which was going along (ux, uz): has o gone by (past m, well away, or stopped a moment)?
+export function clearOf(m, o, ux, uz) {
+  if (!o || !o.root) return true;
+  if (FRAME - (o._movedF || -999) > 50) return true;
+  const p = m.root.position, op = o.root.position, dx = op.x - p.x, dz = op.z - p.z;
+  if (dx * ux + dz * uz > 0.5) return true;          // past: further along its way than m
+  return dx * dx + dz * dz > (m._bodyR + o._bodyR + 5) ** 2;
+}
+// m is stopped by o, awake and standing about with nothing to do: o moves aside. True while o is on its way.
+export function askAside(m, o) {
+  if (!o || o.fixed || o.prop || typeof o.makeWay !== 'function') return false;
+  if (o._asideFor === m && lastTime - o._asideT < 5) return true;
+  if (!o.makeWay(m)) return false;
+  o._asideFor = m; o._asideT = lastTime;
+  return true;
+}
+// the giving way that traffic() asked of m, if it is fresh (taken once); passGiveWay hands it to o instead
+export function takeGiveWay(m) {
+  const g = m.giveWay;
+  m.giveWay = null;
+  return g && FRAME - g.f < 30 ? g : null;
+}
+export function passGiveWay(o, from) {
+  if (o && o.root && !o.fixed) o.giveWay = { from, dir: 1, asked: true, f: FRAME };
 }
 
 // a point `d` straight back from the way it was going, as far as it is open (for giving way)

@@ -1,5 +1,6 @@
 // Orange spray-paint marks on the sand, like a real site:
 // - an X on every spot the digger has been told to dig and has not reached yet
+// - a ring on every spot where a Fill or Dump job (the job ring, jobring.js) will tip its sand
 // - painted work areas (paint.js): the patch a finger is spraying, and each machine's area until it is worked
 // - (older) an outline and a faint fill around an outlined area
 // - a dotted link between two machines for a moment when one calls the other to help
@@ -23,6 +24,10 @@ export class Marker {
     this.xs = new THREE.InstancedMesh(bar, this.xMat, MAX_X * 2);
     this.xs.count = 0; this.xs.frustumCulled = false;
     this.group.add(this.xs);
+    // drop spots (a Fill or Dump job from the job ring): a painted ring where the sand will be tipped
+    this.os = new THREE.InstancedMesh(new THREE.RingGeometry(0.2, 0.31, 24).rotateX(-Math.PI / 2), this.xMat, MAX_X);
+    this.os.count = 0; this.os.frustumCulled = false;
+    this.group.add(this.os);
     // the outline ribbon and the fill
     this.lineMat = new THREE.MeshBasicMaterial({ color: ORANGE, transparent: true, opacity: 0.95, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -8 });
     this.fillMat = new THREE.MeshBasicMaterial({ color: ORANGE, transparent: true, opacity: 0.16, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -6 });
@@ -121,21 +126,28 @@ export class Marker {
     // a helper's own scoops (for a friend) get no X: only the child's taps do
     const list = excavator.orders.filter((o) => !o.area && !o.help).slice(0, MAX_X);
     if (excavator.target && excavator.target.order && !excavator.target.area && !excavator.target.help && excavator.state !== 'digging') list.unshift(excavator.target);
-    const key = list.map((o) => o.x.toFixed(2) + ',' + o.z.toFixed(2)).join(';');
+    // a Fill order (job ring) is marked where it tips (o.dumpAt), not where it scoops; Fill and Dump get a ring, not an X
+    const at = (o) => (o.fill && o.dumpAt) || o;
+    const key = list.map((o) => at(o).x.toFixed(2) + ',' + at(o).z.toFixed(2) + (o.fill || o.drop ? 'o' : '')).join(';');
     const sandMoved = this.sand.frame - this.lastFrame > 20 && (excavator.state === 'digging' || this.sand.busy());
     if (key !== this.xKey || sandMoved) {
       this.xKey = key; changed = true;
-      let c = 0;
+      let c = 0, n = 0;
       for (const o of list.slice(0, MAX_X)) {
-        const y = this.ground(o.x, o.z);
+        const p = at(o), y = this.ground(p.x, p.z);
+        if (o.fill || o.drop) {
+          this.m.compose(new THREE.Vector3(p.x, y, p.z), this.q.identity(), ONE);
+          this.os.setMatrixAt(n++, this.m);
+          continue;
+        }
         for (const a of [Math.PI / 4, -Math.PI / 4]) {
           this.q.setFromAxisAngle(UP, a);
           this.m.compose(new THREE.Vector3(o.x, y, o.z), this.q, ONE);
           this.xs.setMatrixAt(c++, this.m);
         }
       }
-      this.xs.count = c;
-      this.xs.instanceMatrix.needsUpdate = true;
+      this.xs.count = c; this.os.count = n;
+      this.xs.instanceMatrix.needsUpdate = true; this.os.instanceMatrix.needsUpdate = true;
     }
     // the area outline goes once the digger has no area spots left
     const areaLeft = excavator.orders.some((o) => o.area) || (excavator.target && excavator.target.area);

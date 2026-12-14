@@ -424,7 +424,7 @@ export class Extras {
         }
         continue;
       }
-      if (t.st === 'held') continue;   // the crane carries it (crane.js places it)
+      if (t.st === 'held' || t.st === 'ride') continue;   // the crane carries it (crane.js places it), or it rides on the flatbed's deck
       const g = s.heightAt(t.x, t.z), wd = s.sample(s.w, t.x, t.z);
       if (t.st === 'pop') {
         busy = true;

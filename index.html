@@ -46,6 +46,43 @@
   @keyframes tl-bar { to { transform: scaleX(1); } }
   @media (prefers-reduced-motion: reduce) { #title h1 span, #title .bar { animation: none; transform: none; } #title h1 span::after { display: none; } }
   #title:not(.go) h1 span, #title:not(.go) h1 span::after, #title:not(.go) .bar { animation-play-state: paused; }
+  /* the start choice: once loaded, the letters shrink up to the top and two big picture cards pop in. Sandbox starts
+     today's game; the Nature Preserve is greyed out with a padlock and only wobbles when tapped (coming later). */
+  #title { --vh: 100vh; }
+  @supports (height: 100dvh) { #title { --vh: 100dvh; } }
+  #title .bar { transition: opacity .25s ease; }
+  #title .bar.bye { opacity: 0; }
+  #title .pick { display: none; }
+  #title.menu { justify-content: flex-start; box-sizing: border-box;
+    padding: calc(env(safe-area-inset-top, 0px) + min(3vh, 22px)) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+    --cw: min(40vw, calc((var(--vh) - min(7vw, 11vh, 64px) - 84px) / .95)); }
+  #title.menu h1 { font-size: min(7vw, 11vh, 64px); }
+  #title.menu .bar { display: none; }
+  #title.menu .pick { display: flex; flex: 1; width: 100%; align-items: center; justify-content: center; gap: min(5vw, 6vh, 64px);
+    padding-bottom: min(3vh, 20px); box-sizing: border-box; }
+  #title .card { all: unset; box-sizing: border-box; position: relative; display: block; width: var(--cw); cursor: pointer;
+    transform: scale(0); animation: tl-card .55s cubic-bezier(.3,1.6,.5,1) forwards; animation-delay: calc(.15s + var(--k) * .14s);
+    -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+  #title .card .in { position: relative; display: block; box-sizing: border-box; padding: calc(var(--cw) * .04); border-radius: calc(var(--cw) * .1);
+    border: 4px solid #2a2118; background: #fff8ec; box-shadow: 0 8px 0 #cdb68b, 0 8px 0 3px #2a2118, 0 16px 30px rgba(0,0,0,.18);
+    transition: transform .12s ease, box-shadow .12s ease; }
+  #title .card .in::after { content: ""; position: absolute; left: 12%; right: 12%; top: calc(var(--cw) * .01); height: calc(var(--cw) * .016); border-radius: 99px; background: rgba(255,255,255,.45); pointer-events: none; }
+  #title .card .pic { display: block; position: relative; border-radius: calc(var(--cw) * .07); border: 3.5px solid #2a2118; overflow: hidden; line-height: 0; }
+  #title .card .pic svg { display: block; width: 100%; height: auto; }
+  #title .card b { display: block; text-align: center; margin-top: calc(var(--cw) * .035); color: #2a2118;
+    font: 900 calc(var(--cw) * .095)/1.1 "Arial Rounded MT Bold", ui-rounded, "Nunito", "Trebuchet MS", system-ui, sans-serif; }
+  #title .card:not(.locked):active .in { transform: translateY(6px); box-shadow: 0 2px 0 #cdb68b, 0 2px 0 3px #2a2118, 0 6px 14px rgba(0,0,0,.15); }
+  @media (hover: hover) { #title .card:not(.locked):hover .in { transform: translateY(-3px) rotate(-1deg); } }
+  #title .card.locked { cursor: default; }
+  #title .card.locked .in { background: #ece6dc; box-shadow: 0 8px 0 #b9b0a2, 0 8px 0 3px #2a2118, 0 16px 30px rgba(0,0,0,.12); }
+  #title .card.locked .pic svg { filter: grayscale(1) contrast(.75) brightness(1.12); opacity: .75; }
+  #title .card.locked b { color: #8a7f72; }
+  #title .card .lock { position: absolute; right: calc(var(--cw) * -.05); top: calc(var(--cw) * -.06); width: calc(var(--cw) * .25); height: auto;
+    filter: drop-shadow(0 4px 0 #2a2118); z-index: 2; }
+  #title .card.wob .in { animation: tl-wob .6s ease both; }
+  @keyframes tl-card { to { transform: scale(1); } }
+  @keyframes tl-wob { 0%, 100% { transform: rotate(0); } 20% { transform: rotate(-4deg); } 45% { transform: rotate(3deg); } 70% { transform: rotate(-1.5deg); } }
+  @media (prefers-reduced-motion: reduce) { #title .card { animation: none; transform: none; } #title .card.wob .in { animation: none; } }
   /* studio intro: a black screen with one big play button (a tap is needed so the video and the title can make sound),
      then the 9th Rivet video fades in and out, then the title. Tap again to skip the video. */
   #intro { position: fixed; inset: 0; z-index: 30; background: #000; display: flex; align-items: center; justify-content: center;
@@ -82,7 +119,67 @@
 </head>
 <body>
 <canvas id="game"></canvas>
-<div id="title" aria-label="Excavate"><h1 aria-hidden="true"><span style="--i:0;--c:#ffc21a;--r:-14deg;--rr:-3deg">E</span><span style="--i:1;--c:#ff8a3d;--r:10deg;--rr:2deg">X</span><span style="--i:2;--c:#ff6f61;--r:-8deg;--rr:-2deg">C</span><span style="--i:3;--c:#7fd18f;--r:12deg;--rr:3deg">A</span><span style="--i:4;--c:#5fb8f0;--r:-10deg;--rr:-2deg">V</span><span style="--i:5;--c:#b69cf0;--r:9deg;--rr:2deg">A</span><span style="--i:6;--c:#ffc21a;--r:-12deg;--rr:-3deg">T</span><span style="--i:7;--c:#ff8a3d;--r:8deg;--rr:2deg">E</span></h1><div class="bar"><i></i></div></div>
+<div id="title" aria-label="Excavate"><h1 aria-hidden="true"><span style="--i:0;--c:#ffc21a;--r:-14deg;--rr:-3deg">E</span><span style="--i:1;--c:#ff8a3d;--r:10deg;--rr:2deg">X</span><span style="--i:2;--c:#ff6f61;--r:-8deg;--rr:-2deg">C</span><span style="--i:3;--c:#7fd18f;--r:12deg;--rr:3deg">A</span><span style="--i:4;--c:#5fb8f0;--r:-10deg;--rr:-2deg">V</span><span style="--i:5;--c:#b69cf0;--r:9deg;--rr:2deg">A</span><span style="--i:6;--c:#ffc21a;--r:-12deg;--rr:-3deg">T</span><span style="--i:7;--c:#ff8a3d;--r:8deg;--rr:2deg">E</span></h1><div class="bar"><i></i></div><div class="pick">
+<button class="card" id="pickSandbox" style="--k:0" aria-label="Play in the sandbox"><span class="in"><span class="pic"><svg viewBox="0 0 200 150" aria-hidden="true">
+  <rect width="200" height="150" fill="#bfe3f5"/>
+  <path d="M26 40 a9 9 0 0 1 15 -7 a12 12 0 0 1 22 3 a8 8 0 0 1 1 16 h-36 a6.5 6.5 0 0 1 -2 -12z" fill="#fff"/>
+  <g stroke="#2a2118" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round">
+    <circle cx="170" cy="30" r="13" fill="#ffd95a"/>
+    <path d="M-4 78 Q60 66 110 73 T204 70 V154 H-4Z" fill="#8fcf6a"/>
+    <path d="M24 88 H176 L194 132 H6 Z" fill="#d39a5a"/>
+    <path d="M36 95 H164 L178 126 H22 Z" fill="#f3d79a"/>
+    <path d="M6 132 H194 V145 H6 Z" fill="#a86c35"/>
+    <path d="M70 132 V145 M130 132 V145" stroke-width="2.5"/>
+    <path d="M28 126 Q50 96 80 126 Z" fill="#e6c27a"/>
+    <path d="M112 100 L94 62 L72 96" fill="none" stroke-width="11"/>
+    <path d="M112 100 L94 62 L72 96" fill="none" stroke="#ffc21a" stroke-width="5.5"/>
+    <circle cx="94" cy="62" r="3" fill="#8a7a6a" stroke-width="2.5"/>
+    <path d="M62 94 L82 96 L78 110 Q68 113 61 104 Z" fill="#8a7a6a"/>
+    <rect x="98" y="110" width="52" height="14" rx="7" fill="#4a4038"/>
+    <circle cx="107" cy="117" r="3.5" fill="#8a7a6a"/><circle cx="141" cy="117" r="3.5" fill="#8a7a6a"/>
+    <rect x="102" y="93" width="42" height="18" rx="4" fill="#ffc21a"/>
+    <rect x="124" y="75" width="19" height="21" rx="3.5" fill="#ffc21a"/>
+    <rect x="127.5" y="79" width="12" height="9" rx="2" fill="#bfe3f5"/>
+    <circle cx="134" cy="71" r="3.5" fill="#ff8a3d" stroke-width="2.5"/>
+  </g>
+  <ellipse cx="156" cy="108" rx="10" ry="3" fill="#d9b46c"/>
+</svg></span><b>Sandbox</b></span></button>
+<button class="card locked" id="pickNature" style="--k:1" aria-label="Nature Preserve, coming soon" aria-disabled="true"><span class="in"><span class="pic"><svg viewBox="0 0 200 150" aria-hidden="true">
+  <rect width="200" height="150" fill="#bfe3f5"/>
+  <g stroke="#2a2118" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M94 76 L140 14 L190 76 Z" fill="#9aa6b5"/>
+    <path d="M126 33 L140 14 L154 33 L147 30 L140 36 L133 30 Z" fill="#fff" stroke-width="2.5"/>
+    <path d="M30 76 L64 36 L102 76 Z" fill="#d08a5a"/>
+    <path d="M48 60 H80 M42 68 H90" fill="none" stroke="#a8603a" stroke-width="2.5"/>
+    <path d="M-4 78 Q30 60 64 72 Q100 58 140 72 Q172 62 204 70 V154 H-4 Z" fill="#8fcf6a"/>
+    <path d="M128 154 Q150 124 204 121 V154 Z" fill="#f0cf86"/>
+    <path d="M150 140 Q166 130 184 131" fill="none" stroke="#d9a84f" stroke-width="2.5"/>
+    <ellipse cx="46" cy="124" rx="45" ry="19" fill="#f3d79a"/>
+    <path d="M138 78 Q118 88 128 98 Q138 108 102 112 Q80 114 66 120" fill="none" stroke-width="11"/>
+    <path d="M138 78 Q118 88 128 98 Q138 108 102 112 Q80 114 66 120" fill="none" stroke="#4fa6e0" stroke-width="5.5"/>
+    <ellipse cx="44" cy="124" rx="36" ry="13" fill="#4fa6e0"/>
+    <path d="M30 122 Q40 118 50 121 M44 129 Q54 126 62 128" fill="none" stroke="#bfe5fb" stroke-width="2.2"/>
+    <path d="M12 106 V92 M17 106 V88 M22 106 V94" fill="none" stroke="#5e7d3a" stroke-width="2.5"/>
+    <rect x="17" y="86" width="4" height="8" fill="#7d5230" stroke-width="2"/><path d="M19 64 L29 86 H9 Z" fill="#3f8a4c"/>
+    <rect x="35" y="84" width="4" height="8" fill="#7d5230" stroke-width="2"/><path d="M37 58 L48 84 H26 Z" fill="#3f8a4c"/>
+    <rect x="94" y="90" width="4" height="9" fill="#7d5230" stroke-width="2"/><circle cx="96" cy="84" r="9" fill="#5ea53f"/>
+    <rect x="109" y="86" width="4" height="9" fill="#7d5230" stroke-width="2"/><circle cx="111" cy="79" r="8" fill="#76b85a"/>
+    <rect x="146" y="96" width="50" height="22" rx="3" fill="#e9c77f"/>
+    <path d="M146 96 V89 M158 96 V89 M170 96 V89 M182 96 V89 M194 96 V89 M146 91 H194" fill="none" stroke-width="2.5"/>
+    <path d="M151 116 L155 104 L159 116 Z" fill="#ff8a3d" stroke-width="2.5"/>
+    <path d="M176 104 L168 98 L163 108" fill="none" stroke-width="6"/>
+    <path d="M176 104 L168 98 L163 108" fill="none" stroke="#ffc21a" stroke-width="2.5"/>
+    <rect x="168" y="110" width="22" height="7" rx="3.5" fill="#4a4038" stroke-width="2.5"/>
+    <rect x="172" y="102" width="16" height="9" rx="2" fill="#ffc21a" stroke-width="2.5"/>
+    <rect x="181" y="96" width="8" height="8" rx="1.5" fill="#ffc21a" stroke-width="2.5"/>
+  </g>
+</svg></span><b>Nature Preserve</b><svg class="lock" viewBox="0 0 60 64" aria-hidden="true">
+  <path d="M18 30 V20 a12 12 0 0 1 24 0 V30" fill="none" stroke="#2a2118" stroke-width="12" stroke-linecap="round"/>
+  <path d="M18 30 V20 a12 12 0 0 1 24 0 V30" fill="none" stroke="#c9ced6" stroke-width="5.5" stroke-linecap="round"/>
+  <rect x="7" y="28" width="46" height="32" rx="8" fill="#ffc21a" stroke="#2a2118" stroke-width="4"/>
+  <circle cx="30" cy="41" r="4.5" fill="#2a2118"/><rect x="28" y="42" width="4" height="10" rx="2" fill="#2a2118"/>
+</svg></span></button>
+</div></div>
 <div id="intro"><video id="introVid" src="media/intro.mp4" playsinline preload="auto"></video><button class="play" aria-label="Play"><svg viewBox="0 0 10 10"><path d="M2 1.2 Q2 .6 2.6 .9 L9 4.5 Q9.5 5 9 5.5 L2.6 9.1 Q2 9.4 2 8.8 Z" fill="#fff"/></svg></button></div>
 <div class="turnme early"><svg viewBox="0 0 320 300" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
   <path class="arrow" d="M238 70 A 105 105 0 0 0 112 44" fill="none" stroke="#2a2118" stroke-width="9" stroke-linecap="round"/>
@@ -130,15 +227,69 @@
     try { var c = document.createElement('canvas'); if (!c.getContext('webgl2')) throw 0; }
     catch (e) { document.getElementById('nogl').style.display = 'flex'; document.getElementById('title').style.display = 'none'; document.getElementById('intro').style.display = 'none'; }
   })();
-  // the title stays for at least 3.6 s (letters land, the stripe slides in) and until the sandbox is ready, then fades off
+  // the title stays for at least 3.6 s (letters land, the stripe slides in) and until the sandbox is ready. Then the letters
+  // glide up small to the top and the start choice pops in: Sandbox starts today's game (the title fades off as before,
+  // and the play clock still waits for the first touch in the sandbox); the Nature Preserve is locked for now and only wobbles.
   (function () {
-    var t = document.getElementById('title'), MIN = 3600, gone = false, started = false;
+    var t = document.getElementById('title'), MIN = 3600, gone = false, started = false, menu = false, menuAt = 0, sndAc = null;
     function ready() { return document.body.classList.contains('ready'); }
     function go() { if (gone) return; gone = true; t.classList.add('out'); setTimeout(function () { t.remove(); }, 1000); }
-    t.addEventListener('pointerdown', function () { if (started && ready()) go(); });
+    function closeSnd() { var a = sndAc; sndAc = null; if (a) { try { a.close(); } catch (e) {} } }
+    function showMenu() {
+      if (menu || gone) return; menu = true;
+      var bar = t.querySelector('.bar'); if (bar) bar.classList.add('bye');
+      setTimeout(function () {
+        // measured before and after the switch, so the letters glide from where they were at any screen size
+        var h = t.querySelector('h1'), a = h.getBoundingClientRect();
+        t.classList.add('menu'); menuAt = Date.now();
+        var b = h.getBoundingClientRect();
+        if (b.width && a.width && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+          var s = a.width / b.width, dx = (a.left + a.width / 2) - (b.left + b.width / 2), dy = (a.top + a.height / 2) - (b.top + b.height / 2);
+          h.style.transition = 'none'; h.style.transform = 'translate(' + dx.toFixed(1) + 'px,' + dy.toFixed(1) + 'px) scale(' + s.toFixed(3) + ')';
+          h.getBoundingClientRect();
+          h.style.transition = 'transform .6s cubic-bezier(.45,1.35,.5,1)'; h.style.transform = '';
+        }
+        pops();
+      }, 260);
+    }
+    // two soft pops as the cards land, on the title's own sound context if it is still open; then it is closed
+    function pops() {
+      var ac = sndAc;
+      if (!ac || ac.state === 'closed') return;
+      try {
+        var now = ac.currentTime + 0.02, out = ac.createGain();
+        out.gain.value = 0.28; out.connect(ac.destination);
+        for (var k = 0; k < 2; k++) {
+          var at = now + 0.34 + k * 0.14, o = ac.createOscillator(), g = ac.createGain();
+          o.type = 'sine'; o.frequency.setValueAtTime(260 + k * 90, at); o.frequency.exponentialRampToValueAtTime(620 + k * 140, at + 0.07);
+          g.gain.setValueAtTime(0.0001, at); g.gain.exponentialRampToValueAtTime(0.35, at + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, at + 0.14);
+          o.connect(g); g.connect(out); o.start(at); o.stop(at + 0.16);
+        }
+      } catch (e) {}
+      setTimeout(closeSnd, 1500);
+    }
+    // click, not pointerdown, so a phone counts it as a real tap (sound and full screen allowed)
+    document.getElementById('pickSandbox').addEventListener('click', function (e) {
+      e.preventDefault(); e.stopPropagation();
+      if (!menu || gone || Date.now() - menuAt < 400) return;   // not a finger still lifting from the tap that brought the cards
+      if (window.goFullPhone) window.goFullPhone();
+      window.excavateMode = 'sandbox';
+      closeSnd();
+      go();
+    });
+    var nat = document.getElementById('pickNature');
+    nat.addEventListener('click', function (e) {
+      e.preventDefault(); e.stopPropagation();
+      nat.classList.remove('wob'); void nat.offsetWidth; nat.classList.add('wob');
+    });
+    nat.addEventListener('animationend', function (e) { if (e.animationName === 'tl-wob') nat.classList.remove('wob'); });
+    // a tap on the title once the game is ready skips straight to the choice
+    t.addEventListener('pointerdown', function () { if (started && ready() && !menu) showMenu(); });
     // starts the letters dropping (after the intro); ac is the intro's sound context, if there is one
     window.startTitle = function (ac) {
       if (started) return; started = true;
+      sndAc = ac || null;
+      setTimeout(closeSnd, 30000);   // never left open for long if loading drags on
       var t0 = Date.now();
       t.classList.add('go');
       var fill = t.querySelector('.bar i'), shown = 0;
@@ -147,10 +298,10 @@
         var want = window.__loadProgress ? window.__loadProgress() : 1;
         shown = Math.min(want, shown + Math.max(0.006, (want - shown) * 0.06));
         if (fill) fill.style.width = (shown * 100).toFixed(1) + '%';
-        if (shown < 0.999 && !gone) requestAnimationFrame(grow);
+        if (shown < 0.999 && !menu) requestAnimationFrame(grow);
       })();
       if (ac && !matchMedia('(prefers-reduced-motion: reduce)').matches) titleSounds(ac);
-      (function check() { if (ready() && shown >= 0.999) setTimeout(go, Math.max(0, MIN - (Date.now() - t0))); else setTimeout(check, 150); })();
+      (function check() { if (ready() && shown >= 0.999) setTimeout(showMenu, Math.max(0, MIN - (Date.now() - t0))); else setTimeout(check, 150); })();
     };
     // playful drop sounds: a falling whistle, a rubbery doink as each letter lands (rising up a scale), a small tick on the
     // little bounce, and a zip for the hazard stripe. Times match the CSS: letter i lands at 0.80 + 0.14 i s.
@@ -175,7 +326,7 @@
         tone('sine', land + 0.31, f * 2, f * 1.8, 0.09, 0.12);              // tick on the little bounce
       }
       tone('square', now + 0.33, 300, 900, 0.32, 0.05);                     // the loading bar pops in
-      setTimeout(function () { try { ac.close(); } catch (e) {} }, 4000);
+      // the context stays open for the cards' pops and is closed after them (closeSnd)
     }
   })();
   // phones go full screen (address bar hidden) and lock sideways on the first tap of a visit. Browsers only allow it from

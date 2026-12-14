@@ -8,6 +8,8 @@
 //                             puff of dust, or a splash). Nothing on the hook: the hook goes there and dips down, and
 //                             hooks anything lying within a small radius
 //   taps queue up like any machine's orders; a drag with the crane picked counts as a tap where the finger lifts
+//   flatbed truck             holding something, a tap just beside a flatbed's deck sets it on the deck. The flatbed
+//                             can also call the crane (loadOnto): it lifts the thing nearest the truck onto the deck
 //
 // It speaks the shared Machine API (see the head of vehicles.js): kind 'crane', root, state, orders, target, command,
 // stopNow, cancelOrders, park/unpark, isAwake/wake/sleep, tapOnMachine, hitPoints, radius, discs, halfSize. Its base is
@@ -495,19 +497,65 @@ export class TowerCrane {
 
   // ---------------- orders ----------------
   holding() { return this.held && this.held.st === 'held' ? this.held : null; }
+  // the flatbed truck calls (vehicles.js): lift `prop` (or whatever is already on the hook) onto its deck
+  loadOnto(m, prop) {
+    if (this.parked || this.parkWanted || !m) return false;
+    if (!this.holding()) {
+      if (!prop || prop.st !== 'out') return false;
+      const p = new THREE.Vector3(prop.x, prop.y, prop.z); p.order = true; p.pick = prop; p.forTruck = m;
+      this.orders.push(p);
+    }
+    const d = new THREE.Vector3(m.root.position.x, m.root.position.y, m.root.position.z); d.order = true; d.onto = m;
+    this.orders.push(d);
+    this.idle = 0; this.litFor = 0; this.quiet = false;
+    if (this.state === 'asleep' || this.state === 'sleeping') this.wake();
+    else if (this.state === 'ready') this.nextOrder();
+    return true;
+  }
+  loadingFor(m) {
+    const T = this.task;
+    if (T && (T.onto === m || T.forTruck === m)) return true;
+    return this.orders.some((o) => o.onto === m || o.forTruck === m);
+  }
+  // the truck was sent off or stopped: what it asked for is forgotten (a thing already on the hook stays there)
+  forget(m) {
+    for (let i = this.orders.length - 1; i >= 0; i--) if (this.orders[i].onto === m || this.orders[i].forTruck === m) this.orders.splice(i, 1);
+    const T = this.task;
+    if (T && T.forTruck === m) T.forTruck = null;
+    if (T && T.onto === m) { T.onto = null; if (T.drop) { this.dropSpot(T); this.phase = 'up'; this.t = 0; } }
+  }
+  // a flatbed whose deck is right beside (x, z), with room for what the hook holds
+  deckNear(x, z) {
+    const t = this.holding();
+    if (!t) return null;
+    for (const m of this.fleet) {
+      if (typeof m.deckSpot !== 'function' || m.parked) continue;
+      const c = m.local(0, -0.6);
+      if (Math.hypot(c.x - x, c.z - z) < 2.3 && m.deckSpot(t)) return m;
+    }
+    return null;
+  }
   startTask(p) {
+    if (p.onto && !this.holding()) { this.target = null; this.jobDone(); return; }   // nothing came up to load
     this.target = p;
     this.state = 'working'; this.t = 0; this.idle = 0;
-    const T = this.task = { x: p.x, z: p.z, drop: !!this.holding(), prop: null, tries: 0 };
+    const T = this.task = { x: p.x, z: p.z, drop: !!this.holding(), prop: null, tries: 0, onto: null, forTruck: p.forTruck || null };
     if (!T.drop && this.props) {
-      const t = this.props.hookable(p.x, p.z, HOOK_R);
+      const t = p.pick && p.pick.st === 'out' ? p.pick : this.props.hookable(p.x, p.z, HOOK_R);
       if (t && Math.hypot(t.x - this.root.position.x, t.z - this.root.position.z) < R_MAX + 0.8) T.prop = t;
     }
+    // set down on a flatbed's deck: the truck asked, or the tap was right beside its deck
+    if (T.drop) T.onto = p.onto || this.deckNear(p.x, p.z);
     if (T.drop) this.dropSpot(T);
     this.phase = 'up';
   }
   // where to set the load down: within reach, inside the sandbox and not on top of a machine (then right beside it)
   dropSpot(T) {
+    if (T.onto) {
+      const q = T.onto.deckSpot(this.holding());
+      if (q) { T.dx = q.x; T.dz = q.z; T.dy = q.y; return; }
+      T.onto = null;   // no room after all: set it down on the sand
+    }
     const t = this.holding(), s = this.sand, P = this.props;
     const r = t ? t.spec.r : 0.5, lim = s.size / 2 - r - 0.2;
     let x = T.x, z = T.z;
@@ -587,7 +635,8 @@ export class TowerCrane {
         const t = this.holding();
         const [x, z] = this.trolleyXZ();
         let want;
-        if (t) want = this.surfaceUnder(x, z, t.spec.r * 0.5) + STRAP + t.spec.h + 0.03;
+        if (t && T.onto) want = Math.max(T.dy, this.surfaceUnder(x, z, t.spec.r * 0.5)) + STRAP + t.spec.h + 0.03;   // onto the deck
+        else if (t) want = this.surfaceUnder(x, z, t.spec.r * 0.5) + STRAP + t.spec.h + 0.03;
         else if (T.prop) want = T.prop.y + T.prop.spec.h + STRAP;
         else want = this.surfaceUnder(x, z, 0.3) + 0.9;
         this.cable.vmax = 1.8;
@@ -604,9 +653,11 @@ export class TowerCrane {
         if (off > 0.08 && this.t < 2.5) break;
         const t = this.holding();
         if (t) {
+          // onto a flatbed's deck: it rides from now on (if the truck has gone, go round again to the sand)
+          if (T.onto && !T.onto.takeProp(t)) { T.onto = null; this.dropSpot(T); this.phase = 'up'; this.t = 0; break; }
           this.held = null; this.attach = 0;
           this.sling.visible = false;
-          if (P) P.release(t);
+          if (P && !T.onto) P.release(t);
           if (this.voice) this.voice.thump(!!t.spec.heavy);
         } else {
           let prop = T.prop;

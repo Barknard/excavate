@@ -13,6 +13,7 @@ import { Input, SIZES, TOOLS } from './input.js';
 import { Store, ParentPanel } from './parent.js';
 import { Marker } from './marker.js';
 import { StopSign } from './stopsign.js';
+import { JobRing } from './jobring.js';
 import { Goodnight } from './goodnight.js';
 import { TurnMe } from './rotate.js';
 import { FullScreen } from './fullscreen.js';
@@ -180,7 +181,7 @@ const stopSign = new StopSign({ camera, canvas, onStop(m) {
 } });
 const _top = new THREE.Vector3();
 function updateSelBox(dt) {
-  if (!selFor) { stopSign.update(null); return false; }
+  if (!selFor) { stopSign.update(null); jobRing.update(null); return false; }
   const m = selFor, o = m.boxOffset || { x: 0, y: 0, z: 0 };
   m.root.updateMatrixWorld();
   m.root.matrixWorld.decompose(_p, selQ, _s);
@@ -192,6 +193,8 @@ function updateSelBox(dt) {
   const hs = m.halfSize || { x: 1.3, y: 2.2, z: 2.2 };
   _top.set(o.x, hs.y + 0.5, o.z).applyMatrix4(selLocal);
   stopSign.update(m, _top, !input.asleep && !panel.isOpen && m.isAwake());
+  // the job ring (jobring.js) round the box, beside the stop sign; not in the whole-site view, where it would crowd
+  jobRing.update(m, selBox.matrix, { x: hs.x + 0.22, y: hs.y + 0.22, z: hs.z + 0.22 }, !input.asleep && !panel.isOpen && cam.view !== 'whole');
   // a gentle glow for a moment after picking, then steady (no flashing)
   selT += dt;
   const pulse = selT < 2.4 ? 0.5 + 0.5 * Math.cos(selT * Math.PI * 1.25) : 1;
@@ -474,6 +477,10 @@ function setGround(g, save) {
 }
 setGround(+store.data.ground || 0, false);
 toolbar.setMachines(fleet);
+// the job ring beside the picked machine: picks what its next tap or painted patch does (jobring.js)
+const jobRing = new JobRing({ camera, canvas, stop: stopSign, tray: toolbar, audio, ctx: { fleet, sand, paint: marker.paint },
+  onPick() { input.updateCursor(null); wakeRender(); } });
+input.jobs = jobRing;
 // iOS sometimes only lets sound start on the finger lifting
 for (const ev of ['pointerup', 'touchend', 'click']) window.addEventListener(ev, () => audio.unlock(), { capture: true });
 

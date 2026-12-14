@@ -11,7 +11,7 @@ import { Region, inArea } from './region.js';
 import { recruit, letGo, freshPart } from './team.js';
 import { GROUND } from './sim.js';
 import { aroundFixed, clearOfFixed } from './crane.js';
-import { settle, settled, takenBy, overlapAt, blocked, traffic, bump, backOff, moved as movedNow } from './contact.js';
+import { settle, settled, takenBy, overlapAt, blocked, traffic, bump, backOff, sideStep, clearOf, askAside, takeGiveWay, passGiveWay, standoff, moved as movedNow } from './contact.js';
 
 const YELLOW = 0xf2b705, YELLOW_DK = 0xd99a00, DARK = 0x3a3e45, BLACK = 0x1f2124, STEEL = 0xd7dce3, RED = 0xc8452f;
 // count what goes into the bucket by kind of ground (call before adding vol to o.load); the load is whatever most of it is
@@ -635,7 +635,7 @@ export class Excavator {
     this.idle = 0;
     const p = this.clampInside(world);
     p.order = true;
-    if (this.state === 'ready') this.startTarget(p);
+    if (this.state === 'ready' || (this.state === 'driving' && this.drive && this.drive.aside)) this.startTarget(p);
     else {
       this.orders.push(p);
       // keep at most 8 taps waiting (area spots are not counted)
@@ -835,6 +835,7 @@ export class Excavator {
         p.r += (ready.r - p.r) * Math.min(1, dt * 3); p.y += (ready.y - p.y) * Math.min(1, dt * 3); p.th += (ready.th - p.th) * Math.min(1, dt * 3);
         if (r.arrived) {
           if (this.state === 'parking') this.sleep();
+          else if (this.drive && this.drive.aside) { this.drive = null; this.state = 'ready'; this.idle = 0; }   // moved aside
           else this.arriveDig();
         }
         break;
@@ -912,30 +913,49 @@ export class Excavator {
     const pv = this.exV; this.exV = 0;   // how far it went last frame (pulling away builds up from a standstill)
     // stuck behind something (contact.js stops it just short of anything in the way): go round it by a waypoint beside
     // it, and after a few goes (or with something parked on the spot) stop as close as it got
+    let pull = null;
     if ((this.blockT || 0) > 0.6) {
       this.blockT = 0;
       const b = this.blocker;
-      const near = takenBy(this, b, goal.x, goal.z, goal.finalHeading);
-      // a machine passing over the spot: wait for it (a while); one standing on it: stop here
-      const pass = near && !settled(b) && (goal.waits = (goal.waits || 0) + 1) < 20;
-      if (!pass) goal.blocks = (goal.blocks || 0) + 1;
-      if ((near && !pass) || goal.blocks > 5) return this.giveUpDrive();
-      const w = !pass && b && (goal.blocks >= 2 || !goal.detour) ? this.detourAround(b, goal) : null;
-      if (w) goal.detour = { x: w[0], z: w[1], t: 0 };
+      if (goal.aside) return { moving: 0, arrived: true };   // moving aside for someone: as far as it goes
+      if (goal.detour && goal.detour.gw) goal.detour.t = 99;     // pulling over: as far as it goes, then wait there
+      // a machine standing about with nothing to do: it moves aside, and this one waits for it (a while)
+      else if ((goal.asks = (goal.asks || 0) + 1) < 14 && askAside(this, b)) { /* wait for it */ }
+      // nose to nose with a machine on its way somewhere: the lesser claim pulls aside, the other waits a little for it
+      else if ((goal.standoffs = (goal.standoffs || 0) + 1) < 10 && standoff(this, b)) {
+        if (standoff(this, b) > 0) pull = b;
+      } else {
+        const near = takenBy(this, b, goal.x, goal.z, goal.finalHeading);
+        // a machine passing over the spot: wait for it (a while); one standing on it: stop here
+        const pass = near && !settled(b) && (goal.waits = (goal.waits || 0) + 1) < 20;
+        if (!pass) goal.blocks = (goal.blocks || 0) + 1;
+        if ((near && !pass) || goal.blocks > 5) return this.giveUpDrive();
+        const w = !pass && b && (goal.blocks >= 2 || !goal.detour) ? this.detourAround(b, goal) : null;
+        if (w) goal.detour = { x: w[0], z: w[1], t: 0 };
+      }
     }
-    if (this.giveWay) {
-      // waited for another machine and still in its way: back off a little, then carry on
-      const b = backOff(this, this.giveWay.dir);
-      this.giveWay = null;
-      if (b) goal.detour = { x: b[0], z: b[1], t: 0 };
+    const gw = pull ? { from: pull, dir: 1 } : this.giveWay && takeGiveWay(this);
+    if (gw && !goal.giveWay) {
+      // face to face with a machine that goes first: pull over beside its way, wait for it to go by, then carry on
+      const q = gw.from && sideStep(this, gw.from);
+      if (q) { goal.detour = { x: q[0], z: q[1], t: 0, gw: gw.from, ux: q[2], uz: q[3] }; goal.giveWay = true; }
+      else if (!gw.asked) passGiveWay(gw.from, this);   // nowhere to pull over to: the other one does
+      else { const b = backOff(this, gw.dir); if (b) goal.detour = { x: b[0], z: b[1], t: 0 }; }
+    }
+    if (goal.hold) {
+      const H = goal.hold;
+      H.t += dt;
+      if (H.t > 9 || (H.t > 0.5 && clearOf(this, H.o, H.ux, H.uz))) { goal.hold = null; goal.giveWay = false; goal.blocks = 0; }
+      else { this.layoutShoes(); this.placeOnGround(Math.min(1, dt * 8)); return { moving: 0, arrived: false }; }
     }
     let gx = goal.x, gz = goal.z;
     const W = goal.detour;
     if (W) {
       W.t += dt;
-      if (Math.hypot(W.x - pos.x, W.z - pos.z) < 0.6 || W.t > 8) goal.detour = null;
+      if (Math.hypot(W.x - pos.x, W.z - pos.z) < 0.6 || W.t > 8) { goal.detour = null; if (W.gw) goal.hold = { o: W.gw, t: 0, ux: W.ux, uz: W.uz }; }
       else { gx = W.x; gz = W.z; }
     }
+    if (goal.hold) return { moving: 0, arrived: false };
     let dx = gx - pos.x, dz = gz - pos.z;
     let dist = Math.hypot(dx, dz);
     if (goal.detour) dist = Math.max(0.5, dist);   // a waypoint is driven through, not stopped at
@@ -1024,6 +1044,15 @@ export class Excavator {
     this.state = 'stowing'; this.t = 0; this.idle = 0;
     return { moving: 0, arrived: false };
   }
+  // standing about with nothing to do and in o's way: move aside for it (contact.js askAside)
+  makeWay(o) {
+    if (this.state !== 'ready' || this.parked || this.parkWanted || this.target || this.queued || this.orders.length || this.helping) return false;
+    const q = sideStep(this, o);
+    if (!q) return false;
+    this.drive = { x: q[0], z: q[1], aside: true, giveWay: true };
+    this.state = 'driving'; this.t = 0; this.idle = 0;
+    return true;
+  }
   // a waypoint beside what is in the way, round the side nearer the goal
   detourAround(o, g) {
     const pos = this.root.position, op = o.root.position, lim = this.sand.size / 2 - 2;
@@ -1083,7 +1112,7 @@ export class Excavator {
       if (o === this || typeof o.canReceive !== 'function' || !o.canReceive()) continue;
       const b = o.bedWorld();
       const bp = this.toLowerPolar(b);
-      if (bp.r > 2.2 && bp.r < 4.0) {
+      if (bp.r > 2.2 && bp.r < 4.5) {
         this.dump = { sw: bp.swing, r: bp.r, truck: o };
         this.plan = { swing: pol.swing, r: Math.max(2.0, Math.min(4.6, pol.r)), g: gT };
         this.fromPose = { ...this.pose };

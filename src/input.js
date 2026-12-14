@@ -7,7 +7,8 @@
 //   - Bucket: drag (or hold still) to pour new sand; a quick tap stamps a wet sand tower.
 //   - Water: hold or drag to pour water; it runs downhill into holes and trenches.
 //  A machine
-//   - tap the sand: the machine goes there and does its job (taps queue up, orange X marks)
+//   - tap the sand: the machine goes there and does its job (taps queue up, orange X marks). The job is the one lit
+//     on the machine's job ring (jobring.js: Dig, Fill, Dump or Load), or its own job for a machine with no ring.
 //   - drag: spray a fat stroke of orange marking paint; let go and the machine works exactly the painted patch
 //     (painting again while it works adds to the patch). A tiny wobble of a stroke is just one stop.
 //  Anywhere
@@ -162,7 +163,17 @@ export class Input {
   updateCursor(overMachine) {
     if (overMachine) return this.setCursor(cursorFor('pick'));
     if (this.asleep) return this.setCursor('default');
-    this.setCursor(this.machine ? cursorFor(machineCursorId(this.machine.action)) : cursorFor(this.tool));
+    // a machine shows its job: the one lit on its job ring (jobring.js, set as this.jobs by main) or its own
+    const m = this.machine;
+    this.setCursor(m ? cursorFor(this.jobs ? this.jobs.cursorId(m) : machineCursorId(m.action)) : cursorFor(this.tool));
+  }
+  // the selected machine's order for a tap or a painted patch, as its job ring says (or its own job without a ring)
+  tapOrder(m, w) { return this.jobs ? this.jobs.tap(m, w) : m.command(w); }
+  areaOrder(m, reg) {
+    if (this.jobs) return this.jobs.area(m, reg);
+    if (!m.workArea(reg)) return false;
+    if (m.area !== reg) this.marker.paint.forget(reg);   // joined an area it is already working: that one shows it
+    return true;
   }
 
   // mouse only: the hard-hat pick icon over a machine, the tool's own picture everywhere else, and a ring showing the tool size
@@ -335,20 +346,20 @@ export class Input {
     const s = P.painting ? P.end() : null;
     if (s) {
       // a real stroke: the painted patch is handed to the machine, which works exactly those cells
-      if (s.len >= Math.max(0.9, s.r * 1.1) && m.workArea(s.region)) {
-        if (m.area !== s.region) P.forget(s.region);   // joined an area it is already working: that one shows it
+      // (areaOrder keeps the paint on show while it is worked, or lets it fade)
+      if (s.len >= Math.max(0.9, s.r * 1.1) && this.areaOrder(m, s.region)) {
         this.audio.tock(); this.hooks.commanded(m); return;
       }
       P.drop(s.region);
       // a tiny stroke (a wobbly tap): one stop where the finger lifted
       const e = s.pts[s.pts.length - 1], w = new THREE.Vector3(e.x, this.sand.heightAt(e.x, e.z), e.z);
       this.particles.tapPuff(w);
-      if (m.command(w)) this.hooks.commanded(m);
+      if (this.tapOrder(m, w)) this.hooks.commanded(m);
       return;
     }
     if (!p.cur) { if (quick) this.tapScenery(p.x, p.y); return; }
     this.particles.tapPuff(p.cur);
-    if (m.command(p.cur)) this.hooks.commanded(m);
+    if (this.tapOrder(m, p.cur)) this.hooks.commanded(m);
   }
 
   // ---------- hand tools ----------

@@ -116,6 +116,21 @@ export const TRAY = {
     <path d="M2 40 L62 40" stroke-width="3.2"/>
     ${wheel(13, 47, 8)}${wheel(30, 47, 8)}${wheel(51, 47, 8)}`),
 
+  // the flatbed: a long plank deck with a headboard, a round grey rock and a stick riding on it
+  flatbed: wrap(`
+    <path d="M2 33 L37 33 L37 39 L2 39 Z" fill="#ee7a22"/>
+    <path d="M3 33 L36 33" stroke="#b98250" stroke-width="2.2"/>
+    <path d="M32 33 L32 20 L36 20 L36 33" fill="#ee7a22"/><path d="M33 23 L35 23 M33 27 L35 27" stroke-width="1.4"/>
+    <path d="M7 33 Q7 22 15 22 Q23 22 23 33 Z" fill="#a3a7ab"/><path d="M11 26 Q13 24 16 24" fill="none" stroke="#e6e8ea" stroke-width="1.8"/>
+    <path d="M24 31 L31 26" stroke="#7d5230" stroke-width="3.2"/><path d="M28 28 L30 24" stroke="#7d5230" stroke-width="2"/>
+    <circle cx="30.5" cy="23" r="1.8" fill="#72c04c" stroke-width="1.4"/>
+    <path d="M39 42 L39 19 Q39 16 42 16 L52 16 Q56 16 58 22 L61 30 L61 42 Z" fill="${Y}"/>
+    ${glass('M43 19.5 L51.5 19.5 Q54 19.5 55 22 L57 29 L43 29 Z')}${shine(46, 21.5, 44.5, 27)}
+    ${beacon(48, 16)}
+    <rect x="57" y="35" width="5" height="3" rx="1" fill="#fff1a8"/>
+    <path d="M2 40 L62 40" stroke-width="3.2"/>
+    ${wheel(13, 47, 8)}${wheel(30, 47, 8)}${wheel(51, 47, 8)}`),
+
   mixer: wrap(`
     <path d="M5 40 L5 37 L37 37 L37 40 Z" fill="${STEEL}"/>
     <path d="M4 31 Q3 17 17 13 L33 16 Q41 22 37 34 L22 37 Q7 38 4 31 Z" fill="#f08a2a"/>
