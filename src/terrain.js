@@ -1,12 +1,16 @@
 // Draws the sand heightfield and the water on top of it.
 import * as THREE from 'three';
-import { BLOCK, WATER_PACE } from './sim.js';
+import { BLOCK, WATER_PACE, GROUND } from './sim.js';
 import { toonGradient } from './toon.js';
 
-const DRY = new THREE.Color('#efd59c');
-const DAMP = new THREE.Color('#c29c62');
-const SOAKED = new THREE.Color('#a17c4a');
 const FLOOR = new THREE.Color('#7d98ab');
+// ground colours per kind (see GROUND in sim.js), as dry + (damp - dry) * t1 + (soaked - damp) * t2,
+// with t1 = 0..1 over moisture 0..0.5 and t2 = 0..1 over 0.5..1. Linear in the table, so borders blend by weights.
+const G_D = new Float32Array(GROUND.length * 3), G_E = new Float32Array(GROUND.length * 3), G_F = new Float32Array(GROUND.length * 3);
+GROUND.forEach((g, q) => {
+  const [a, b, c] = g.col.map((h) => new THREE.Color(h));
+  G_D.set([a.r, a.g, a.b], q * 3); G_E.set([b.r - a.r, b.g - a.g, b.b - a.b], q * 3); G_F.set([c.r - b.r, c.g - b.g, c.b - b.b], q * 3);
+});
 
 export class Terrain {
   constructor(sand) {
@@ -46,6 +50,10 @@ export class Terrain {
     geo.setAttribute('normal', this.nrm);
     geo.setAttribute('color', this.col);
     geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    // which kind of ground each vertex is: soil, gravel, clay as 0 or 255 (none: sand). Four bytes a vertex keeps
+    // the buffer aligned (three-byte vertex formats are slow on some iPad drivers); the fourth is unused.
+    this.gmat = new THREE.BufferAttribute(new Uint8Array(N * 4), 4, true).setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute('gmat', this.gmat);
 
     // track prints and finger marks live in a texture laid over the sand; they wear away where sand moves
     this.marksPx = 1024;
@@ -66,15 +74,45 @@ export class Terrain {
     const mat = new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: toonGradient(), map: this.marks });
     mat.onBeforeCompile = (sh) => {
       sh.vertexShader = sh.vertexShader
-        .replace('#include <common>', '#include <common>\nvarying float vH;\nvarying vec2 vXZ;')
-        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvH = transformed.y;\nvXZ = transformed.xz;');
+        .replace('#include <common>', '#include <common>\nattribute vec4 gmat;\nvarying float vH;\nvarying vec2 vXZ;\nvarying vec3 vMat;')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvH = transformed.y;\nvXZ = transformed.xz;\nvMat = gmat.xyz;');
       sh.fragmentShader = sh.fragmentShader
-        .replace('#include <common>', '#include <common>\nvarying float vH;\nvarying vec2 vXZ;\nuniform float uContour;\nfloat sandHash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }')
-        .replace('#include <dithering_fragment>', `#include <dithering_fragment>
-          // sand grains: a fine speckle fixed to the ground, a few darker and a few brighter grains
+        .replace('#include <common>', '#include <common>\nvarying float vH;\nvarying vec2 vXZ;\nvarying vec3 vMat;\nuniform float uContour;\nuniform vec3 uGD[4];\nuniform vec3 uGE[4];\nuniform vec3 uGF[4];\nuniform vec3 uFloor;\nfloat sandHash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }')
+        // the ground's colour (groundColour): each kind dry to damp to soaked by the moisture in vColor.r, blended by how
+        // much of each kind a spot is (roughened a little where kinds meet, so borders look mixed, not drawn), then the
+        // blue floor where dug to the bottom (vColor.g) and the fixed grain (vColor.b)
+        .replace('#include <color_fragment>', `
           float gs = sandHash(floor(vXZ * 34.0));
           float gs2 = sandHash(floor(vXZ * 13.0) + 7.0);
-          gl_FragColor.rgb *= 0.965 + 0.05 * gs + 0.03 * gs2 + 0.06 * step(0.985, gs);
+          vec3 gm = clamp(vMat + (gs2 - 0.5) * 2.4 * vMat * (1.0 - vMat), 0.0, 1.0);
+          float sw = max(0.0, 1.0 - gm.x - gm.y - gm.z);
+          float gt1 = min(vColor.r * 2.0, 1.0), gt2 = max(vColor.r * 2.0 - 1.0, 0.0);
+          vec3 gcol = sw * (uGD[0] + uGE[0] * gt1 + uGF[0] * gt2) + gm.x * (uGD[1] + uGE[1] * gt1 + uGF[1] * gt2)
+            + gm.y * (uGD[2] + uGE[2] * gt1 + uGF[2] * gt2) + gm.z * (uGD[3] + uGE[3] * gt1 + uGF[3] * gt2);
+          gcol /= max(1.0, sw + gm.x + gm.y + gm.z);
+          diffuseColor.rgb *= mix(gcol, uFloor, vColor.g) * (1.0 + vColor.b);`)
+        .replace('#include <dithering_fragment>', `#include <dithering_fragment>
+          // sand grains: a fine speckle fixed to the ground, a few darker and a few brighter grains
+          float sp = 0.965 + 0.05 * gs + 0.03 * gs2 + 0.06 * step(0.985, gs);
+          // the other kinds of ground have their own grain, blended by how much of each a spot is
+          if (sw < 0.999) {
+            sp *= sw;
+            // soil: crumbly, with darker clods
+            if (gm.x > 0.001) sp += gm.x * (0.9 + 0.12 * sandHash(floor(vXZ * 22.0) + 3.0) + 0.04 * gs - 0.1 * step(0.86, gs2));
+            // clay: smooth, only a faint fine grain
+            sp += gm.z * (0.975 + 0.025 * gs2 + 0.02 * gs);
+            // gravel: round pebbles, each its own grey (a few warm, a few cool), dark gaps between them
+            if (gm.y > 0.001) {
+              vec2 pc = vXZ * 8.0, pid = floor(pc);
+              float ph = sandHash(pid + 11.0), ph2 = sandHash(pid + 23.0);
+              vec2 po = vec2(sandHash(pid + 1.3), sandHash(pid + 5.1)) - 0.5;
+              vec2 pf = fract(pc) - 0.5 - po * 0.2;
+              float peb = 1.0 - smoothstep(0.24, 0.4, length(pf));
+              sp += gm.y * (mix(0.72, 0.84 + 0.3 * ph, peb) + 0.05 * peb * (0.2 - pf.y) + 0.03 * gs);
+              gl_FragColor.rgb *= mix(vec3(1.0), vec3(1.0 + 0.08 * (ph2 - 0.5), 1.0, 1.0 - 0.08 * (ph2 - 0.5)), gm.y * peb);
+            }
+          }
+          gl_FragColor.rgb *= sp;
           // elevation lines: a thin one every 0.1 of height, a stronger one every 0.5
           float cv = vH * 10.0;
           float fw = max(fwidth(cv), 1e-4);
@@ -87,8 +125,10 @@ export class Terrain {
           float c = max(ln * 0.28, ln5 * 0.5) * smoothstep(0.02, 0.08, vH) * uContour;
           gl_FragColor.rgb = mix(gl_FragColor.rgb, gl_FragColor.rgb * vec3(0.55, 0.42, 0.3), c);`);
       sh.uniforms.uContour = this.contour;
+      sh.uniforms.uGD = { value: G_D }; sh.uniforms.uGE = { value: G_E }; sh.uniforms.uGF = { value: G_F };
+      sh.uniforms.uFloor = { value: FLOOR };
     };
-    mat.customProgramCacheKey = () => 'sand-contours';
+    mat.customProgramCacheKey = () => 'sand-contours-ground';
     this.mesh = new THREE.Mesh(geo, mat);
     this.mesh.receiveShadow = true;
 
@@ -243,7 +283,7 @@ export class Terrain {
   update(force = false) {
     const s = this.sand, n = s.n, nb = s.nb, B = BLOCK;
     let rowMin = n, rowMax = -1;
-    const h = s.h, m = s.m, w = s.w, dx = s.dx;
+    const h = s.h, m = s.m, w = s.w, dx = s.dx, gmat = s.mat, ga = this.gmat.array;
     const pos = this.pos.array, nrm = this.nrm.array, col = this.col.array;
     const wpos = this.wpos.array, wdep = this.wdep.array, wflow = this.wflow.array, vx = s.vx, vz = s.vz;
     let anyWater = false;
@@ -269,16 +309,14 @@ export class Terrain {
         let nx = (hl - hr), ny = 2 * dx, nz = (hd - hu);
         const l = Math.sqrt(nx * nx + ny * ny + nz * nz);
         nrm[k * 3] = nx / l; nrm[k * 3 + 1] = ny / l; nrm[k * 3 + 2] = nz / l;
-        // colour: dry to damp to soaked, with the blue floor showing through where dug to the bottom
-        const mk = m[k];
-        let r, g, bb;
-        if (mk < 0.5) { const t = mk / 0.5; r = DRY.r + (DAMP.r - DRY.r) * t; g = DRY.g + (DAMP.g - DRY.g) * t; bb = DRY.b + (DAMP.b - DRY.b) * t; }
-        else { const t = (mk - 0.5) / 0.5; r = DAMP.r + (SOAKED.r - DAMP.r) * t; g = DAMP.g + (SOAKED.g - DAMP.g) * t; bb = DAMP.b + (SOAKED.b - DAMP.b) * t; }
-        const fl = hk < 0.06 ? 1 - hk / 0.06 : 0;
-        const gr = 1 + this.grain[k];
-        col[k * 3] = (r + (FLOOR.r - r) * fl) * gr;
-        col[k * 3 + 1] = (g + (FLOOR.g - g) * fl) * gr;
-        col[k * 3 + 2] = (bb + (FLOOR.b - bb) * fl) * gr;
+        // colour inputs for the shader (see groundColour): moisture, how much the blue floor shows (dug to the bottom),
+        // the fixed grain; and which kind of ground this vertex is. The shader turns these into the colour, and the
+        // kinds blend smoothly across the cells where they meet.
+        col[k * 3] = m[k];
+        col[k * 3 + 1] = hk < 0.06 ? 1 - hk / 0.06 : 0;
+        col[k * 3 + 2] = this.grain[k];
+        const q = gmat[k], k4 = k * 4;
+        ga[k4] = q === 1 ? 255 : 0; ga[k4 + 1] = q === 2 ? 255 : 0; ga[k4 + 2] = q === 3 ? 255 : 0;
         const wk = w[k];
         // hide dry vertices just under the sand so the water edge meets the sand cleanly
         wpos[k * 3 + 1] = wk > 0.004 ? hk + wk : hk - 0.03;
@@ -290,7 +328,7 @@ export class Terrain {
     if (rowMax >= rowMin) {
       // send the GPU only the bands of rows that changed (a digger at the top and a truck at the bottom are two small
       // uploads, not the whole sandbox between them)
-      const arrs = [[this.pos, 3], [this.nrm, 3], [this.col, 3], [this.wpos, 3], [this.wdep, 1], [this.wflow, 2]];
+      const arrs = [[this.pos, 3], [this.nrm, 3], [this.col, 3], [this.gmat, 4], [this.wpos, 3], [this.wdep, 1], [this.wflow, 2]];
       for (const [a] of arrs) { a.clearUpdateRanges(); a.needsUpdate = true; }
       for (let bj = 0; bj < nb; bj++) {
         if (!bands[bj]) continue;

@@ -48,7 +48,7 @@ export class TurnMe {
   constructor(onChange) {
     const st = document.createElement('style'); st.textContent = CSS; document.head.appendChild(st);
     // index.html shows its own copy from the first moment (before the game has loaded): take it over if it is there
-    let el = document.querySelector('.turnme');
+    let el = document.querySelector ? document.querySelector('.turnme') : null;
     if (!el) { el = document.createElement('div'); el.className = 'turnme'; el.innerHTML = SVG + '<p>Turn sideways to play</p>'; document.body.appendChild(el); }
     el.classList.remove('early');
     this.el = el;

@@ -10,6 +10,17 @@
 // The aim is a plane fitted through samples along both sides (tracks or wheels), lifted so the body rests on the
 // highest of them, the way a track bridges a small dip but tips over a crest. Pitch follows the same sign as the old
 // placeOnGround: front higher -> negative rotation.x.
+//
+// The sprung body on top of that (set by the machine through Heft, below):
+//   ride.oy, ride.op, ride.or   extra height and tilt the springs give it (a load squats it, a raised bucket dips the
+//                               nose, braking dives it); added to the aim, so they spring in and out with a bounce
+//   ride.lean                   how much further than the slope the body leans on a side slope (the springs give on
+//                               the low side): 0.12 is 12% more roll
+//   ride.maxP, ride.maxR        the most it ever tilts: on anything steeper it rests on the high points at that tilt
+//                               instead of following the slope, so nothing ever tips over (it is a toddler game)
+//   ride.gp, ride.gr            the slope of the ground itself (not capped, no body lean), for grip and speed
+//   ride.tune(freq, damp)       softer or stiffer springs
+const TILT_P = 0.5, TILT_R = 0.36;
 
 export class Ride {
   constructor(halfL, halfW, { samples = 5, freq = 2.4, damp = 0.38 } = {}) {
@@ -22,6 +33,8 @@ export class Ride {
     this.w = 2 * Math.PI * freq; this.z = damp;
     this.y = 0; this.vy = 0; this.pitch = 0; this.vp = 0; this.roll = 0; this.vr = 0;
     this.ty = 0; this.tp = 0; this.tr = 0;
+    this.oy = 0; this.op = 0; this.or = 0; this.lean = 0; this.maxP = TILT_P; this.maxR = TILT_R;
+    this.gp = 0; this.gr = 0;
     this.g = new Float32Array(samples * 2);
   }
 
@@ -33,13 +46,24 @@ export class Ride {
       const v = ground(x + fx * l + rx * side, z + fz * l + rz * side);
       g[k++] = v; sum += v; sl += v * l; sw += v * side;
     }
-    const a = sum / k, b = sl / this.sumL2, c = sw / this.sumW2;
+    const a = sum / k;
+    let b = sl / this.sumL2, c = sw / this.sumW2;
+    const gp = -Math.atan(b), gr = Math.atan(c);
+    this.gp = gp; this.gr = gr;
+    // steeper than the cap: rest on the high points at the capped tilt (the low end floats) rather than tip further
+    const cp = gp > this.maxP ? this.maxP : gp < -this.maxP ? -this.maxP : gp;
+    const cr = gr > this.maxR ? this.maxR : gr < -this.maxR ? -this.maxR : gr;
+    if (cp !== gp) b = -Math.tan(cp);
+    if (cr !== gr) c = Math.tan(cr);
     let lift = 0; k = 0;
     for (const side of [halfW, -halfW]) for (const l of ls) { lift = Math.max(lift, g[k++] - (a + b * l + c * side)); }
-    this.ty = a + lift;
-    this.tp = -Math.atan(b);
-    this.tr = Math.atan(c);
+    this.ty = a + lift + this.oy;
+    const tp = cp + this.op, tr = cr * (1 + this.lean) + this.or;
+    this.tp = tp > this.maxP ? this.maxP : tp < -this.maxP ? -this.maxP : tp;
+    this.tr = tr > this.maxR ? this.maxR : tr < -this.maxR ? -this.maxR : tr;
   }
+
+  tune(freq, damp) { this.w = 2 * Math.PI * freq; this.z = damp; }
 
   snap() {
     this.y = this.ty; this.pitch = this.tp; this.roll = this.tr;
@@ -121,4 +145,177 @@ export function trackSag(m, sag, tx, A, k) {
 export function sagAt(sag, z, A) {
   const f = Math.min(1, Math.max(0, (A - z) / (2 * A))) * (SAG_N - 1), i = Math.min(SAG_N - 2, f | 0), u = f - i;
   return sag[i] + (sag[i + 1] - sag[i]) * u;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Weight, ground and the sprung body. How heavy a machine is right now (its own weight plus what it carries) and how
+// the ground under it feels decide how far its wheels sink, how deep a rut it leaves, how quickly it pulls away, how
+// it climbs and when its wheels spin; how it moves decides how its body squats, dives, rolls and sloshes on its springs.
+//
+//   const H = new Heft({ mass, spread, track, bounce, lean, freq, damp, slosh })
+//     mass     its own weight (1 is a middling machine); spread: how widely tracks or a wide drum spread it (1 = tyres)
+//     bounce   how lively its springs are (1 = tyres, 0.3 = tracks or a heavy drum); lean: extra roll on side slopes
+//     freq, damp  its springs when empty; slosh: 1 for a tank of water
+//   H.ride = ride           the springs it tunes (a heavier load rides lower, slower and with less bounce)
+//   H.carry(extra)          the weight of the load now
+//   H.sense(sand, x, z)     look at the ground under it (sand.groundFeel when the sand has it, else plain dry sand)
+//   H.traction(dt, climb, v)   speed and grip this frame: H.go (driving), H.turnGo (turning on the spot), H.slip
+//                           (wheels spinning, 0..1), H.stall (too steep for its grip, 0..1: it stops and slides back)
+//   H.rest(dt)              a frame standing still (it loses its way, so the next start pulls away again)
+//   H.sinkAt(r, w)          how far a wheel of radius r sinks here; w: standing water under that wheel
+//   H.rutDepth, H.mark      how deep a rut its tyres cut here (0 on firm ground), how dark its prints are (1 = usual)
+//   H.motion(dt, v, kappa)  squat, dive, roll in turns and tank slosh from how it moves (dt 0 resets); true while
+//                           the body still sways
+//   H.py, H.pp, H.pr        the pose its load and arms give it (set by the machine): drop, nose down, roll
+//   H.apply(ride)           hand the pose and the sway to the springs
+const clampH = (v, a, b) => (v < a ? a : v > b ? b : v);
+const DRY = { firm: 0.4, grip: 0.75 };
+const THR0 = 0.2;   // pulling away starts at this share of full speed
+const SLURRY = 0.6; // how much softer the ground goes under standing water
+
+export class Heft {
+  constructor({ mass = 1, spread = 1, track = false, bounce = 1, lean = 0.1, freq = 2.6, damp = 0.32, slosh = 0 } = {}) {
+    this.mass0 = mass; this.mass = mass; this.spread = spread; this.track = track; this.bounce = bounce; this.lean = lean;
+    this.freq = freq; this.damp = damp; this.sloshK = slosh; this.fill = 1;
+    this.ride = null; this.tuned = false;
+    this.feel = { firm: DRY.firm, grip: DRY.grip };
+    this.soft0 = 0.875; this.soft = 0.875; this.gripG = DRY.grip; this.puddle = 0;
+    this.go = 1; this.base = 1; this.turnGo = 1; this.slip = 0; this.stall = 0;
+    this.thr = 1; this.thrDir = 0;
+    this.sp = 0; this.acc = 0; this.kap = 0; this.dp = 0; this.dr = 0; this.swaying = false;
+    this.sx = 0; this.sz = 0; this.svx = 0; this.svz = 0;
+    this.py = 0; this.pp = 0; this.pr = 0;
+  }
+  // 0.45 (a skid steer) .. 2.2 (a loaded truck): how hard it is to get going, to climb and to stop
+  get heavy() { return clampH(this.mass / 1.3, 0.45, 2.2); }
+  // how hard it presses on the ground for its footprint (tracks and wide drums spread the weight)
+  get press() { return clampH(this.mass / this.spread / 1.15, 0.35, 2.2); }
+  get rutDepth() { return Math.min(0.045, 0.035 * Math.max(0, this.press * this.soft - 0.55)); }
+  get mark() { return clampH(1 + 0.8 * (this.press * this.soft - 0.6), 0.7, 1.8); }
+
+  carry(extra) {
+    const m = this.mass0 + Math.max(0, extra);
+    if (this.tuned && Math.abs(m - this.mass) < 0.005) return;
+    this.mass = m; this.tuned = true;
+    const r = Math.sqrt(this.mass0 / m);
+    if (this.ride) this.ride.tune(this.freq * r, Math.min(0.85, this.damp / r));
+  }
+
+  sense(sand, x, z) {
+    const f = this.feel;
+    if (sand.groundFeel) {
+      const g = sand.groundFeel(x, z, f);
+      if (g && g !== f) { f.firm = g.firm; f.grip = g.grip; }
+      if (!Number.isFinite(f.firm)) f.firm = DRY.firm;
+      if (!Number.isFinite(f.grip)) f.grip = DRY.grip;
+    } else { f.firm = DRY.firm; f.grip = DRY.grip; }
+    const w = sand.inside(x, z) ? sand.sample(sand.w, x, z) : 0;
+    this.puddle = Math.min(1, w * 8);
+    // loose dry sand and wet clay are soft (1), packed soil middling, gravel hard (0); under a puddle it turns to slurry
+    this.soft0 = clampH((0.75 - f.firm) / 0.4, 0, 1);
+    this.soft = this.soft0 + this.puddle * SLURRY;
+    this.gripG = Math.max(0.15, f.grip - this.puddle * 0.2);
+  }
+
+  sinkAt(r, w) {
+    const s = this.soft0 + Math.min(1, w * 8) * SLURRY;
+    return r * Math.min(0.3, 0.1 * this.press * s * s);
+  }
+
+  traction(dt, climb, v) {
+    const T = this.track, hv = this.heavy;
+    // pulling away: a heavy machine takes a moment to get up to speed, and each change of direction starts again
+    const sg = v > 1e-5 ? 1 : v < -1e-5 ? -1 : 0;
+    if (sg) {
+      if (sg !== this.thrDir) { this.thrDir = sg; this.thr = THR0; } else this.thr = Math.min(1, this.thr + dt * 2.2 / hv);
+    }
+    const up = climb > 0 ? climb : 0, down = climb < 0 ? -climb : 0;
+    // uphill is slow (slower when heavy), downhill a touch quicker; firm ground is a little quicker than loose sand,
+    // puddles drag tyres more than tracks, and a heavy machine ploughs a little through soft going
+    let g = 1 - up * (T ? 1.1 : 1.6) * (0.75 + 0.25 * hv) + down * 0.3;
+    g += (1 - Math.min(1, this.soft)) * 0.1 - this.puddle * (T ? 0.12 : 0.3) * (0.7 + 0.3 * hv)
+      - Math.max(0, this.soft - 0.5) * 0.12 * Math.max(0, hv - 1);
+    // grip: what the climb, the slurry and pulling away ask of the ground, against what the ground can give
+    const avail = this.gripG * (T ? 1.35 : 1);
+    const needC = up * (1 + 0.35 * hv) + this.puddle * 0.15;
+    const need = needC + this.puddle * 0.2 + (1 - this.thr) * 0.35 * hv * (T ? 0.5 : 1);
+    const k = Math.min(1, dt * 4);
+    this.slip += (clampH((need / avail - 0.4) / 0.6, 0, 1) - this.slip) * k;
+    this.stall += (clampH((needC / avail - 1.15) / 0.35, 0, 1) - this.stall) * k;
+    this.turnGo += (clampH(g, 0.45, 1.2) - this.turnGo) * k;
+    this.base += (clampH(g, 0.4, 1.2) * (1 - 0.88 * this.stall) - this.base) * k;
+    this.go = this.base * this.thr;
+  }
+
+  rest(dt) {
+    if (this.thr > THR0) this.thr = Math.max(THR0, this.thr - dt * 4);
+    if (this.thr <= THR0) this.thrDir = 0;
+  }
+
+  motion(dt, v, kappa) {
+    if (!(dt > 0)) {
+      this.sp = this.acc = this.kap = this.dp = this.dr = 0;
+      this.sx = this.sz = this.svx = this.svz = 0;
+      return (this.swaying = false);
+    }
+    const ps = this.sp;
+    this.sp += (v / dt - this.sp) * Math.min(1, dt * 7);
+    this.acc += ((this.sp - ps) / dt - this.acc) * Math.min(1, dt * 9);
+    this.kap += ((v > 1e-5 || v < -1e-5 ? kappa : 0) - this.kap) * Math.min(1, dt * 4);
+    // a light machine pitches and rolls more on its springs than the same machine loaded
+    const lat = this.sp * this.sp * this.kap, B = this.bounce * Math.sqrt(this.mass0 / this.mass);
+    // squat pulling away (nose up), dive braking (nose down), roll out of a turn
+    let dp = clampH(-this.acc * 0.006 * B, -0.03 * B, 0.03 * B);
+    let dr = clampH(lat * 0.025 * B, -0.035 * B, 0.035 * B);
+    let wet = false;
+    if (this.sloshK) {
+      // the water in the tank surges forward on braking, back on pulling away and outward in a turn, and rocks the
+      // body for a few seconds after (half a tank sloshes most)
+      const W = 2 * Math.PI * 0.9, Z = 0.12, n = Math.max(1, Math.ceil(dt / 0.02)), h = dt / n;
+      for (let i = 0; i < n; i++) {
+        this.svz += (-W * W * this.sz - 2 * Z * W * this.svz - this.acc * 0.2) * h; this.sz += this.svz * h;
+        this.svx += (-W * W * this.sx - 2 * Z * W * this.svx + lat * 0.25) * h; this.sx += this.svx * h;
+      }
+      const f = this.fill, amp = this.sloshK * Math.min(1, f * 3) * (1 - 0.55 * f * f);
+      dp += clampH(this.sz, -0.05, 0.05) * amp; dr += clampH(this.sx, -0.05, 0.05) * amp;
+      wet = Math.abs(this.sz) + Math.abs(this.sx) + (Math.abs(this.svz) + Math.abs(this.svx)) * 0.2 > 4e-4;
+      if (!wet) this.sx = this.sz = this.svx = this.svz = 0;
+    }
+    const busy = wet || Math.abs(this.sp) > 2e-3 || Math.abs(this.acc) > 2e-3;
+    if (!busy) { this.sp = this.acc = this.kap = 0; dp = dr = 0; }
+    this.dp = dp; this.dr = dr;
+    return (this.swaying = busy);
+  }
+
+  apply(ride) { ride.oy = this.py; ride.op = this.pp + this.dp; ride.or = this.pr + this.dr; ride.lean = this.lean; }
+  // true when the pose or sway differs from what the springs were last given (the springs need a nudge)
+  changed(ride) { return Math.abs(this.py - ride.oy) + Math.abs(this.pp + this.dp - ride.op) + Math.abs(this.pr + this.dr - ride.or) > 1e-3; }
+}
+
+// A heavy tyre on soft ground leaves a rut: a shallow groove from (x0, z0) to (x1, z1) with the sand pushed up to both
+// sides (cut with sand.cutBelow and heaped with sand.addMound: no sand made or lost). Each stroke cuts to `depth`
+// below the untouched ground just ahead of it (that ground's slope carried back), so a long drive leaves an even
+// groove rather than one that deepens along the way; driving the same line again deepens it until it is `max` below
+// its own sides. The groove is at least a few cells wide, as the cut's rounded edge leaves nothing on a narrower one.
+const RUT_MO = { v: 0, mat: 0 };
+export function rut(sand, x0, z0, x1, z1, r, depth, max = 0.05) {
+  if (depth < 0.004 || !sand.cutBelow || !sand.addMound || !sand.inside(x0, z0, 0.6) || !sand.inside(x1, z1, 0.6)) return;
+  const len = Math.hypot(x1 - x0, z1 - z0);
+  if (len < 1e-3 || len > 1.5) return;
+  const dx = sand.dx || 0.125, rr = Math.max(r, dx * 2.4);
+  const ux = (x1 - x0) / len, uz = (z1 - z0) / len, px = -uz, pz = ux;
+  const sides = (sand.heightAt(x1 + px * rr * 2.4, z1 + pz * rr * 2.4) + sand.heightAt(x1 - px * rr * 2.4, z1 - pz * rr * 2.4)) / 2;
+  if (sides - sand.heightAt(x1, z1) > max) return;
+  const steps = Math.max(1, Math.ceil(len / (dx * 0.6))), a = rr + dx;
+  const cap = 0.06 * (rr / dx) ** 2, off = rr * 1.25, mo = RUT_MO;
+  for (let s = 1; s <= steps; s++) {
+    const t = s / steps, x = x0 + (x1 - x0) * t, z = z0 + (z1 - z0) * t;
+    if (!sand.inside(x, z)) continue;
+    const h1 = sand.heightAt(x + ux * a, z + uz * a), h2 = sand.heightAt(x + ux * 2 * a, z + uz * 2 * a);
+    const ref = h1 - (h2 - h1);   // the ground here before the groove, from the slope ahead
+    const got = sand.cutBelow(x, z, rr, Math.max(ref - depth, sand.heightAt(x, z) - 2 * depth), cap, mo);
+    if (got <= 0) continue;
+    sand.addMound(x + px * off, z + pz * off, rr * 0.8, got * 0.5, mo.v, mo.mat);
+    sand.addMound(x - px * off, z - pz * off, rr * 0.8, got * 0.5, mo.v, mo.mat);
+  }
 }

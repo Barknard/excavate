@@ -58,6 +58,7 @@ excavator.fleet = fleet;
 createFleet({ sand, audio, particles, terrain, fleet, dotTexture: particles.dotTexture, around: HOME });
 for (const m of fleet) m.startHome = { ...m.home };
 const marker = new Marker(sand);
+fleet.onTeam = (a, b) => { marker.link(a, b); wakeRender(); };   // a soft dotted line when one machine calls another to help
 const daylight = new Daylight(scene, SIZE);
 daylight.sessionLength = store.data.minutes * 60;
 // toys in the sand, castles, a seagull, crabs, a worker, mud and the odd shower
@@ -309,7 +310,7 @@ function select(s) {
     cam.follow = s;
     extras.onSelect(s);
   }
-  toolbar.show(s, input.brushName);
+  toolbar.show(s, input.brushR);
   wakeRender();
 }
 function commanded(m) { cam.follow = m; wakeRender(); }
@@ -360,7 +361,7 @@ const panel = new ParentPanel(store, {
     if (k === 'minutes') daylight.sessionLength = v * 60;
     if (k === 'volume') audio.setVolume(v);
     if (k === 'view') { cam.view = v; cam.vel.set(0, 0, 0); layoutCamera(); }
-    if (k === 'brush') { input.setBrush(v); toolbar.show(input.sel, v); }
+    if (k === 'brush') { input.setBrush(v); toolbar.show(input.sel, input.brushR); }
     if (k === 'contours') { terrain.contour.value = v ? 1 : 0; wakeRender(); }
   },
   newSession() {
@@ -410,7 +411,7 @@ const input = new Input({
     newDay: () => { panel.actions.newSession(); wakeRender(); },
     panelOpen: () => panel.isOpen,
     pixelsPerUnit: () => cam.ppu,
-    setBrush(b) { store.data.brush = b; store.save(); input.setBrush(b); toolbar.show(input.sel, b); wakeRender(); },
+    setBrush(b) { input.setBrush(b); store.data.brush = input.brushR; store.save(); toolbar.show(input.sel, input.brushR); wakeRender(); },
     zoomBy,
     panBy,
     select,
@@ -424,11 +425,19 @@ scene.add(input.load);
 const toolbar = new Toolbar({
   onTool(id) { audio.unlock(); select(id); },
   onMachine(m) { audio.unlock(); if (!started) { started = true; daylight.start(); } select(m); },
-  onSize() { input.hooks.setBrush(Toolbar.nextSize(input.brushName)); },
+  onSize(v) { input.hooks.setBrush(v); },
   onReset() { audio.unlock(); resetSandbox(); if (audio.ready) audio.tock(); },
   tucked: !!store.data.trayTucked,
   onTuck(v) { store.data.trayTucked = v; store.save(); },
+  // the ground picker: the next kind for the bucket (sand, soil, gravel, clay), and the bucket in hand
+  onGround() { audio.unlock(); setGround((input.bucketMat + 1) % 4, true); select('bucket'); },
 });
+function setGround(g, save) {
+  input.bucketMat = g >= 0 && g < 4 ? g | 0 : 0;
+  if (save) { store.data.ground = input.bucketMat; store.save(); }
+  toolbar.showGround(input.bucketMat);
+}
+setGround(+store.data.ground || 0, false);
 toolbar.setMachines(fleet);
 // iOS sometimes only lets sound start on the finger lifting
 for (const ev of ['pointerup', 'touchend', 'click']) window.addEventListener(ev, () => audio.unlock(), { capture: true });
@@ -467,7 +476,7 @@ function frame(now) {
   busy = extras.update(dt, time) || busy;
   busy = sand.busy() || busy;
   busy = updateRing() || busy;
-  busy = marker.update(input.machine || excavator) || busy;
+  busy = marker.update(input.machine || excavator, fleet) || busy;
   busy = updateSelBox(dt) || busy;
   if ((awakeClock += dt) > 0.5) { awakeClock = 0; toolbar.refreshAwake(); }
   if (terrain.updateMarks(dt)) busy = true;

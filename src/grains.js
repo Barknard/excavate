@@ -10,19 +10,24 @@
 //
 // Public API:
 //   new Grains(sand, particles)    .mesh goes in the scene
-//   fling(x, y, z, vol, moist, n, speed, up, dirx, dirz)  throw n grains outward (toward dir if given)
-//   drop(x, y, z, vol, moist, n, spread)                  let n grains fall from above, a pouring stream
-//   chips(x, y, z, n, moist, speed)                       grains for show only, flicked up
-//   roll(x, z, dirx, dirz, moist)                         one grain for show tumbling down a slope
-//   inFlight()                                            sand still in the air (for tests)
-//   update(dt)                                            returns true while any grain is alive
+//   fling(x, y, z, vol, moist, n, speed, up, dirx, dirz, mat)  throw n grains outward (toward dir if given)
+//   drop(x, y, z, vol, moist, n, spread, mat)                  let n grains fall from above, a pouring stream
+//   chips(x, y, z, n, moist, speed, mat)                       grains for show only, flicked up
+//   roll(x, z, dirx, dirz, moist, mat)                         one grain for show tumbling down a slope
+//   inFlight()                                                 sand still in the air (for tests)
+//   update(dt)                                                 returns true while any grain is alive
+//   mat (optional, last): the kind of ground (index into GROUND in sim.js). It colours and sizes the grains (gravel
+//   comes off as bigger grey stones) and is laid down where real sand lands. Left out: grains take the colour of the
+//   ground they start over, and their sand lands without changing the kind of ground.
 import * as THREE from 'three';
 import { toonGradient } from './toon.js';
+import { GROUND } from './sim.js';
 
 const MAX = 720;
 const DEAD = 0, FLY = 1, ROLL = 2, REST = 3;
 const GRAV = 10.5;
-const DRY = new THREE.Color('#e3c487'), DAMP = new THREE.Color('#b48f58'), SOAKED = new THREE.Color('#94703f');
+// grain colours per kind of ground: dry, damp, soaked
+const GCOL = GROUND.map((g) => g.gcol.map((h) => new THREE.Color(h)));
 const HIDE = new THREE.Matrix4().makeScale(0, 0, 0);
 
 export class Grains {
@@ -49,6 +54,7 @@ export class Grains {
     this.r = new Float32Array(MAX);
     this.vol = new Float32Array(MAX);
     this.moist = new Float32Array(MAX);
+    this.gm = new Int8Array(MAX);          // kind of ground the grain's sand is (-1: lands without changing the ground)
     this.t = new Float32Array(MAX);        // time left in the current state
     this.bounced = new Uint8Array(MAX);
     this.free = new Int32Array(MAX);
@@ -63,25 +69,28 @@ export class Grains {
   rnd(a) { return (Math.random() - 0.5) * a; }
 
   // put sand back softly: a wide, low patch, so a grain's worth of sand never makes a spike
-  deposit(x, z, vol, moist) {
+  deposit(x, z, vol, moist, mat = -1) {
     if (!(vol > 0)) return;
     const s = this.sand, lim = s.size / 2 - 0.05;
     x = Math.max(-lim, Math.min(lim, x)); z = Math.max(-lim, Math.min(lim, z));
     const rc = Math.sqrt(vol / (Math.PI * 0.02));          // cells: peak height about 0.04
-    s.addMound(x, z, Math.min(0.7, Math.max(1.5, rc) * s.dx), vol, moist);
+    s.addMound(x, z, Math.min(0.7, Math.max(1.5, rc) * s.dx), vol, moist, mat);
   }
 
-  colour(i, moist) {
-    const c = this._c, k = Math.max(0, Math.min(1, moist));
-    if (k < 0.5) c.copy(DRY).lerp(DAMP, k / 0.5); else c.copy(DAMP).lerp(SOAKED, (k - 0.5) / 0.5);
-    const j = 1 + this.rnd(0.16);
+  colour(i, moist, g = 0) {
+    const c = this._c, k = Math.max(0, Math.min(1, moist)), C = GCOL[g] || GCOL[0];
+    if (k < 0.5) c.copy(C[0]).lerp(C[1], k / 0.5); else c.copy(C[1]).lerp(C[2], (k - 0.5) / 0.5);
+    const j = 1 + this.rnd(g === 2 ? 0.3 : 0.16);   // gravel stones vary more, light and dark
     c.r *= j; c.g *= j; c.b *= j;
     this.mesh.setColorAt(i, c);
     this.colorsDirty = true;
   }
 
-  spawn(x, y, z, vx, vy, vz, r, vol, moist, state = FLY) {
-    if (!this.nFree) { this.deposit(x, z, vol, moist); return -1; }
+  spawn(x, y, z, vx, vy, vz, r, vol, moist, state = FLY, mat = -1) {
+    if (!this.nFree) { this.deposit(x, z, vol, moist, mat); return -1; }
+    // the kind it is made of (or, for show, the kind of ground it starts over): its colour and size
+    const g = mat >= 0 && mat < GROUND.length ? mat : this.sand.materialAt(x, z);
+    r *= GROUND[g].grain;
     const i = this.free[--this.nFree];
     this.alive++;
     if (i > this.hi) this.hi = i;
@@ -96,14 +105,15 @@ export class Grains {
     this.r[i] = r; this.vol[i] = vol; this.moist[i] = moist;
     this.bounced[i] = 0;
     this.t[i] = state === ROLL ? 0.5 + Math.random() * 0.6 : 3;
-    this.colour(i, moist);
+    this.gm[i] = mat >= 0 && mat < GROUND.length ? mat : -1;
+    this.colour(i, moist, g);
     return i;
   }
 
   // damp sand comes off in bigger clumps than dry sand
   size(moist) { return (0.065 + Math.random() * 0.06) * (1 + Math.min(1, moist) * 0.45); }
 
-  fling(x, y, z, vol, moist, n, speed = 2, up = 3, dirx = 0, dirz = 0) {
+  fling(x, y, z, vol, moist, n, speed = 2, up = 3, dirx = 0, dirz = 0, mat = -1) {
     n = Math.max(1, Math.round(n));
     const each = vol > 0 ? vol / n : 0, aimed = dirx || dirz;
     for (let k = 0; k < n; k++) {
@@ -111,26 +121,26 @@ export class Grains {
       if (aimed) { const a = Math.atan2(dirz, dirx) + this.rnd(1.6); cx = Math.cos(a); cz = Math.sin(a); }
       else { const a = Math.random() * 6.283; cx = Math.cos(a); cz = Math.sin(a); }
       const sp = speed * (0.45 + Math.random() * 0.8);
-      this.spawn(x + this.rnd(0.2), y + 0.05 + Math.random() * 0.1, z + this.rnd(0.2), cx * sp, up * (0.55 + Math.random() * 0.6), cz * sp, this.size(moist), each, moist);
+      this.spawn(x + this.rnd(0.2), y + 0.05 + Math.random() * 0.1, z + this.rnd(0.2), cx * sp, up * (0.55 + Math.random() * 0.6), cz * sp, this.size(moist), each, moist, FLY, mat);
     }
   }
 
-  drop(x, y, z, vol, moist, n, spread = 0.4) {
+  drop(x, y, z, vol, moist, n, spread = 0.4, mat = -1) {
     n = Math.max(1, Math.round(n));
     const each = vol > 0 ? vol / n : 0;
     for (let k = 0; k < n; k++) {
       // staggered heights, so a pour arrives as a stream rather than all at once
-      this.spawn(x + this.rnd(spread), y + Math.random() * 0.5, z + this.rnd(spread), this.rnd(0.5), -0.3 - Math.random() * 0.8, this.rnd(0.5), this.size(moist), each, moist);
+      this.spawn(x + this.rnd(spread), y + Math.random() * 0.5, z + this.rnd(spread), this.rnd(0.5), -0.3 - Math.random() * 0.8, this.rnd(0.5), this.size(moist), each, moist, FLY, mat);
     }
   }
 
-  chips(x, y, z, n, moist = 0.2, speed = 1.6) { this.fling(x, y, z, 0, moist, n, speed, 2.6); }
+  chips(x, y, z, n, moist = 0.2, speed = 1.6, mat = -1) { this.fling(x, y, z, 0, moist, n, speed, 2.6, 0, 0, mat); }
 
-  roll(x, z, dirx, dirz, moist = 0.2) {
+  roll(x, z, dirx, dirz, moist = 0.2, mat = -1) {
     const s = this.sand;
     if (!s.inside(x, z, 0.1) || this.nFree < MAX * 0.25) return;
     const r = this.size(moist) * 0.9;
-    this.spawn(x, s.heightAt(x, z) + r, z, dirx * 1.1, 0, dirz * 1.1, r, 0, moist, ROLL);
+    this.spawn(x, s.heightAt(x, z) + r, z, dirx * 1.1, 0, dirz * 1.1, r, 0, moist, ROLL, mat);
   }
 
   clear() {
@@ -156,7 +166,7 @@ export class Grains {
   land(i, x, g, z) {
     const s = this.sand, i3 = i * 3;
     const wet = s.inside(x, z) ? s.sample(s.w, x, z) : 0;
-    this.deposit(x, z, this.vol[i], wet > 0.02 ? 1 : this.moist[i]);
+    this.deposit(x, z, this.vol[i], wet > 0.02 ? 1 : this.moist[i], this.gm[i]);
     this.vol[i] = 0;
     if (wet > 0.02) {   // plop into the water: a small splash, then it sinks out of sight
       if (Math.random() < 0.35) this.particles.splash({ x, y: g + wet, z }, 2);
@@ -209,7 +219,7 @@ export class Grains {
             y = P[i3 + 1];
           }
         }
-        if ((this.t[i] -= dt) <= 0 && this.st[i] === FLY) { this.deposit(x, z, this.vol[i], this.moist[i]); this.vol[i] = 0; this.kill(i); continue; }
+        if ((this.t[i] -= dt) <= 0 && this.st[i] === FLY) { this.deposit(x, z, this.vol[i], this.moist[i], this.gm[i]); this.vol[i] = 0; this.kill(i); continue; }
       } else if (st === ROLL) {
         // roll down the slope: gravity along the ground, a lot of rolling friction
         const gx = (s.heightAt(x + e, z) - s.heightAt(x - e, z)) / (2 * e);

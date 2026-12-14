@@ -1,8 +1,12 @@
 // Orange spray-paint marks on the sand, like a real site:
 // - an X on every spot the digger has been told to dig and has not reached yet
-// - an outline (and a faint fill) around an area that was marked for digging out
+// - painted work areas (paint.js): the patch a finger is spraying, and each machine's area until it is worked
+// - (older) an outline and a faint fill around an outlined area
+// - a dotted link between two machines for a moment when one calls the other to help
 // Everything hugs the sand surface and follows it as the sand moves.
 import * as THREE from 'three';
+import { PaintLayer } from './paint.js';
+import { tickAreas } from './team.js';
 
 const ORANGE = 0xff7a1a;
 const MAX_X = 24;
@@ -27,6 +31,8 @@ export class Marker {
     this.line.frustumCulled = this.fill.frustumCulled = false;
     this.line.visible = this.fill.visible = false;
     this.group.add(this.fill, this.line);
+    this.paint = new PaintLayer(sand);
+    this.group.add(this.paint.group);
     this.points = [];      // outline being drawn or kept (world x,z)
     this.closed = false;
     this.m = new THREE.Matrix4();
@@ -46,7 +52,8 @@ export class Marker {
     this.rebuild();
     return true;
   }
-  cancel() { this.points = []; this.closed = false; this.rebuild(); }
+  cancel() { this.points = []; this.closed = false; this.rebuild(); if (this.paint) this.paint.cancel(); }
+  link(a, b) { this.paint.link(a, b); }
 
   // close the outline; returns { polygon, spots } or null if it is too small to mean anything
   finish() {
@@ -108,10 +115,12 @@ export class Marker {
   }
 
   // ---------- X marks for waiting orders ----------
-  update(excavator) {
+  update(excavator, fleet) {
     let changed = false;
-    const list = excavator.orders.filter((o) => !o.area).slice(0, MAX_X);
-    if (excavator.target && excavator.target.order && !excavator.target.area && excavator.state !== 'digging') list.unshift(excavator.target);
+    if (fleet) { tickAreas(fleet); if (this.paint.update(fleet)) changed = true; }
+    // a helper's own scoops (for a friend) get no X: only the child's taps do
+    const list = excavator.orders.filter((o) => !o.area && !o.help).slice(0, MAX_X);
+    if (excavator.target && excavator.target.order && !excavator.target.area && !excavator.target.help && excavator.state !== 'digging') list.unshift(excavator.target);
     const key = list.map((o) => o.x.toFixed(2) + ',' + o.z.toFixed(2)).join(';');
     const sandMoved = this.sand.frame - this.lastFrame > 20 && (excavator.state === 'digging' || this.sand.busy());
     if (key !== this.xKey || sandMoved) {

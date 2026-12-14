@@ -8,7 +8,8 @@
 //   - Water: hold or drag to pour water; it runs downhill into holes and trenches.
 //  A machine
 //   - tap the sand: the machine goes there and does its job (taps queue up, orange X marks)
-//   - drag: draw an outline; let go and the machine works the whole area. A short line becomes a row of stops.
+//   - drag: spray a fat stroke of orange marking paint; let go and the machine works exactly the painted patch
+//     (painting again while it works adds to the patch). A tiny wobble of a stroke is just one stop.
 //  Anywhere
 //   - tap a machine: select it (and wake it). Tap it again for a friendly rev.
 //   - two fingers: pinch to zoom, drag to look around. Mouse: wheel zooms, right or middle drag looks around,
@@ -19,6 +20,8 @@
 // Palms and the bottom edge (where iPad gestures live) are ignored.
 import * as THREE from 'three';
 import { cursorFor, machineCursorId } from './cursors.js';
+import { GROUND } from './sim.js';
+import { PAINT_R } from './region.js';
 
 // hand tool sizes (world units of radius). The default is L: a big shovel.
 export const BRUSHES = { S: 0.3, M: 0.5, L: 0.8, XL: 1.3 };
@@ -28,6 +31,8 @@ export const TOOLS = ['shovel', 'push', 'bucket', 'water'];
 const COMBO = ['R', 'L', 'R', 'L'], COMBO_GAP = 1500;
 const TAP_MS = 450, TAP_PX = 12, HOLD_MS = 2000, CORNER_PX = 140, EDGE_PX = 34, PALM_PX = 75;
 const SAND_COLOR = new THREE.Color(0xe3c286), WET_COLOR = new THREE.Color(0xb08f5c);
+// the shovel's load, dry and wet, for each kind of ground (sand, soil, gravel, clay)
+const LOAD_COLOR = GROUND.map((g, q) => q === 0 ? [SAND_COLOR, WET_COLOR] : [new THREE.Color(g.gcol[0]), new THREE.Color(g.gcol[2])]);
 
 export class Input {
   constructor({ canvas, camera, sand, fleet, scenery, audio, marker, particles, hooks }) {
@@ -48,6 +53,8 @@ export class Input {
     this.keys = new Set();
     // the shovel's load
     this.carry = 0; this.carryMoist = 0; this.carryAt = null;
+    // kind of ground on the shovel, and the kind the bucket pours (0 sand, 1 soil, 2 gravel, 3 clay)
+    this.carryMat = 0; this.bucketMat = 0; this.carryK = new Float32Array(4);
     this.load = this.makeLoad();
     this.updateCursor(null);
     const opt = { passive: false };
@@ -63,8 +70,7 @@ export class Input {
       const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
       if (k === 'p') hooks.openParent();
       if (k === '[' || k === ']') {
-        const i = Math.max(0, Math.min(SIZES.length - 1, SIZES.indexOf(this.brushName) + (k === ']' ? 1 : -1)));
-        hooks.setBrush(SIZES[i]);
+        hooks.setBrush(Math.max(0.25, Math.min(1.6, this.brushR * (k === ']' ? 1.25 : 0.8))));
       }
       if (k === '+' || k === '=') hooks.zoomBy(1 / 1.2);
       if (k === '-' || k === '_') hooks.zoomBy(1.2);
@@ -137,8 +143,12 @@ export class Input {
     return best;
   }
 
-  setBrush(name) { if (BRUSHES[name]) this.brushName = name; }
-  get brushR() { return BRUSHES[this.brushName]; }
+  // the brush is a radius in world units (the slider); old saves and keys may still name a size (S, M, L, XL)
+  setBrush(v) {
+    if (typeof v === 'string' && BRUSHES[v]) { this.brushName = v; this.brushVal = BRUSHES[v]; return; }
+    const r = +v; if (r > 0) { this.brushVal = Math.max(0.25, Math.min(1.6, r)); this.brushName = this.brushVal; }
+  }
+  get brushR() { return this.brushVal || BRUSHES[this.brushName] || 0.8; }
   get tool() { return typeof this.sel === 'string' ? this.sel : null; }
   get machine() { return typeof this.sel === 'string' ? null : this.sel; }
 
@@ -229,12 +239,14 @@ export class Input {
     if (!w || !this.sand.inside(w.x, w.z, 0.05)) { p.cur = null; return; }
     p.cur = w;
     if (p.mode === 'machine') {
-      if (!this.marker.points.length || this.marker.closed) {
+      // paint the work patch: a fat stroke of orange marking paint, about as wide as the machine works
+      const P = this.marker.paint;
+      if (!P.painting) {
         const w0 = this.worldAt(p.x0, p.y0);
-        this.marker.begin(w0 && this.sand.inside(w0.x, w0.z, 0.05) ? w0 : w);
+        P.begin(w0 && this.sand.inside(w0.x, w0.z, 0.05) ? w0 : w, this.paintR());
         this.audio.tock();
       }
-      if (this.marker.add(w)) this.fingerLevel = Math.min(1, this.fingerLevel + 0.15);
+      if (P.to(w)) this.fingerLevel = Math.min(1, this.fingerLevel + 0.15);
       return;
     }
     if (!p.last) { p.last = w.clone(); if (p.mode === 'push') p.blade = Math.max(0, this.sand.heightAt(w.x, w.z) - this.brushR * 0.3); return; }
@@ -305,24 +317,29 @@ export class Input {
   }
 
   // ---------- machines ----------
+  // paint brush radius: about the machine's working width, a bit fatter when zoomed far out so a finger still covers ground
+  paintR() {
+    // the brush slider scales it too: the middle of the slider is the machine's own width
+    const m = this.machine, base = ((m && PAINT_R[m.kind]) || 1.1) * Math.max(0.55, Math.min(1.9, this.brushR / 0.8));
+    const ppu = this.hooks.pixelsPerUnit ? this.hooks.pixelsPerUnit() : 0;
+    return ppu > 0 ? Math.max(base, Math.min(base * 2.2, 26 / ppu)) : base;
+  }
   machineUp(p, quick) {
     const m = this.machine;
     if (!m) return;
-    const pts = this.marker.closed ? [] : this.marker.points.slice();
-    if (pts.length > 1) {
-      const res = this.marker.finish();
-      if (res && m.workArea(res.polygon)) { this.audio.tock(); this.hooks.commanded(m); return; }
-      this.marker.cancel();
-      // too thin to be an area: a row of stops along the line, about 3 units apart
-      const stops = [];
-      let acc = 3;
-      for (let k = 1; k < pts.length; k++) {
-        acc += Math.hypot(pts[k].x - pts[k - 1].x, pts[k].z - pts[k - 1].z);
-        if (acc >= 3 || k === pts.length - 1) { stops.push(pts[k]); acc = 0; }
+    const P = this.marker.paint;
+    const s = P.painting ? P.end() : null;
+    if (s) {
+      // a real stroke: the painted patch is handed to the machine, which works exactly those cells
+      if (s.len >= Math.max(0.9, s.r * 1.1) && m.workArea(s.region)) {
+        if (m.area !== s.region) P.forget(s.region);   // joined an area it is already working: that one shows it
+        this.audio.tock(); this.hooks.commanded(m); return;
       }
-      let any = false;
-      for (const s of stops.slice(0, 8)) any = m.command(new THREE.Vector3(s.x, 0, s.z)) || any;
-      if (any) { this.audio.tock(); this.hooks.commanded(m); }
+      P.drop(s.region);
+      // a tiny stroke (a wobbly tap): one stop where the finger lifted
+      const e = s.pts[s.pts.length - 1], w = new THREE.Vector3(e.x, this.sand.heightAt(e.x, e.z), e.z);
+      this.particles.tapPuff(w);
+      if (m.command(w)) this.hooks.commanded(m);
       return;
     }
     if (!p.cur) { if (quick) this.tapScenery(p.x, p.y); return; }
@@ -344,10 +361,11 @@ export class Input {
       // a quarter of the bite flies off the shovel as big grains that land around the hole
       const fly = got * 0.25, keep = got - fly;
       this.carryMoist = (this.carryMoist * this.carry + mo.v * keep) / (this.carry + keep);
+      this.carryKind(mo.mat, keep);
       this.carry += keep;
       this.carryAt = w.clone();
-      this.particles.spill({ x: w.x, y: ground + 0.1, z: w.z }, fly, mo.v, 10 + Math.round(r * 8), 1.6 + r, 3.2);
-      this.particles.spray({ x: w.x, y: ground, z: w.z }, 3 + Math.round(r * 2));
+      this.particles.spill({ x: w.x, y: ground + 0.1, z: w.z }, fly, mo.v, 10 + Math.round(r * 8), 1.6 + r, 3.2, 0, 0, mo.mat);
+      this.particles.spray({ x: w.x, y: ground, z: w.z }, 3 + Math.round(r * 2), mo.mat);
       if (mo.v < 0.5) this.particles.dust({ x: w.x, y: ground, z: w.z }, 1);
       this.scrapeLevel = 1;
       this.chunk(0.07);
@@ -366,9 +384,10 @@ export class Input {
         // dragging the shovel throws a little of the sand up beside the furrow
         const fly = Math.random() < 0.5 ? got * 0.15 : 0, keep = got - fly;
         this.carryMoist = (this.carryMoist * this.carry + mo.v * keep) / (this.carry + keep);
+        this.carryKind(mo.mat, keep);
         this.carry += keep;
         this.scrapeLevel = Math.min(1, this.scrapeLevel + 0.4);
-        if (fly > 0) this.particles.spill({ x: w.x, y: ground + 0.08, z: w.z }, fly, mo.v, 3, 1.4, 2.6);
+        if (fly > 0) this.particles.spill({ x: w.x, y: ground + 0.08, z: w.z }, fly, mo.v, 3, 1.4, 2.6, 0, 0, mo.mat);
       }
     }
     this.carryAt = w.clone();
@@ -380,12 +399,12 @@ export class Input {
     const r = this.brushR;
     const g = this.sand.heightAt(w.x, w.z);
     // most lands at once; the rest pours down as a stream of grains that piles on top
-    const fall = this.carry * 0.4;
-    this.sand.addMound(w.x, w.z, r * 0.95, this.carry - fall, this.carryMoist);
-    this.particles.drop({ x: w.x, y: g + 0.7, z: w.z }, fall, this.carryMoist, 16 + Math.round(r * 10), r * 0.9);
-    this.particles.pour({ x: w.x, y: g + 0.6, z: w.z }, g, 4 + Math.round(r * 3), this.carryMoist);
-    if (this.carryMoist < 0.5) this.particles.dust({ x: w.x, y: g, z: w.z }, 2);
-    this.carry = 0; this.carryAt = null;
+    const fall = this.carry * 0.4, k = this.carryMat;
+    this.sand.addMound(w.x, w.z, r * 0.95, this.carry - fall, this.carryMoist, k);
+    this.particles.drop({ x: w.x, y: g + 0.7, z: w.z }, fall, this.carryMoist, 16 + Math.round(r * 10), r * 0.9, k);
+    this.particles.pour({ x: w.x, y: g + 0.6, z: w.z }, g, 4 + Math.round(r * 3), this.carryMoist, k);
+    if (this.carryMoist < 0.5 && k !== 2) this.particles.dust({ x: w.x, y: g, z: w.z }, 2);
+    this.carry = 0; this.carryAt = null; this.carryK.fill(0);
     this.pourLevel = 1;
     this.chunk(0.1);
     this.hooks.wake();
@@ -398,7 +417,7 @@ export class Input {
     const dirx = (w.x - a.x) / len, dirz = (w.z - a.z) / len;
     const steps = Math.max(1, Math.ceil(len / (s.dx * 1.2)));
     const mo = { v: 0 };
-    let moved = 0;
+    let moved = 0, kind = 0;
     for (let k = 1; k <= steps; k++) {
       const t = k / steps, x = a.x + (w.x - a.x) * t, z = a.z + (w.z - a.z) * t;
       if (!s.inside(x, z)) continue;
@@ -407,10 +426,10 @@ export class Input {
       p.blade = Math.min(p.blade + (len / steps) * 0.12, Math.max(0, g - r * 0.25));
       const got = s.cutBelow(x, z, r, p.blade, 1e9, mo);
       if (got <= 0) continue;
-      moved += got;
+      moved += got; kind = mo.mat;
       const fx = x + dirx * r * 1.15, fz = z + dirz * r * 1.15;
-      if (s.inside(fx, fz)) s.addMound(fx, fz, r * 0.85, got, mo.v);
-      else s.addMound(x, z, r * 0.85, got, mo.v);   // at the wall the sand piles up against it
+      if (s.inside(fx, fz)) s.addMound(fx, fz, r * 0.85, got, mo.v, kind);
+      else s.addMound(x, z, r * 0.85, got, mo.v, kind);   // at the wall the sand piles up against it
     }
     if (moved > 0) {
       this.scrapeLevel = Math.min(1, this.scrapeLevel + Math.min(0.6, moved * 0.01));
@@ -418,21 +437,29 @@ export class Input {
         // grains tumble off the top of the pile in front of the blade
         const fx = w.x + dirx * r * 1.2, fz = w.z + dirz * r * 1.2, gy = s.inside(fx, fz) ? s.heightAt(fx, fz) : 0;
         const side = (Math.random() - 0.5) * r * 1.4;
-        for (let q = 0; q < 2; q++) this.particles.grains.roll(fx - dirz * side + (Math.random() - 0.5) * 0.3, fz + dirx * side + (Math.random() - 0.5) * 0.3, dirx * 1.4, dirz * 1.4, mo.v);
-        this.particles.grains.fling(fx, gy + 0.1, fz, 0, mo.v, 2, 1.2, 2, dirx, dirz);
-        if (mo.v < 0.45) this.particles.dust({ x: fx, y: gy, z: fz }, 1);
+        for (let q = 0; q < 2; q++) this.particles.grains.roll(fx - dirz * side + (Math.random() - 0.5) * 0.3, fz + dirx * side + (Math.random() - 0.5) * 0.3, dirx * 1.4, dirz * 1.4, mo.v, kind);
+        this.particles.grains.fling(fx, gy + 0.1, fz, 0, mo.v, 2, 1.2, 2, dirx, dirz, kind);
+        if (mo.v < 0.45 && kind !== 2) this.particles.dust({ x: fx, y: gy, z: fz }, 1);
       }
     }
     this.hooks.wake();
   }
 
+  // count what went onto the shovel by kind; the load is whatever most of it is
+  carryKind(k, vol) {
+    const t = this.carryK;
+    if (this.carry <= 0) { t.fill(0); this.carryMat = k; }
+    t[k] += vol;
+    if (t[k] > t[this.carryMat]) this.carryMat = k;
+  }
+
   pourSand(w, vol) {
-    const r = this.brushR, g = this.sand.heightAt(w.x, w.z);
+    const r = this.brushR, g = this.sand.heightAt(w.x, w.z), k = this.bucketMat;
     // more than half of it pours down as grains and piles up where they land
     const fall = vol * 0.6;
-    this.sand.addMound(w.x, w.z, r * 0.85, vol - fall, 0.25);
-    this.particles.drop({ x: w.x, y: g + 1.0, z: w.z }, fall, 0.25, 3 + Math.round(r * 3), r * 0.8);
-    if (Math.random() < 0.4) this.particles.pour({ x: w.x, y: g + 0.9, z: w.z }, g, 2, 0.25);
+    this.sand.addMound(w.x, w.z, r * 0.85, vol - fall, 0.25, k);
+    this.particles.drop({ x: w.x, y: g + 1.0, z: w.z }, fall, 0.25, 3 + Math.round(r * 3), r * 0.8, k);
+    if (Math.random() < 0.4) this.particles.pour({ x: w.x, y: g + 0.9, z: w.z }, g, 2, 0.25, k);
     this.pourLevel = Math.min(1, this.pourLevel + 0.3);
     this.hooks.wake();
   }
@@ -441,12 +468,12 @@ export class Input {
 
   tower(w) {
     // a bucket of damp sand turned upside down: a steep little tower that slumps a bit
-    const r = this.brushR * 0.8, v = Math.PI * r * r * r * 1.4 / this.dx2;
-    this.sand.addMound(w.x, w.z, r, v * 0.5, 0.85);
-    this.sand.addMound(w.x, w.z, r * 0.7, v * 0.3, 0.85);
-    this.sand.addMound(w.x, w.z, r * 0.45, v * 0.2, 0.85);
+    const r = this.brushR * 0.8, v = Math.PI * r * r * r * 1.4 / this.dx2, k = this.bucketMat;
+    this.sand.addMound(w.x, w.z, r, v * 0.5, 0.85, k);
+    this.sand.addMound(w.x, w.z, r * 0.7, v * 0.3, 0.85, k);
+    this.sand.addMound(w.x, w.z, r * 0.45, v * 0.2, 0.85, k);
     const g = this.sand.heightAt(w.x, w.z);
-    this.particles.trickle({ x: w.x, y: g, z: w.z }, 5);
+    this.particles.trickle({ x: w.x, y: g, z: w.z }, 5, k);
     this.chunk(0.12);
     this.hooks.wake();
   }
@@ -495,7 +522,8 @@ export class Input {
     m.visible = true;
     m.scale.setScalar(size);
     m.position.set(a.x, g + 0.35 + size * 0.5 + Math.sin(time * 2.2) * 0.04, a.z);
-    m.material.color.copy(SAND_COLOR).lerp(WET_COLOR, Math.min(1, this.carryMoist * 1.3));
+    const lc = LOAD_COLOR[this.carryMat] || LOAD_COLOR[0];
+    m.material.color.copy(lc[0]).lerp(lc[1], Math.min(1, this.carryMoist * 1.3));
     return true;
   }
 

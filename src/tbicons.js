@@ -198,6 +198,39 @@ export const TRAY = {
     <path d="M32 24.5 L34.2 29.6 L39.6 30.1 L35.5 33.7 L36.8 39 L32 36.2 L27.2 39 L28.5 33.7 L24.4 30.1 L29.8 29.6 Z" fill="${Y}" stroke-width="1.8"/>`),
 };
 
+// ---------------------------------------------------------------- kinds of ground
+// The ground picker shows a heap of the kind the bucket pours (0 sand, 1 soil, 2 gravel, 3 clay), with four
+// little dots underneath, the chosen one big, so it reads as "one of four" even before anyone can read.
+export const GROUND_COLORS = [['#e8c58a', '#c99d5a'], ['#8a5a3a', '#5e3a22'], ['#b8b3aa', '#7f7b75'], ['#e08a55', '#b0582e']];
+const HEAP = 'M4 52 Q10 33 22 29 Q32 24 42 29 Q54 33 60 52 Z';
+const dots = (k) => GROUND_COLORS.map(([c], q) => `<circle cx="${17 + q * 10}" cy="58.5" r="${q === k ? 4.4 : 2.6}" fill="${c}" stroke-width="${q === k ? 2 : 1.4}"/>`).join('');
+const HEAPS = [
+  // sand: a smooth soft heap with a few grains
+  `<path d="${HEAP}" fill="#e8c58a"/><path d="M14 40 Q20 33 28 31" fill="none" stroke="#fff3d6" stroke-width="2.4"/>
+   <circle cx="30" cy="40" r="1.4" fill="#c99d5a" stroke="none"/><circle cx="42" cy="44" r="1.2" fill="#c99d5a" stroke="none"/><circle cx="21" cy="47" r="1.2" fill="#c99d5a" stroke="none"/>`,
+  // soil: dark crumbly earth with clods and a little sprout
+  `<path d="M32 28 Q32 20 33 14" fill="none" stroke="#3f8a2c" stroke-width="2.6"/>
+   <path d="M33 18 Q40 10 46 14 Q41 21 33 18 Z" fill="#6cc04a" stroke-width="1.8"/><path d="M32 21 Q25 14 20 18 Q25 24 32 21 Z" fill="#6cc04a" stroke-width="1.8"/>
+   <path d="${HEAP}" fill="#8a5a3a"/>
+   <circle cx="20" cy="43" r="3.2" fill="#6b4329" stroke-width="1.4"/><circle cx="36" cy="38" r="2.8" fill="#6b4329" stroke-width="1.4"/>
+   <circle cx="46" cy="46" r="3" fill="#6b4329" stroke-width="1.4"/><circle cx="29" cy="48" r="2" fill="#a87a55" stroke="none"/><circle cx="41" cy="33" r="1.5" fill="#a87a55" stroke="none"/>`,
+  // gravel: a pile of round grey pebbles
+  `<path d="${HEAP}" fill="#9a958d"/>
+   <ellipse cx="13" cy="47" rx="5.5" ry="4.2" fill="#c9c4ba" stroke-width="1.8"/><ellipse cx="25" cy="47" rx="6" ry="4.6" fill="#a9a49b" stroke-width="1.8"/>
+   <ellipse cx="38" cy="47.5" rx="5.6" ry="4.3" fill="#d4cfc5" stroke-width="1.8"/><ellipse cx="51" cy="47" rx="5.4" ry="4.2" fill="#b3aea4" stroke-width="1.8"/>
+   <ellipse cx="19" cy="38" rx="5.4" ry="4.2" fill="#b8b3aa" stroke-width="1.8"/><ellipse cx="32" cy="38.5" rx="6" ry="4.5" fill="#cdc8be" stroke-width="1.8"/>
+   <ellipse cx="45" cy="38" rx="5.4" ry="4.2" fill="#a29d94" stroke-width="1.8"/><ellipse cx="26" cy="30" rx="5" ry="3.9" fill="#d8d3c9" stroke-width="1.8"/>
+   <ellipse cx="38" cy="30" rx="5" ry="3.9" fill="#aaa59c" stroke-width="1.8"/>
+   <path d="M30 36.5 L33 36" stroke="#ffffff" stroke-width="1.4"/><path d="M17 36 L20 35.5" stroke="#ffffff" stroke-width="1.4"/>`,
+  // clay: a smooth, shiny orange lump with a finger poke
+  `<path d="${HEAP}" fill="#e08a55"/><path d="M13 42 Q19 32 29 30" fill="none" stroke="#f8c29a" stroke-width="3"/>
+   <ellipse cx="38" cy="40" rx="4.2" ry="2.6" fill="#b0582e" stroke-width="1.6"/>
+   <path d="M20 48 Q32 45 46 48" fill="none" stroke="#c46a3c" stroke-width="1.6"/>`,
+];
+export const GROUND_ICONS = HEAPS.map((h, k) => wrap(h + dots(k)));
+// the bucket full of the chosen kind
+export const bucketIcon = (k) => { const [c, d] = GROUND_COLORS[k] || GROUND_COLORS[0]; return TRAY.bucket.split(SAND).join(c).split(SANDD).join(d); };
+
 // a toolbox with a chevron, for the hide-away handle
 export const HANDLE = wrap(`
   <path d="M22 16 L22 11 Q22 8 25 8 L39 8 Q42 8 42 11 L42 16" fill="none" stroke-width="3.4"/>

@@ -1,7 +1,8 @@
 // The tool tray along the bottom: four hand tools, the tool size, a hold-to-reset button, and one button for every
 // machine, with big buttons for small fingers. A round handle at the bottom left tucks the tray away and brings it back.
 // Tapping a machine button selects it and brings the camera to it; tapping a machine in the world does the same.
-import { TRAY, HANDLE, HANDLE_UP } from './tbicons.js';
+// Beside the bucket sits the ground picker: each tap moves on to the next kind the bucket pours (sand, soil, gravel, clay).
+import { TRAY, HANDLE, HANDLE_UP, GROUND_ICONS, GROUND_COLORS, bucketIcon } from './tbicons.js';
 const src = (svg) => 'data:image/svg+xml,' + encodeURIComponent(svg);
 
 const CSS = `
@@ -28,6 +29,7 @@ const CSS = `
 #tools button.t-push{--c:#ffb3a6;--d:#d65a4a}
 #tools button.t-bucket{--c:#b8e59a;--d:#5ea53f}
 #tools button.t-water{--c:#aedcf8;--d:#3f8fc4}
+#tools button.ground{--c:#fff3d6;--d:#c99d5a}
 #tools button.size{--c:#dcc8f6;--d:#9273c4}
 #tools button.on{--c:#ffd84d;--d:#d48a06;outline:4px solid #fff;outline-offset:3px}
 #tools button.on img{animation:tb-bob 1.8s ease-in-out infinite}
@@ -35,7 +37,18 @@ const CSS = `
 @media (prefers-reduced-motion:reduce){#tools button.on img{animation:none}}
 @media (hover:hover){#tools button:hover img{transform:scale(1.18) rotate(-4deg)}}
 #tools .sep{width:4px;height:56px;border-radius:3px;background:repeating-linear-gradient(#2a2118 0 6px,transparent 6px 11px);opacity:.35;margin:0 2px;flex:0 0 auto}
-#tools .size i{display:block;border-radius:50%;background:radial-gradient(circle at 35% 35%,#f3d9a8,#c99d5a);border:2.5px solid #2a2118;position:relative;z-index:1}
+#tools .sizer{flex:0 0 auto;width:178px;height:70px;box-sizing:border-box;border-radius:22px;border:3px solid #2a2118;background:#dcc8f6;
+  box-shadow:0 6px 0 #9273c4,0 6px 0 3px #2a2118;margin-bottom:6px;display:flex;align-items:center;padding:0 12px;position:relative}
+#tools .sizer::before{content:"";position:absolute;left:20px;right:20px;top:50%;height:22px;margin-top:-11px;background:#2a2118;opacity:.22;
+  clip-path:polygon(0 42%,100% 0,100% 100%,0 58%);border-radius:6px;pointer-events:none}
+#tools .sizer input{-webkit-appearance:none;appearance:none;width:100%;height:60px;margin:0;background:transparent;touch-action:none;cursor:pointer;position:relative;z-index:1}
+#tools .sizer input:focus{outline:none}
+#tools .sizer input::-webkit-slider-runnable-track{height:60px;background:transparent}
+#tools .sizer input::-moz-range-track{height:60px;background:transparent}
+#tools .sizer input::-webkit-slider-thumb{-webkit-appearance:none;width:var(--k,40px);height:var(--k,40px);margin-top:calc((60px - var(--k,40px)) / 2);border-radius:50%;
+  background:radial-gradient(circle at 35% 32%,#fbe6bd,#d6a965 60%,#b98a46);border:3px solid #2a2118;box-shadow:0 3px 0 #2a2118}
+#tools .sizer input::-moz-range-thumb{width:var(--k,40px);height:var(--k,40px);border-radius:50%;box-sizing:border-box;
+  background:radial-gradient(circle at 35% 32%,#fbe6bd,#d6a965 60%,#b98a46);border:3px solid #2a2118;box-shadow:0 3px 0 #2a2118}
 #tools .machines{display:flex;gap:10px;overflow-x:auto;scrollbar-width:none;max-width:100%;padding:2px 2px 0}
 #tools .machines::-webkit-scrollbar{display:none}
 #tools .machines button{width:70px;height:70px}
@@ -66,7 +79,10 @@ const CSS = `
   #tools button img{width:44px;height:44px}
   #tools .machines button img{width:46px;height:46px}
   #tools .sep{height:42px}
-  #tools .size i{transform:scale(.75)}
+  #tools .sizer{width:138px;height:54px;border-radius:17px;padding:0 8px;margin-bottom:5px;box-shadow:0 4px 0 #9273c4,0 4px 0 2.5px #2a2118}
+  #tools .sizer input{height:50px}
+  #tools .sizer input::-webkit-slider-runnable-track{height:50px}
+  #tools .sizer input::-webkit-slider-thumb{width:calc(var(--k,40px) * .8);height:calc(var(--k,40px) * .8);margin-top:calc((50px - var(--k,40px) * .8) / 2)}
   #tools button.on{outline-width:3px;outline-offset:2px}
   #toolsHandle{left:calc(env(safe-area-inset-left,0px) + 8px);bottom:calc(env(safe-area-inset-bottom,0px) + 13px);width:58px;height:58px;border-width:3px}
   #toolsHandle img{width:42px;height:42px}
@@ -82,26 +98,41 @@ const CSS = `
 const HOLD = 1.2;   // seconds to hold the reset button, so a stray toddler tap never wipes the sandbox
 
 const TOOLS = [['shovel', 'Shovel: drag to scoop up sand, let go to drop it'], ['push', 'Push: drag to shove sand along'],
-  ['bucket', 'Bucket: drag to pour new sand, tap for a sand tower'], ['water', 'Water: drag or hold to pour water']];
+  ['bucket', 'Bucket: drag to pour new ground, tap for a tower'], ['water', 'Water: drag or hold to pour water']];
 const SIZES = ['S', 'M', 'L', 'XL'];
+const GROUND_TIPS = ['Sand', 'Soil', 'Gravel', 'Clay'].map((n) => `Bucket ground: ${n} (tap for the next one)`);
 
 export class Toolbar {
-  constructor({ onTool, onMachine, onSize, onReset, tucked = false, onTuck }) {
+  // onGround(): the ground picker was tapped (the caller picks the next kind and calls showGround)
+  constructor({ onTool, onMachine, onSize, onReset, tucked = false, onTuck, onGround }) {
     const st = document.createElement('style'); st.textContent = CSS; document.head.appendChild(st);
     this.el = document.createElement('div'); this.el.id = 'tools';
     this.tip = document.createElement('div'); this.tip.className = 'tooltip-excavate';
-    // row 1: hand tools, size, reset. Row 2: every machine (scrolls sideways if the screen is narrow)
+    // row 1: hand tools (with the ground picker beside the bucket), size, reset. Row 2: every machine (scrolls sideways if the screen is narrow)
     const row1 = document.createElement('div'); row1.className = 'row'; this.el.appendChild(row1);
     this.buttons = new Map();
+    this.ground = -1; this.groundBtn = null;
     for (const [id, tip] of TOOLS) {
       const b = this.button(TRAY[id], tip, () => onTool(id));
       b.classList.add('t-' + id);
       this.buttons.set(id, b); row1.appendChild(b);
+      if (id === 'bucket' && onGround) {
+        const g = this.groundBtn = this.button(GROUND_ICONS[0], () => GROUND_TIPS[Math.max(0, this.ground)], () => onGround());
+        g.classList.add('ground');
+        g.setAttribute('aria-label', 'Pick the ground the bucket pours');
+        row1.appendChild(g);
+      }
     }
-    this.sizeBtn = document.createElement('button'); this.sizeBtn.className = 'size';
-    this.sizeBtn.addEventListener('click', () => onSize());
-    this.hover(this.sizeBtn, 'Tool size ([ and ] keys)');
-    row1.appendChild(this.sizeBtn);
+    // the brush size: a chunky slider from a fine line to a big sweep (the ball grows as it slides). It sets the hand tools
+    // and how wide a machine's paint stroke is.
+    const sz = this.sizer = document.createElement('div'); sz.className = 'sizer';
+    const r = this.sizeInput = document.createElement('input');
+    r.type = 'range'; r.min = '0'; r.max = '100'; r.step = '1'; r.setAttribute('aria-label', 'Brush size');
+    r.addEventListener('input', () => { this.knob(); onSize(Toolbar.sizeOf(+r.value)); });
+    for (const t of ['pointerdown', 'touchstart']) r.addEventListener(t, (e) => e.stopPropagation(), { passive: true });
+    sz.appendChild(r);
+    this.hover(sz, 'Brush size ([ and ] keys)');
+    row1.appendChild(sz);
     const sep = document.createElement('div'); sep.className = 'sep'; row1.appendChild(sep);
     this.resetBtn = this.holdButton(onReset);
     row1.appendChild(this.resetBtn);
@@ -161,7 +192,7 @@ export class Toolbar {
     b.addEventListener('pointerenter', (e) => {
       if (e.pointerType !== 'mouse') return;
       const r = b.getBoundingClientRect();
-      this.tip.textContent = text; this.tip.style.left = (r.left + r.width / 2) + 'px'; this.tip.style.top = (r.top - 12) + 'px'; this.tip.style.opacity = 1;
+      this.tip.textContent = typeof text === 'function' ? text() : text; this.tip.style.left = (r.left + r.width / 2) + 'px'; this.tip.style.top = (r.top - 12) + 'px'; this.tip.style.opacity = 1;
     });
     b.addEventListener('pointerleave', () => { this.tip.style.opacity = 0; });
   }
@@ -182,11 +213,26 @@ export class Toolbar {
       b.classList.toggle('awake', m.isAwake());
       if (sel === m && b.scrollIntoView) b.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     }
-    const px = { S: 14, M: 22, L: 32, XL: 44 }[size] || 22;
-    this.sizeBtn.innerHTML = `<i style="width:${px}px;height:${px}px"></i>`;
+    if (typeof size === 'number' && document.activeElement !== this.sizeInput) { this.sizeInput.value = String(Math.round(Toolbar.slideOf(size))); this.knob(); }
+  }
+  // the ball on the slider grows with the size
+  knob() { if (this.sizer.style.setProperty) this.sizer.style.setProperty('--k', Math.round(26 + 0.24 * +this.sizeInput.value) + 'px'); }
+
+  // g: the kind the bucket pours (0 sand, 1 soil, 2 gravel, 3 clay). The picker and the bucket both show it.
+  showGround(g) {
+    g = GROUND_ICONS[g] ? g : 0;
+    if (!this.groundBtn || g === this.ground) return;
+    this.ground = g;
+    this.groundBtn.querySelector('img').src = src(GROUND_ICONS[g]);
+    this.groundBtn.style.setProperty('--d', GROUND_COLORS[g][1]);
+    const bk = this.buttons.get('bucket'), img = bk && bk.querySelector('img');
+    if (img) img.src = src(bucketIcon(g));
   }
 
   refreshAwake() { for (const [m, b] of this.machineButtons) b.classList.toggle('awake', m.isAwake()); }
   setVisible(v) { this.el.classList.toggle('hide', !v); this.handle.classList.toggle('hide', !v); }
   static nextSize(cur) { return SIZES[(SIZES.indexOf(cur) + 1) % SIZES.length]; }
+  // slider 0..100 <-> brush radius 0.25..1.6 world units (even steps on a log scale, so small sizes get room)
+  static sizeOf(v) { return 0.25 * Math.pow(1.6 / 0.25, Math.max(0, Math.min(100, v)) / 100); }
+  static slideOf(r) { return 100 * Math.log(Math.max(0.25, Math.min(1.6, r)) / 0.25) / Math.log(1.6 / 0.25); }
 }

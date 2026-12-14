@@ -1,0 +1,228 @@
+// Orange marking paint sprayed on the sand: the patch a finger is painting right now, and every machine's work area
+// (a Region) until the machine has worked it and the paint has faded away. Each area is one small mesh laid over its
+// painted cells, hugging the sand (it follows the surface as the sand changes), with soft edges and a speckled spray
+// look from a tiny tiled texture. Meshes are only rebuilt when the paint or the sand under it changes.
+// Also: a soft dotted orange line that links two machines for a moment when one calls the other to help.
+import * as THREE from 'three';
+import { Region, CELL } from './region.js';
+
+const ORANGE = new THREE.Color(0xff7a1a);
+const LIFT = 0.04;
+const LINK_DOTS = 22, LINK_LIFE = 3.2;
+
+function speckleTexture() {
+  const S = 64;
+  const c = document.createElement('canvas');
+  c.width = c.height = S;
+  const g = c.getContext('2d');
+  if (g && g.createImageData && g.putImageData) {
+    const img = g.createImageData(S, S), d = img.data;
+    let seed = 12345;
+    const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+    for (let k = 0; k < S * S; k++) {
+      // mostly solid paint, a fine grain, and a sprinkle of misses and heavier droplets
+      let v = 0.78 + rnd() * 0.22;
+      const r = rnd();
+      if (r < 0.07) v *= 0.35; else if (r > 0.97) v = 1;
+      const q = Math.round(v * 255);
+      d[k * 4] = d[k * 4 + 1] = d[k * 4 + 2] = q; d[k * 4 + 3] = 255;
+    }
+    g.putImageData(img, 0, 0);
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.magFilter = THREE.LinearFilter;
+  return t;
+}
+
+export class PaintLayer {
+  constructor(sand) {
+    this.sand = sand;
+    this.group = new THREE.Group();
+    this.group.renderOrder = 2;
+    this.mat = new THREE.MeshBasicMaterial({
+      color: 0xffffff, vertexColors: true, transparent: true, opacity: 0.62, alphaMap: speckleTexture(),
+      depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -6,
+    });
+    this.shown = new Map();   // region -> { mesh, ver, fadeV, frame }
+    this.stroke = null;       // { region, r, last, len, pts }
+    this.lastT = 0;
+    // the team link: a row of soft dots between two machines
+    const dot = new THREE.CircleGeometry(0.09, 10).rotateX(-Math.PI / 2);
+    this.linkMat = new THREE.MeshBasicMaterial({ color: ORANGE, transparent: true, opacity: 0, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -8 });
+    this.linkMesh = new THREE.InstancedMesh(dot, this.linkMat, LINK_DOTS * 2);
+    this.linkMesh.count = 0; this.linkMesh.frustumCulled = false;
+    this.group.add(this.linkMesh);
+    this.links = [];
+    this._m = new THREE.Matrix4();
+  }
+
+  ground(x, z) { return (this.sand.inside(x, z) ? this.sand.surfaceAt(x, z) : 0) + LIFT; }
+
+  // ---------- the stroke a finger is painting ----------
+  begin(p, r) {
+    this.stroke = { region: new Region(this.sand.size), r, last: { x: p.x, z: p.z }, len: 0, pts: [{ x: p.x, z: p.z }] };
+    this.stroke.region.stamp(p.x, p.z, r, 0.3);
+  }
+  to(p) {
+    const s = this.stroke;
+    if (!s) return false;
+    const d = Math.hypot(p.x - s.last.x, p.z - s.last.z);
+    if (d < CELL * 0.4) return false;
+    s.region.line(s.last.x, s.last.z, p.x, p.z, s.r, 0.3);
+    s.len += d;
+    s.last = { x: p.x, z: p.z };
+    s.pts.push(s.last);
+    return true;
+  }
+  // lift the finger: the painted region and how long the stroke was. The region stays on show only if a machine takes it.
+  end() {
+    const s = this.stroke;
+    this.stroke = null;
+    if (!s) return null;
+    return { region: s.region, len: s.len, pts: s.pts, r: s.r };
+  }
+  cancel() { if (this.stroke) { this.stroke.region.finishAll(); this.loose.add(this.stroke.region); } this.stroke = null; }
+  get painting() { return !!this.stroke; }
+  get loose() { return this._loose || (this._loose = new Set()); }
+  // a stroke nobody took: it fades away
+  drop(region) { if (region) { region.finishAll(); this.loose.add(region); } }
+  // a stroke that was merged into an area already on show: hide it at once (the area shows those cells now)
+  forget(region) { if (region) { region.finished = true; region.easing = false; } }
+
+  // ---------- teamwork ----------
+  link(a, b) {
+    if (!a || !b || !a.root || !b.root) return;
+    this.links = this.links.filter((l) => !(l.a === a && l.b === b) && !(l.a === b && l.b === a));
+    this.links.push({ a, b, t: 0 });
+    if (this.links.length > 2) this.links.shift();
+  }
+
+  update(fleet) {
+    const now = performance.now();
+    const dt = this.lastT ? Math.min(0.1, (now - this.lastT) / 1000) : 1 / 60;
+    this.lastT = now;
+    let changed = false;
+    // which regions to show: the stroke, every machine's area, and leftovers still fading
+    const want = this._want || (this._want = new Set());
+    want.clear();
+    if (this.stroke) want.add(this.stroke.region);
+    if (fleet) for (const m of fleet) if (m.area) want.add(m.area);
+    for (const r of this.loose) { if (r.gone) this.loose.delete(r); else want.add(r); }
+    for (const r of this.shown.keys()) if (!want.has(r) && !r.gone) { r.finishAll(); this.loose.add(r); want.add(r); }
+    const sandMoved = this.sand.busy();
+    for (const r of want) {
+      if (r.tick(dt)) changed = true;
+      let e = this.shown.get(r);
+      if (!e) { e = { mesh: null, ver: -1, fadeV: -1, frame: -99 }; this.shown.set(r, e); }
+      if (e.ver !== r.version) { this.build(r, e); changed = true; }
+      else if (e.fadeV !== r.fadeV) { this.recolor(r, e); changed = true; }
+      else if (sandMoved && this.sand.frame - e.frame > 15) { this.reheight(r, e); changed = true; }
+    }
+    for (const [r, e] of this.shown) {
+      if (want.has(r) && !r.gone) continue;
+      if (e.mesh) { this.group.remove(e.mesh); e.mesh.geometry.dispose(); }
+      this.shown.delete(r); this.loose.delete(r); changed = true;
+    }
+    if (this.updateLinks(dt)) changed = true;
+    return changed;
+  }
+
+  // ---------- the paint meshes ----------
+  build(r, e) {
+    e.ver = r.version; e.fadeV = r.fadeV; e.frame = this.sand.frame;
+    if (!r.count) { if (e.mesh) e.mesh.visible = false; return; }
+    const span = Math.max(r.i1 - r.i0 + 1, r.j1 - r.j0 + 1) * CELL;
+    const h = span > 18 ? CELL : CELL / 2;            // finer for small patches, coarser for big ones
+    const x0 = (r.i0 - 1) * CELL - r.half, z0 = (r.j0 - 1) * CELL - r.half;
+    const nx = Math.ceil(((r.i1 - r.i0 + 3) * CELL) / h) + 1, nz = Math.ceil(((r.j1 - r.j0 + 3) * CELL) / h) + 1;
+    const pos = new Float32Array(nx * nz * 3), col = new Float32Array(nx * nz * 4), uv = new Float32Array(nx * nz * 2);
+    for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
+      const k = j * nx + i, x = x0 + i * h, z = z0 + j * h;
+      pos[k * 3] = x; pos[k * 3 + 1] = this.ground(x, z); pos[k * 3 + 2] = z;
+      uv[k * 2] = x / 2.3; uv[k * 2 + 1] = z / 2.3;
+      col[k * 4] = ORANGE.r; col[k * 4 + 1] = ORANGE.g; col[k * 4 + 2] = ORANGE.b;
+    }
+    e.nx = nx; e.nz = nz; e.x0 = x0; e.z0 = z0; e.h = h;
+    let g = e.mesh ? e.mesh.geometry : null;
+    if (g) g.dispose();
+    g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    g.setAttribute('color', new THREE.BufferAttribute(col, 4));
+    g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    if (!e.mesh) { e.mesh = new THREE.Mesh(g, this.mat); e.mesh.frustumCulled = false; e.mesh.renderOrder = 2; this.group.add(e.mesh); }
+    else e.mesh.geometry = g;
+    e.mesh.visible = true;
+    this.recolor(r, e, true);
+  }
+
+  // the strength of the paint at a world point: the painted cells blended smoothly (soft, sprayed edges)
+  alphaAt(r, x, z) {
+    const fx = (x + r.half) / CELL - 0.5, fz = (z + r.half) / CELL - 0.5;
+    const i = Math.floor(fx), j = Math.floor(fz), tx = fx - i, tz = fz - j, n = r.n;
+    const get = (a, b) => (a < 0 || b < 0 || a >= n || b >= n ? 0 : r.cur[b * n + a]);
+    const v = (get(i, j) * (1 - tx) + get(i + 1, j) * tx) * (1 - tz) + (get(i, j + 1) * (1 - tx) + get(i + 1, j + 1) * tx) * tz;
+    return v <= 0 ? 0 : v >= 1 ? 1 : v * v * (3 - 2 * v);
+  }
+
+  recolor(r, e, reindex = false) {
+    e.fadeV = r.fadeV;
+    const g = e.mesh && e.mesh.geometry;
+    if (!g) return;
+    const col = g.attributes.color.array, pos = g.attributes.position.array, nx = e.nx, nz = e.nz;
+    let any = false;
+    for (let k = 0; k < nx * nz; k++) {
+      const a = this.alphaAt(r, pos[k * 3], pos[k * 3 + 2]);
+      if (a > 0.01) any = true;
+      if (!reindex && Math.abs(col[k * 4 + 3] - a) < 0.004) continue;
+      col[k * 4 + 3] = a;
+    }
+    g.attributes.color.needsUpdate = true;
+    e.mesh.visible = any;
+    // only the quads with some paint are drawn
+    if (reindex || !e.indexed || !r.easing) {
+      const idx = [];
+      for (let j = 0; j < nz - 1; j++) for (let i = 0; i < nx - 1; i++) {
+        const a = j * nx + i, b = a + 1, c = a + nx, d = c + 1;
+        if (col[a * 4 + 3] + col[b * 4 + 3] + col[c * 4 + 3] + col[d * 4 + 3] < 0.01) continue;
+        idx.push(a, c, b, b, c, d);
+      }
+      g.setIndex(idx);
+      e.indexed = true;
+    }
+  }
+
+  reheight(r, e) {
+    e.frame = this.sand.frame;
+    const g = e.mesh && e.mesh.geometry;
+    if (!g) return;
+    const pos = g.attributes.position.array;
+    for (let k = 0; k < e.nx * e.nz; k++) pos[k * 3 + 1] = this.ground(pos[k * 3], pos[k * 3 + 2]);
+    g.attributes.position.needsUpdate = true;
+  }
+
+  updateLinks(dt) {
+    if (!this.links.length) { if (this.linkMesh.count) { this.linkMesh.count = 0; return true; } return false; }
+    let c = 0, op = 0;
+    for (const l of this.links) {
+      l.t += dt;
+      const a = Math.min(1, l.t / 0.4) * Math.min(1, (LINK_LIFE - l.t) / 1.2);
+      op = Math.max(op, a);
+      const p = l.a.root.position, q = l.b.root.position;
+      const dx = q.x - p.x, dz = q.z - p.z, d = Math.hypot(dx, dz) || 1;
+      // from just outside one machine to just outside the other, the dots drifting gently toward the helper
+      const s0 = Math.min(d * 0.4, (l.a.radius || 1.5) * 0.8), s1 = Math.max(d * 0.6, d - (l.b.radius || 1.5) * 0.8);
+      const gap = Math.max(0.45, (s1 - s0) / LINK_DOTS), shift = (l.t * 0.35) % gap;
+      for (let s = s0 + shift; s < s1 && c < this.linkMesh.instanceMatrix.count; s += gap) {
+        const x = p.x + dx / d * s, z = p.z + dz / d * s;
+        this._m.makeTranslation(x, this.ground(x, z) + 0.02, z);
+        this.linkMesh.setMatrixAt(c++, this._m);
+      }
+    }
+    this.links = this.links.filter((l) => l.t < LINK_LIFE);
+    this.linkMesh.count = c;
+    this.linkMesh.instanceMatrix.needsUpdate = true;
+    this.linkMat.opacity = 0.75 * op;
+    return true;
+  }
+}

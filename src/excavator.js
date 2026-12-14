@@ -2,10 +2,20 @@
 // that wakes up, drives, digs one scoop at a time, dumps beside itself and goes back to sleep.
 import * as THREE from 'three';
 import { Beacon } from './beacon.js';
-import { Ride, wade, trackSag, sagAt, SAG_N } from './ride.js';
+import { Ride, Heft, wade, trackSag, sagAt, SAG_N } from './ride.js';
 import { toon, PartBuilder, addOutlineNormals, outlineMaterial, hazardTexture, grilleTexture, glassTexture } from './toon.js';
+import { Region, inArea } from './region.js';
+import { recruit, letGo, freshPart } from './team.js';
+import { GROUND } from './sim.js';
 
 const YELLOW = 0xf2b705, YELLOW_DK = 0xd99a00, DARK = 0x3a3e45, BLACK = 0x1f2124, STEEL = 0xd7dce3, RED = 0xc8452f;
+// count what goes into the bucket by kind of ground (call before adding vol to o.load); the load is whatever most of it is
+function loadKind(o, k, vol) {
+  const t = o.loadK || (o.loadK = new Float32Array(4));
+  if (!(o.load > 1e-6)) { t.fill(0); o.loadMat = k; }
+  t[k] += vol;
+  if (t[k] > t[o.loadMat | 0]) o.loadMat = k;
+}
 
 const L1 = 2.7;   // boom pin to pin
 const L2 = 1.7;   // stick pin to bucket pin
@@ -123,10 +133,12 @@ export class Excavator {
     this.pitch = 0; this.roll = 0;
     this.trackOffset = [0, 0];
     this.sag = [new Float32Array(SAG_N), new Float32Array(SAG_N)];
-    this.sinkY = 0; this.grip = 1; this.climb = 0;
+    this.sinkY = 0; this.grip = 1; this.climb = 0; this.exV = 0;
+    // heavy on wide tracks: hardly sinks, slow to get going, barely bounces; leans toward a full bucket held out
+    this.heft = new Heft({ mass: 2.2, spread: 2.4, track: true, bounce: 0.3, lean: 0.03, freq: 2.2, damp: 0.42 });
     this.state = 'asleep';
     this.t = 0;
-    this.load = 0; this.loadMoist = 0;
+    this.load = 0; this.loadMoist = 0; this.loadMat = 0;   // loadMat: the kind of ground in the bucket (0 sand, 1 soil, 2 gravel, 3 clay)
     this.target = null;      // world point the child tapped
     this.queued = null;      // newest tap while busy
     this.idle = 0;
@@ -157,6 +169,8 @@ export class Excavator {
       beacon: new THREE.MeshBasicMaterial({ color: 0x8a5a1a }),
       sand: toon(0xe3c286),
     };
+    // the bucket load's look for each kind of ground (sand keeps the old colour)
+    m.looks = [m.sand, ...GROUND.slice(1).map((g) => toon(g.gcol[0]))];
 
     // ----- lower body (tracks, frame) -----
     this.lower = new THREE.Group();
@@ -502,28 +516,40 @@ export class Excavator {
   placeOnGround(k) {
     const ps = this.root.position;
     if (!this.ride) { this.ride = new Ride(1.25, TRACK_X, { samples: 5, freq: 2.2, damp: 0.4 }); this.groundFn = (x, z) => this.ground(x, z); }
-    const R = this.ride;
+    const R = this.ride, H = this.heft;
+    if (!H.ride) { H.ride = R; R.tune(H.freq, H.damp); }
+    if (k >= 1) H.sense(this.sand, ps.x, ps.z);
+    H.apply(R);   // the lean toward a loaded bucket (see heftPose)
     R.aim(this.groundFn, ps.x, ps.z, this.heading);
     if (k >= 1) R.snap(); else { R.step(this.dt || 1 / 60); this.rideMoved = true; }
-    // wide tracks hardly sink: a little in soaked sand
-    const m = this.sand.inside(ps.x, ps.z) ? this.sand.sample(this.sand.m, ps.x, ps.z) : 0;
+    // wide tracks hardly sink: a little in loose or puddled ground, a touch more with a full bucket
     const kk = k >= 1 ? 1 : Math.min(1, (this.dt || 1 / 60) * 6);
-    this.sinkY = (this.sinkY || 0) + (m * 0.05 - (this.sinkY || 0)) * kk;
+    this.sinkY = (this.sinkY || 0) + (this.heft.sinkAt(0.4, this.heft.puddle / 8) - (this.sinkY || 0)) * kk;
     ps.y = R.y - this.sinkY; this.pitch = R.pitch; this.roll = R.roll;
     this.root.rotation.set(this.pitch, this.heading, this.roll, 'YXZ');
     // the bottom run of each track droops into hollows between its rollers
     if (this.sag && trackSag(this, this.sag, TRACK_X, TRACK_A, k >= 1 ? 1 : Math.min(1, (this.dt || 1 / 60) * 12))) this.layoutShoes();
   }
 
-  // uphill is slow, downhill a touch quicker, soaked sand drags a little (tracks spread the weight, so less than tyres)
-  feelTraction(dir) {
-    const ps = this.root.position, sand = this.sand, inside = sand.inside(ps.x, ps.z);
-    const m = inside ? sand.sample(sand.m, ps.x, ps.z) : 0, w = inside ? sand.sample(sand.w, ps.x, ps.z) : 0;
-    const climb = -Math.sin(this.pitch) * dir;
-    const g = 1 - Math.max(0, climb) * 1.1 + Math.max(0, -climb) * 0.3 - 0.08 * m - Math.min(0.3, w * 0.8);
-    const k = Math.min(1, (this.dt || 1 / 60) * 4);
-    this.grip += (Math.min(1.2, Math.max(0.45, g)) - this.grip) * k;
-    this.climb += (climb - this.climb) * k;
+  // uphill is slow (heavy as it is), downhill a touch quicker, puddles drag a little (tracks spread the weight, so
+  // less than tyres), it takes a moment to get going, and wide tracks grip where tyres would spin (see Heft.traction)
+  feelTraction(dir, pv = 0) {
+    const ps = this.root.position, H = this.heft, R = this.ride;
+    H.sense(this.sand, ps.x, ps.z);
+    const climb = -Math.sin(R ? R.gp : this.pitch) * dir;
+    H.traction(this.dt || 1 / 60, climb, pv);
+    this.grip = H.go;
+    this.climb += (climb - this.climb) * Math.min(1, (this.dt || 1 / 60) * 4);
+  }
+
+  // a full bucket held out leans the whole machine a little toward it (the far track just lifts), more the further out
+  // it reaches; the bucket's weight also makes it heavier to drive and a touch lower on soft ground
+  heftPose() {
+    const H = this.heft, p = this.pose, fr = Math.min(1, Math.max(0, this.load / CAPACITY));
+    const k = Math.min(0.04, (0.004 + 0.028 * fr) * Math.min(1.7, Math.max(0.5, p.r / 2.7)));
+    H.carry(0.35 * fr);
+    H.py = -0.01 * fr; H.pp = k * Math.cos(p.swing); H.pr = -k * Math.sin(p.swing);
+    if (this.ride && H.changed(this.ride)) this.placeOnGround(0.5);
   }
 
   // keep riding while the body still bounces, and look every quarter second whether the sand moved under it
@@ -606,7 +632,7 @@ export class Excavator {
   digArea(spots, polygon) {
     if (this.parked) return false;
     this.keepClear = polygon;
-    const pts = spots.map((s) => { const p = this.clampInside(s); p.order = true; p.area = true; return p; });
+    const pts = spots.map((s) => { const p = this.clampInside(s); p.order = true; p.area = true; if (s.cells) p.cells = s.cells; return p; });
     this.orders.push(...pts);
     this.idle = 0;
     if (this.state === 'asleep' || this.state === 'sleeping') this.wake();
@@ -632,7 +658,7 @@ export class Excavator {
     return true;
   }
 
-  cancelOrders() { this.orders.length = 0; this.keepClear = null; this.queued = null; }
+  cancelOrders() { this.orders.length = 0; this.keepClear = null; this.queued = null; if (this.helping) letGo(this); }
 
   // the stop sign: forget every order, let go of what's in the bucket, fold the arm back and wait right here
   stopNow() {
@@ -640,7 +666,7 @@ export class Excavator {
     if (this.state === 'asleep' || this.state === 'sleeping' || this.state === 'waking') return;
     if (this.load > 1e-6) {
       const lip = this.pointOnBucket(TEETH), lim = this.sand.size / 2 - 0.4;
-      this.sand.addMound(Math.max(-lim, Math.min(lim, lip.x)), Math.max(-lim, Math.min(lim, lip.z)), 0.75, this.load, this.loadMoist);
+      this.sand.addMound(Math.max(-lim, Math.min(lim, lip.x)), Math.max(-lim, Math.min(lim, lip.z)), 0.75, this.load, this.loadMoist, this.loadMat);
       this.load = 0;
     }
     if (this.audio) this.audio.setPour(0);
@@ -652,6 +678,7 @@ export class Excavator {
   // shared machine API
   command(world) {
     if (this.parked) return false;
+    if (this.helping) letGo(this);   // the child's own order wins over helping a friend
     if (this.isAwake()) return this.dig(world);
     const p = this.clampInside(world); p.order = true;
     this.orders.push(p);
@@ -659,7 +686,33 @@ export class Excavator {
     this.wake();
     return true;
   }
-  workArea(polygon) { return this.digArea(areaSpots(polygon, this.sand), polygon); }
+  // a painted Region (or an old outline polygon): dig out exactly the painted cells. Paint added while it is still
+  // digging joins the area and only the new (or already dug) part gets new spots. With nobody to carry the sand away,
+  // a free empty dump truck is called over.
+  workArea(shape) {
+    if (this.parked) return false;
+    const reg = Region.from(shape, this.sand.size);
+    if (!reg || !reg.count) return false;
+    if (this.helping) letGo(this);
+    let part = reg;
+    if (this.area && !this.area.finished && this.area !== reg) { part = freshPart(reg, this.area); this.area.merge(reg); }
+    else this.area = reg;
+    const spots = part.count ? areaSpots(part, this.sand) : [];
+    part.assign(spots);
+    this.digArea(spots, this.area);
+    if (!this.haulMate && this.fleet) {
+      const I = this.area.info();
+      const t = recruit(this.fleet, I.cx, I.cz, ['dumptruck'], (m) => m.load < m.capacity * 0.1);
+      if (t && t.haulAway) t.haulAway(this);
+    }
+    return true;
+  }
+  // at the dig: a helper waits (arm up) for the truck it is helping to be ready beside it
+  arriveDig() {
+    const T = this.target;
+    if (T && T.help && !(T.help.readyForLoad && T.help.readyForLoad(this))) { this.state = 'holding'; this.t = 0; return; }
+    this.beginDig();
+  }
 
   park() {
     this.parkWanted = true;
@@ -686,7 +739,7 @@ export class Excavator {
     let dx = p.x - pos.x, dz = p.z - pos.z;
     const d = Math.hypot(dx, dz);
     const want = 3.3;
-    if (d > 2.2 && d < 4.5) { this.beginDig(); return; }
+    if (d > 2.2 && d < 4.5) { this.arriveDig(); return; }
     dx /= d || 1; dz /= d || 1;
     let mx = p.x - dx * want, mz = p.z - dz * want;
     const lim = this.sand.size / 2 - 1.75;
@@ -762,8 +815,16 @@ export class Excavator {
         p.r += (ready.r - p.r) * Math.min(1, dt * 3); p.y += (ready.y - p.y) * Math.min(1, dt * 3); p.th += (ready.th - p.th) * Math.min(1, dt * 3);
         if (r.arrived) {
           if (this.state === 'parking') this.sleep();
-          else this.beginDig();
+          else this.arriveDig();
         }
+        break;
+      }
+      case 'holding': {   // helping a truck: wait at the dig until it is ready beside us (or give up if let go)
+        const T = this.target;
+        this.idle = 0;
+        if (this.parkWanted) { this.target = null; this.startPark(); break; }
+        if (!T || !T.help || this.helping !== T.help) { this.target = null; this.state = 'ready'; break; }
+        if ((T.help.readyForLoad && T.help.readyForLoad(this)) || this.t > 90) this.beginDig();
         break;
       }
       case 'digging':
@@ -771,6 +832,9 @@ export class Excavator {
         break;
     }
 
+    this.heftPose();
+    if (!this.drive) this.exV = 0;
+    if (!this.exV) this.heft.rest(this.dt);
     this.keepRiding(dt);
 
     // engine sound follows the work
@@ -803,7 +867,7 @@ export class Excavator {
     if (running && this.state !== 'waking' && Math.random() < dt * (1 + this.rpm * 5)) this.puff(1, 0.12 + this.rpm * 0.1);
 
     this.loadMesh.visible = this.load > 0.5;
-    if (this.loadMesh.visible) { const s = Math.min(1, 0.35 + this.load / CAPACITY * 0.75); this.loadMesh.scale.set(s * 1.05, s * 0.55, s * 1.1); }
+    if (this.loadMesh.visible) { const s = Math.min(1, 0.35 + this.load / CAPACITY * 0.75); this.loadMesh.scale.set(s * 1.05, s * 0.55, s * 1.1); this.loadMesh.material = this.mats.looks[this.loadMat] || this.mats.sand; }
     const busy = this.state !== 'asleep' || this.shake > 0 || (this.ride && !this.ride.settled());
     this.restful = !busy && this.lights <= 0;
     return busy;
@@ -823,6 +887,7 @@ export class Excavator {
   updateDrive(dt) {
     const pos = this.root.position;
     const goal = this.drive;
+    const pv = this.exV; this.exV = 0;   // how far it went last frame (pulling away builds up from a standstill)
     const dx = goal.x - pos.x, dz = goal.z - pos.z;
     const dist = Math.hypot(dx, dz);
     let moving = 0;
@@ -853,8 +918,9 @@ export class Excavator {
       moving = 0.6;
     } else {
       this.heading += e * Math.min(1, dt * 4);
-      this.feelTraction(dir);
+      this.feelTraction(dir, pv);
       const v = Math.min(dist, dt * 1.6 * this.grip);
+      this.exV = v * dir;
       pos.x += Math.sin(this.heading) * v * dir;
       pos.z += Math.cos(this.heading) * v * dir;
       this.trackOffset[0] += v * dir; this.trackOffset[1] += v * dir;
@@ -895,7 +961,7 @@ export class Excavator {
         // print under the front and back of the track
         for (const l of [-TRACK_A, 0, TRACK_A]) {
           const x = pos.x + fx * l + rx * TRACK_X * sx, z = pos.z + fz * l + rz * TRACK_X * sx;
-          if (this.sand.inside(x, z, 0.2)) this.terrain.stamp(x, z, h, 0.52, 0.07, 0.28);
+          if (this.sand.inside(x, z, 0.2)) this.terrain.stamp(x, z, h, 0.52, 0.07, 0.28 * this.heft.mark);
         }
         const x = pos.x + rx * TRACK_X * sx, z = pos.z + rz * TRACK_X * sx;
         if (Math.random() < 0.5 && this.sand.inside(x, z, 0.3)) this.sand.plow(x - rx * 0.2, z - rz * 0.2, x + rx * 0.2, z + rz * 0.2, 0.05, 0.02);
@@ -931,7 +997,7 @@ export class Excavator {
       const w = this.worldAtPolar(sw, 3.0, 0);
       const inBox = this.sand.inside(w.x, w.z, 0.7);
       let score = inBox ? this.ground(w.x, w.z) + (off - 1.55) * 0.15 : 99;
-      if (this.keepClear && pointInPolygon(w.x, w.z, this.keepClear, 0.9)) score += 50;
+      if (this.keepClear && inArea(this.keepClear, w.x, w.z, 0.9)) score += 50;
       // never pour onto a spot that is still waiting to be dug
       for (const o of this.orders) if (Math.hypot(o.x - w.x, o.z - w.z) < 1.0) score += 20;
       sides.push({ sd, sw, score });
@@ -973,18 +1039,18 @@ export class Excavator {
         const mid = tip.clone().lerp(cutter, 0.5);
         for (const q of [tip, mid, cutter]) {
           const g = this.sand.cutBelow(q.x, q.z, 0.52, Math.max(0, q.y), CAPACITY - this.load, mo);
-          if (g > 0) { this.loadMoist = (this.loadMoist * this.load + mo.v * g) / (this.load + g); this.load += g; got += g; }
+          if (g > 0) { this.loadMoist = (this.loadMoist * this.load + mo.v * g) / (this.load + g); loadKind(this, mo.mat, g); this.load += g; got += g; }
         }
         this.audio.setScrape(Math.min(1, got / (dt * 40)));
         this.strain = Math.min(1, got / (dt * 60));
-        if (got > 0 && Math.random() < 0.5) this.particles.spray(tip, 2);
+        if (got > 0 && Math.random() < 0.5) this.particles.spray(tip, 2, this.loadMat);
         break;
       }
       case 3: // lift clear
         this.audio.setScrape(0);
         this.strain = 0;
         p.r = lerp(f.r, pl.r - 0.2, k); p.y = lerp(f.y, Math.max(pl.g, this.dumpGround()) + B + 1.3, k); p.th = lerp(f.th, -2.6, k);
-        if (this.load > 1 && Math.random() < dt * 20) this.particles.trickle(this.pointOnBucket(TEETH), 1);
+        if (this.load > 1 && Math.random() < dt * 20) this.particles.trickle(this.pointOnBucket(TEETH), 1, this.loadMat);
         break;
       case 4: // swing round to the dump side
         p.swing = lerpAngle(f.swing, this.dump.sw, k);
@@ -1003,15 +1069,15 @@ export class Excavator {
           const gx = (lip.x + c.x) / 2, gz = (lip.z + c.z) / 2;
           const lim = this.sand.size / 2 - 0.4;
           const tr = this.dump.truck;
-          const took = tr && tr.canReceive() ? tr.receive(out, this.loadMoist) : 0;
+          const took = tr && tr.canReceive() ? tr.receive(out, this.loadMoist, this.loadMat) : 0;
           if (out - took > 1e-6) {
             // part of each pour falls as big grains from the bucket lip and piles up where they land
             const fall = (out - took) * 0.4;
-            this.sand.addMound(Math.max(-lim, Math.min(lim, gx)), Math.max(-lim, Math.min(lim, gz)), 0.75, out - took - fall, this.loadMoist);
-            this.particles.drop(lip, fall, this.loadMoist, 2, 0.45);
+            this.sand.addMound(Math.max(-lim, Math.min(lim, gx)), Math.max(-lim, Math.min(lim, gz)), 0.75, out - took - fall, this.loadMoist, this.loadMat);
+            this.particles.drop(lip, fall, this.loadMoist, 2, 0.45, this.loadMat);
           }
-          this.particles.pour(lip, tr ? tr.bedWorld().y : this.ground(gx, gz), 5, this.loadMoist);
-          if (Math.random() < dt * 14) this.particles.dust({ x: gx, y: this.ground(gx, gz) + 0.1, z: gz }, 2);
+          this.particles.pour(lip, tr ? tr.bedWorld().y : this.ground(gx, gz), 5, this.loadMoist, this.loadMat);
+          if (this.loadMat !== 2 && Math.random() < dt * 14) this.particles.dust({ x: gx, y: this.ground(gx, gz) + 0.1, z: gz }, 2);
           this.audio.setPour(1);
         } else if (this.load <= 0) this.audio.setPour(0);
         break;
@@ -1034,12 +1100,14 @@ export class Excavator {
         const lip = this.pointOnBucket(TEETH);
         const lim = this.sand.size / 2 - 0.4;
         const tr = this.dump.truck;
-        if (tr && tr.canReceive()) this.load -= tr.receive(this.load, this.loadMoist);
-        if (this.load > 1e-6) this.sand.addMound(Math.max(-lim, Math.min(lim, lip.x)), Math.max(-lim, Math.min(lim, lip.z)), 0.75, this.load, this.loadMoist);
+        if (tr && tr.canReceive()) this.load -= tr.receive(this.load, this.loadMoist, this.loadMat);
+        if (this.load > 1e-6) this.sand.addMound(Math.max(-lim, Math.min(lim, lip.x)), Math.max(-lim, Math.min(lim, lip.z)), 0.75, this.load, this.loadMoist, this.loadMat);
         this.load = 0;
       }
       if (this.phase === 6 && (this.queued || this.orders.length)) { this.phase = 7; }
       if (this.phase >= 7) {
+        const T = this.target;
+        if (T && T.cells && this.area) this.area.doneCells(T.cells);   // the paint fades where this spot is dug
         this.target = null;
         this.idle = 0;
         if (this.parkWanted) this.startPark();
@@ -1082,8 +1150,15 @@ function pointInPolygon(x, z, poly, grow = 0) {
   return false;
 }
 
-// dig spots on a grid inside an outlined area, a bucket's width apart, twice over so it really gets hollowed out
+// dig spots over a painted area (a Region), a bucket's width apart, twice over so it really gets hollowed out
 export function areaSpots(pts, sand) {
+  if (pts instanceof Region) {
+    // one pass of bites a bucket apart (a little wider on a big patch) so a long stroke does not take forever; a small
+    // dab gets dug twice so it still makes a proper hole
+    const first = pts.cover(1.0, 36, 0.3).map((s) => new THREE.Vector3(s.x, 0, s.z));
+    const second = first.length > 8 ? [] : first.map((s) => s.clone().add(new THREE.Vector3(0.3, 0, 0.3))).filter((s) => pts.contains(s.x, s.z));
+    return [...first, ...second];
+  }
   let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
   for (const p of pts) { x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x); z0 = Math.min(z0, p.z); z1 = Math.max(z1, p.z); }
   const sp = 0.85, spots = [];

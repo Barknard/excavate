@@ -13,8 +13,12 @@
 //    heading   radians (forward = (sin h, cos h) on x,z)
 //    target    the order being worked on (THREE.Vector3) or null
 //    drive     current drive goal { x, z } or null
-//    orders    queued orders: THREE.Vector3, .area = true for spots planned from an outlined area
-//              (area passes also carry .to = { x, z }, loader spots .dumpAt = { x, z })
+//    orders    queued orders: THREE.Vector3, .area = true for spots planned from a painted area
+//              (area passes also carry .to = { x, z }, loader spots .dumpAt = { x, z }; .cells = the painted cells
+//              that order works, faded when it is done; .help = the machine it digs for; .haul = a dump truck load)
+//    area      the painted Region it is working (region.js), or null; its paint fades cell by cell as the work is done
+//    helping   the machine it was called over to help (it digs for it), or null; haulMate (a digger): its dump truck
+//    job       dump truck / mixer teamwork: { kind: 'bring' | 'away' | 'fill', mate, left, ... } or null
 //    parked, selected (set by main; the selection box is drawn by main)
 //    radius    footprint radius for collisions (a circle that covers the machine)
 //    halfSize  { x: half width, y: height, z: half length } for main's selection box (centred on root, see boxOffset)
@@ -25,16 +29,24 @@
 //    update(dt, time) -> true while anything moves or animates (asleep machines return false at ~no cost)
 //    hitPoints() -> array of world THREE.Vector3 for tap picking
 //    isAwake(), wake(), sleep(), tapOnMachine() (wake if asleep, else a friendly rev and toot)
-//    command(worldPoint) -> true (queues the order, up to 8 taps waiting; wakes the machine if asleep)
-//    workArea(polygon [{x,z}]) -> true (turns an outlined area into a plan for this machine and works through it)
+//    command(worldPoint) -> true (queues the order, up to 8 taps waiting; wakes the machine if asleep). A tap always wins
+//      over helping a friend. Dump truck: "bring a load of sand here" (a free digger is called to fill it; with nobody
+//      free and an empty bed it just drives there). Mixer with a low drum: a free loader or skid steer tops it up first.
+//    workArea(Region | polygon [{x,z}]) -> true (the painted patch becomes this machine's plan; paint added while it
+//      works joins the area). Diggers then call a free empty dump truck to carry the sand away; a dump truck brings
+//      up to three loads into the patch, filled by a digger it calls over.
+//    readyForLoad(helper) (dump truck, mixer): parked beside that helper and able to take sand (a helper waits for it)
 //    cancelOrders(), park(), unpark()
-//    haulers (DumpTruck, MixerTruck): canReceive(), bedWorld() -> THREE.Vector3, receive(vol, moist) -> volume taken
+//    haulers (DumpTruck, MixerTruck): canReceive(), bedWorld() -> THREE.Vector3, receive(vol, moist, mat) -> volume taken
+//      (mat: the kind of ground poured in, 0 sand, 1 soil, 2 gravel, 3 clay; a load is the kind most of it is, in loadMat)
 //  export createFleet({ sand, audio, particles, terrain, fleet, dotTexture, around: { x, z } }) -> [nine machines]
 //  export findReceiver(fleet, x, z, reach = 1.4) -> a hauler whose bed is within reach of (x, z) and can take sand, or null
 //    (for the excavator: dump into a waiting truck instead of the sand)
 //  An idle, empty dump truck drives over to wait beside a working wheel loader. It does the same for the excavator
 //  only when excavator.feedsTrucks is true (set that once the excavator's dump step uses findReceiver).
 //  command() returns false only while the machine is parked.
+//  Teamwork (team.js): only a free machine is ever called (awake or asleep, no orders, not parked, not on a job);
+//  one helper per job; fleet.onTeam(a, b) is called when a calls b over (main draws the dotted link).
 //  Cement mixer fill scheme: the drum starts 3/4 full, taken in a thin even skim from the sand round its parking spot;
 //  a wheel loader can top it up (receive), and if it is empty when sent to pour it "mixes" a new drum for 3 s, skimming
 //  the sand within ~3.4 units of where it stands. It pours its whole drum (or an even share per spot of an area) as
@@ -44,10 +56,13 @@
 // All sand edits are mass-conserving: sand is taken with sand.cutBelow and put back with sand.addMound (or evened out
 // with flattenRect). The only thing added from nowhere is the water truck's water (sand.addWater).
 import * as THREE from 'three';
+import { GROUND } from './sim.js';
 import { toon, addOutlineNormals, outlineMaterial, hazardTexture, grilleTexture, glassTexture } from './toon.js';
 import { Beacon, mergeColored } from './beacon.js';
 import { routeSearch } from './nav.js';
-import { Ride, wade, trackSag, sagAt, SAG_N } from './ride.js';
+import { Ride, Heft, rut, wade, trackSag, sagAt, SAG_N } from './ride.js';
+import { Region, inArea } from './region.js';
+import { DIGGERS, BUCKETERS, YIELD, recruit, greet, helpOrder, letGo, areasOf, sourceSpot, haulAwaySpots, freshPart } from './team.js';
 
 // ------------------------------------------------------------------ palette
 const Y = 0xf2b705, YD = 0xd99a00, DK = 0x3a3e45, BK = 0x1f2124, ST = 0xd7dce3, RD = 0xc8452f, RB = 0x2b2d30;
@@ -111,6 +126,19 @@ function mats() {
     steelBasic: new THREE.MeshBasicMaterial({ color: 0xc9ced6 }),
   };
   return MATS;
+}
+// a load's look for each kind of ground (0 sand, 1 soil, 2 gravel, 3 clay); sand keeps the old load colour
+let LOOKS = null;
+function loadLook(k) {
+  if (!LOOKS) LOOKS = [mats().sand, ...GROUND.slice(1).map((g) => toon(g.gcol[0]))];
+  return LOOKS[k] || LOOKS[0];
+}
+// count what goes into a load by kind (call before adding vol to o.load); the load is whatever most of it is
+function loadKind(o, k, vol) {
+  const t = o.loadK || (o.loadK = new Float32Array(4));
+  if (!(o.load > 1e-6)) { t.fill(0); o.loadMat = k; }
+  t[k] += vol;
+  if (t[k] > t[o.loadMat | 0]) o.loadMat = k;
 }
 
 // Collects pieces for one rigid part: one vertex-coloured toon mesh, one mesh per textured material, one outline.
@@ -324,64 +352,35 @@ function template(kind, build) {
 }
 
 // ------------------------------------------------------------------ polygon helpers (for workArea)
-function pointInPolygon(x, z, poly) {
-  let inside = false;
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const a = poly[i], b = poly[j];
-    if ((a.z > z) !== (b.z > z) && x < (b.x - a.x) * (z - a.z) / (b.z - a.z) + a.x) inside = !inside;
-  }
-  return inside;
-}
-function polyInfo(poly) {
-  let cx = 0, cz = 0;
-  for (const p of poly) { cx += p.x; cz += p.z; }
-  cx /= poly.length; cz /= poly.length;
-  let sxx = 0, szz = 0, sxz = 0;
-  for (const p of poly) { const dx = p.x - cx, dz = p.z - cz; sxx += dx * dx; szz += dz * dz; sxz += dx * dz; }
-  const ang = 0.5 * Math.atan2(2 * sxz, sxx - szz);
-  const ax = Math.cos(ang), az = Math.sin(ang);       // long axis
-  let amin = Infinity, amax = -Infinity, bmin = Infinity, bmax = -Infinity;
-  for (const p of poly) {
-    const dx = p.x - cx, dz = p.z - cz;
-    const a = dx * ax + dz * az, b = -dx * az + dz * ax;
-    amin = Math.min(amin, a); amax = Math.max(amax, a); bmin = Math.min(bmin, b); bmax = Math.max(bmax, b);
-  }
-  return { cx, cz, ax, az, bx: -az, bz: ax, amin, amax, bmin, bmax };
-}
-// where the line p + d*t crosses the polygon: [tmin, tmax] or null
-function clipLine(poly, px, pz, dx, dz) {
-  let t0 = Infinity, t1 = -Infinity;
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const a = poly[j], b = poly[i];
-    const ex = b.x - a.x, ez = b.z - a.z;
-    const den = dx * ez - dz * ex;
-    if (Math.abs(den) < 1e-9) continue;
-    const t = ((a.x - px) * ez - (a.z - pz) * ex) / den;
-    const u = ((a.x - px) * dz - (a.z - pz) * dx) / den;
-    if (u < 0 || u > 1) continue;
-    t0 = Math.min(t0, t); t1 = Math.max(t1, t);
-  }
-  return t1 > t0 ? [t0, t1] : null;
-}
-function gridInside(poly, spacing, cap) {
-  const info = polyInfo(poly);
-  const out = [];
-  for (let a = info.amin + spacing / 2; a <= info.amax; a += spacing)
-    for (let b = info.bmin + spacing / 2; b <= info.bmax; b += spacing) {
-      const x = info.cx + info.ax * a + info.bx * b, z = info.cz + info.az * a + info.bz * b;
-      if (pointInPolygon(x, z, poly)) out.push({ x, z });
-    }
-  if (!out.length) out.push({ x: info.cx, z: info.cz });
-  // thin evenly if there are too many
-  if (out.length > cap) { const k = out.length / cap; const t = []; for (let i = 0; i < cap; i++) t.push(out[Math.floor(i * k)]); return t; }
-  return out;
-}
+// A work area is a painted Region (region.js); an old outline polygon still works and is turned into one first.
+const pointInPolygon = (x, z, area, grow = 0) => inArea(area, x, z, grow);
+const polyInfo = (reg) => reg.info();
+// where the line p + d*t first and last crosses the painted area: [tmin, tmax] or null
+const clipLine = (reg, px, pz, dx, dz) => reg.clip(px, pz, dx, dz);
+// work spots that cover every painted cell, about `spacing` apart (wider when there would be more than `cap`)
+const gridInside = (reg, spacing, cap) => reg.cover(spacing, cap, 0.6);
 
 // ======================================================================================================================
 //                                                    Machine (base)
 // ======================================================================================================================
 const _v = new THREE.Vector3(), _w = new THREE.Vector3();
 let LIM = 30;
+
+// How heavy each machine is and how it sits on its springs (see Heft in ride.js). mass: its own weight (1 = middling);
+// load: extra weight when full; spread: tracks and wide drums spread the weight (1 = tyres); bounce: how lively the
+// springs are; lean: extra roll on side slopes; freq, damp: the springs when empty; ruts: heavy tyres groove soft
+// ground; slosh: a tank of water that surges about.
+const HEFT = {
+  bulldozer: { mass: 1.7, spread: 2.4, track: true, bounce: 0.3, lean: 0.03, freq: 2.2, damp: 0.42 },
+  grader: { mass: 1.25, spread: 1.15, bounce: 0.85, lean: 0.12, freq: 2.5, damp: 0.33, ruts: true },
+  loader: { mass: 1.4, load: 0.55, spread: 1.15, bounce: 0.9, lean: 0.12, freq: 2.6, damp: 0.32, ruts: true },
+  skidsteer: { mass: 0.6, load: 0.3, spread: 0.9, bounce: 1.15, lean: 0.1, freq: 3.0, damp: 0.27, ruts: true },
+  backhoe: { mass: 1.0, load: 0.25, bounce: 1.0, lean: 0.12, freq: 2.7, damp: 0.3, ruts: true },
+  dumptruck: { mass: 1.1, load: 1.2, spread: 1.15, bounce: 1.1, lean: 0.14, freq: 2.7, damp: 0.26, ruts: true },
+  mixer: { mass: 1.35, load: 0.7, spread: 1.15, bounce: 0.95, lean: 0.13, freq: 2.6, damp: 0.3, ruts: true },
+  watertruck: { mass: 1.15, load: 0.75, spread: 1.15, bounce: 1.0, lean: 0.13, freq: 2.6, damp: 0.3, ruts: true, slosh: 1 },
+  roller: { mass: 1.9, spread: 1.5, bounce: 0.25, lean: 0.04, freq: 2.3, damp: 0.75 },
+};
 
 export class Machine {
   constructor(opts, spec) {
@@ -407,7 +406,7 @@ export class Machine {
     this.keepClear = null;
     this.parked = false; this.parkWanted = false; this.selected = false;
     this.idle = 0; this.t = 0; this.lights = 0; this.rpm = 0; this.work = 0; this.shake = 0; this.quiet = false;
-    this.load = 0; this.loadMoist = 0;
+    this.load = 0; this.loadMoist = 0; this.loadMat = 0;   // loadMat: the kind of ground in the load (0 sand, 1 soil, 2 gravel, 3 clay)
     this.v = 0; this.turn = 0; this.kappa = 0; this.steerVis = 0; this.reversing = false;
     this.travel = 0; this.printAcc = 0; this.pressAcc = 0; this.blockT = 0; this.kt = 0; this.kb = 0; this.kf = 0; this.lastTry = 0;
     this.hp = [];
@@ -419,7 +418,10 @@ export class Machine {
     this.body.add(this.model);
     this.rig();
     this.contacts = gatherContacts(this.model);
-    this.sinkY = 0; this.grip = 1; this.slip = 0; this.climb = 0; this.wet = 0;
+    this.sinkY = 0; this.grip = 1; this.turnGrip = 1; this.slip = 0; this.climb = 0; this.wet = 0;
+    this.heftSpec = HEFT[spec.kind] || {};
+    this.heft = new Heft(this.heftSpec);
+    this.rutAt = null; this.rutAcc = 0;
     this.addInstanceParts();
     this.voice = audio && typeof audio.machineVoice === 'function' ? audio.machineVoice(spec.voice || {}) : null;
     this.placeOnGround(1);
@@ -480,17 +482,21 @@ export class Machine {
   clampXZ(x, z, m = 0) { const L = LIM - m; return [clamp(x, -L, L), clamp(z, -L, L)]; }
 
   // sits on the sand through a soft suspension (ride.js): k >= 1 jumps straight there, otherwise it springs there.
-  // Tracks are sampled all along their length; wheels at the axles and in between.
+  // Tracks are sampled all along their length; wheels at the axles and in between. On top of the ground's own tilt the
+  // springs carry the load's pose and the body's sway (squat, dive, roll in turns, slosh): see Heft in ride.js.
   placeOnGround(k) {
-    const ps = this.root.position, f = this.spec.foot;
+    const ps = this.root.position, f = this.spec.foot, H = this.heft, dt = this.dt || 1 / 60;
     if (!this.ride) {
       const track = this.spec.steer === 'track';
-      this.ride = new Ride(f.l, f.w, { samples: track ? 5 : 3, freq: track ? 2.2 : 2.7, damp: track ? 0.4 : 0.32 });
+      this.ride = new Ride(f.l, f.w, { samples: track ? 5 : 3, freq: H.freq, damp: H.damp });
+      H.ride = this.ride;
       this.groundFn = (x, z) => this.ground(x, z);
     }
     const R = this.ride;
+    if (k >= 1) { H.sense(this.sand, ps.x, ps.z); H.motion(0); } else H.motion(dt, this.v, this.kappa);
+    H.apply(R);
     R.aim(this.groundFn, ps.x, ps.z, this.heading);
-    if (k >= 1) R.snap(); else R.step(this.dt || 1 / 60);
+    if (k >= 1) R.snap(); else R.step(dt);
     ps.y = R.y - this.sinkY; this.pitch = R.pitch; this.roll = R.roll;
     this.root.rotation.set(this.pitch, this.heading, this.roll, 'YXZ');
     if (this.contacts) this.feelGround(k >= 1 ? 1 : Math.min(1, (this.dt || 1 / 60) * 12));
@@ -512,9 +518,8 @@ export class Machine {
         v.applyMatrix4(root.matrix);
         const inside = sand.inside(v.x, v.z);
         const g = inside ? sand.heightAt(v.x, v.z) : 0;
-        // wet sand gives under a tyre; soaked sand under water gives most
-        const wet = inside ? Math.min(1, sand.sample(sand.m, v.x, v.z) + sand.sample(sand.w, v.x, v.z) * 4) : 0;
-        const sk = wet * c.r * 0.16;
+        // soft ground gives under a tyre, more under a heavy machine or a full load, most in a puddle (slurry)
+        const sk = inside ? this.heft.sinkAt(c.r, sand.sample(sand.w, v.x, v.z)) : 0;
         sink += sk; n++;
         const d = clamp(g - sk - (v.y - c.r), -0.2, 0.12);
         if (e === 0) d0 = d; else d1 = d;
@@ -528,27 +533,47 @@ export class Machine {
         nd.rotation.z = c.roll;
       }
     }
+    // tracks (no wheels of their own to feel with) settle a little into soft ground as a whole
     if (n) this.sinkY += (sink / n * 0.7 - this.sinkY) * k * 0.5;
+    else this.sinkY += (this.heft.sinkAt(0.4, this.heft.puddle / 8) - this.sinkY) * k * 0.5;
     this.feelTracks(k);
   }
   feelTracks() {}
 
-  // how the ground under it changes the going: uphill is slow, downhill a touch quicker, wet sand and puddles drag
-  // tyres more than tracks, and a steep or slippery climb spins the wheels (they turn faster than the machine moves)
+  // How the ground and the machine's weight change the going (see Heft.traction): uphill is slow and slower still
+  // loaded, downhill a touch quicker, firm ground a little quicker, puddles drag tyres more than tracks, a heavy machine
+  // pulls away slowly, and when the climb (or pulling away on slippery ground) asks more grip than the ground has, the
+  // wheels spin (they turn faster than the machine moves); too steep, and it stops and rolls gently back down.
   feelTraction(dt) {
-    const p = this.root.position, sand = this.sand, track = this.spec.steer === 'track';
-    const inside = sand.inside(p.x, p.z);
-    const m = inside ? sand.sample(sand.m, p.x, p.z) : 0, w = inside ? sand.sample(sand.w, p.x, p.z) : 0;
+    const p = this.root.position, sand = this.sand, H = this.heft, R = this.ride;
+    H.sense(sand, p.x, p.z);
     const dir = this.reversing ? -1 : 1;
-    const climb = -Math.sin(this.pitch) * dir;
-    let g = 1 - Math.max(0, climb) * (track ? 1.1 : 1.6) + Math.max(0, -climb) * 0.3;
-    g -= (track ? 0.08 : 0.22) * m + Math.min(0.3, w * (track ? 0.8 : 1.6));
-    const k = Math.min(1, dt * 4);
-    this.grip += (clamp(g, 0.45, 1.2) - this.grip) * k;
-    this.climb += (climb - this.climb) * k;
-    this.wet = Math.max(m, Math.min(1, w * 10));
-    const slip = clamp((climb - 0.12) * (track ? 1.5 : 3) + (track ? 0.15 : 0.6) * this.wet - 0.1, 0, 1);
-    this.slip += (slip - this.slip) * k;
+    const climb = -Math.sin(R ? R.gp : this.pitch) * dir;
+    H.traction(dt, climb, this.v);
+    this.grip = H.go; this.turnGrip = H.turnGo; this.slip = H.slip;
+    this.climb += (climb - this.climb) * Math.min(1, dt * 4);
+    this.wet = Math.max(H.puddle, sand.inside(p.x, p.z) ? sand.sample(sand.m, p.x, p.z) : 0);
+    if (H.stall > 0.05 && this.drive) this.stuckOnSlope(dt, dir);
+  }
+
+  // stuck on a slope too steep for its grip: the wheels (or tracks) spin on the spot throwing grit, and past that it
+  // rolls gently back down (never over: the springs cap the tilt)
+  stuckOnSlope(dt, dir) {
+    const H = this.heft, p = this.root.position, S = this.spec, h = this.heading;
+    const fx = Math.sin(h), fz = Math.cos(h), spin = dir * S.speed * dt * H.stall * 0.8;
+    this.travel += spin;
+    if (S.steer === 'track') this.trackMove(spin * 0.6, 0);
+    const f = S.foot;
+    if (f && this.particles.spill && Math.random() < H.stall * dt * 6) {
+      const side = Math.random() < 0.5 ? 1 : -1, lz = -dir * f.l * 0.9, lx = side * f.w;
+      const x = p.x + fx * lz + Math.cos(h) * lx, z = p.z + fz * lz - Math.sin(h) * lx;
+      if (this.sand.inside(x, z, 0.2)) this.particles.spill({ x, y: this.ground(x, z) + 0.12, z }, 0, Math.max(0.15, this.wet), 3, 1.6, 2.2, -fx * dir, -fz * dir);
+    }
+    const back = (H.stall - 0.6) / 0.4;
+    if (back <= 0) return;
+    const d = -dir * 0.3 * back * dt;
+    const [nx, nz] = this.clampXZ(p.x + fx * d, p.z + fz * d);
+    if (!this.collides(nx, nz, h, this.drive && this.drive.ignore)) { p.x = nx; p.z = nz; }
   }
 
   hitPoints() {
@@ -600,6 +625,7 @@ export class Machine {
 
   command(world) {
     if (this.parked) return false;
+    if (this.helping) letGo(this);   // the child's own order wins over helping a friend
     const [x, z] = this.clampXZ(world.x, world.z, 0.5);
     const p = new THREE.Vector3(x, this.ground(x, z), z);
     p.order = true;
@@ -612,22 +638,53 @@ export class Machine {
     return true;
   }
 
-  workArea(polygon) {
-    if (this.parked || !polygon || polygon.length < 3) return false;
-    this.keepClear = polygon;
-    const list = this.planArea(polygon);
+  // a painted Region (or an old outline polygon): plan the machine's job over exactly the painted cells.
+  // Paint added while it is still working there joins the area, and only the new (or already worked) part is planned.
+  workArea(shape) {
+    if (this.parked) return false;
+    const reg = Region.from(shape, this.sand.size);
+    if (!reg || !reg.count) return false;
+    if (this.helping) letGo(this);
+    let part = reg;
+    if (this.area && !this.area.finished && this.area !== reg) {
+      part = freshPart(reg, this.area);
+      this.area.merge(reg);
+    } else this.area = reg;
+    this.keepClear = this.area;
+    const list = part.count ? this.planArea(part) : [];
+    if (list.length && !list.every((o) => o.cells)) part.assign(list);
     for (const o of list) {
       const [x, z] = this.clampXZ(o.x, o.z, 0.5);
       const p = new THREE.Vector3(x, this.ground(x, z), z);
       p.order = true; p.area = true;
       if (o.to) p.to = { x: clamp(o.to.x, -LIM, LIM), z: clamp(o.to.z, -LIM, LIM) };
       if (o.dumpAt) p.dumpAt = { x: clamp(o.dumpAt.x, -LIM, LIM), z: clamp(o.dumpAt.z, -LIM, LIM) };
+      if (o.cells) p.cells = o.cells;
+      if (o.haul) p.haul = true;
       this.orders.push(p);
     }
     this.idle = 0;
     if (this.state === 'asleep' || this.state === 'sleeping') this.wake();
     else if (this.state === 'ready') this.nextOrder();
+    this.afterArea();
     return true;
+  }
+  // a digger with a painted area and nobody to haul calls a free, empty dump truck to carry the sand away
+  afterArea() {
+    if (!DIGGERS.includes(this.kind) || this.haulMate || !this.area) return;
+    const I = this.area.info();
+    const t = recruit(this.fleet, I.cx, I.cz, ['dumptruck'], (m) => m.load < m.capacity * 0.1);
+    if (t && t.haulAway) t.haulAway(this);
+  }
+  // a helper holds still before each scoop until the machine it helps is ready for the load (ends early if let go)
+  holdStep(o) {
+    return { k: 'anim', dur: 90, fn(k, dt, s) {
+      const h = o.help;
+      if (this.helping !== h || !h) { this.steps.length = 0; s.t = s.dur; return 0.3; }
+      this.idle = 0;
+      if (h.readyForLoad && h.readyForLoad(this)) s.t = s.dur;
+      return 0.3;
+    } };
   }
 
   // parallel passes across an area (bulldozer, grader, roller, water truck); spots for the others
@@ -645,19 +702,25 @@ export class Machine {
     }
     const bx = -az, bz = ax;
     let bmin = Infinity, bmax = -Infinity;
-    for (const p of poly) { const b = (p.x - I.cx) * bx + (p.z - I.cz) * bz; bmin = Math.min(bmin, b); bmax = Math.max(bmax, b); }
+    for (const c of poly.list) { const b = (poly.cx(c) - I.cx) * bx + (poly.cz(c) - I.cz) * bz; bmin = Math.min(bmin, b - 0.25); bmax = Math.max(bmax, b + 0.25); }
     const n = clamp(Math.ceil((bmax - bmin) / spacing), 1, cap);
     const out = [];
+    let k = 0;
     for (let i = 0; i < n; i++) {
       const o = bmin + (i + 0.5) * (bmax - bmin) / n;
       const qx = I.cx + bx * o, qz = I.cz + bz * o;
-      const c = clipLine(poly, qx, qz, ax, az);
-      if (!c) continue;
-      let s0 = c[0] - ext0, s1 = c[1] + ext1;
-      let sx = qx + ax * s0, sz = qz + az * s0, ex = qx + ax * s1, ez = qz + az * s1;
-      if (!oneWay && i % 2 === 1) { [sx, ex] = [ex, sx]; [sz, ez] = [ez, sz]; }
-      out.push({ x: sx, z: sz, to: { x: ex, z: ez } });
+      // one pass for every painted stretch along this line (a curvy or broken patch gets several short ones)
+      for (const c of poly.runs(qx, qz, ax, az)) {
+        if (out.length >= cap + 4) break;
+        let s0 = c[0] - ext0, s1 = c[1] + ext1;
+        if (s1 - s0 < 2) { const m = (s0 + s1) / 2; s0 = m - 1; s1 = m + 1; }
+        let sx = qx + ax * s0, sz = qz + az * s0, ex = qx + ax * s1, ez = qz + az * s1;
+        if (!oneWay && k % 2 === 1) { [sx, ex] = [ex, sx]; [sz, ez] = [ez, sz]; }
+        out.push({ x: sx, z: sz, to: { x: ex, z: ez } });
+        k++;
+      }
     }
+    if (!out.length) out.push({ x: I.cx - ax, z: I.cz - az, to: { x: I.cx + ax, z: I.cz + az } });
     return out;
   }
   planSpotsWithDump(poly, spacing, cap) {
@@ -700,7 +763,8 @@ export class Machine {
 
   plan() { return []; }
 
-  cancelOrders() { this.orders.length = 0; this.keepClear = null; }
+  cancelOrders() { this.orders.length = 0; this.keepClear = null; if (this.helping) letGo(this); }
+  orderDone() {}
 
   // the stop sign: forget every order, finish nothing, tidy up (bucket down, arm in) and wait right here
   stopNow() {
@@ -732,6 +796,9 @@ export class Machine {
   }
 
   jobDone() {
+    const T = this.target;
+    if (T && T.cells && this.area) this.area.doneCells(T.cells);   // the paint fades where this part is done
+    if (T) this.orderDone(T);
     this.target = null; this.drive = null; this.v = 0; this.idle = 0;
     this.reversing = false;
     if (this.state === 'parking') { this.sleep(); return; }
@@ -911,7 +978,7 @@ export class Machine {
 
   // rotate in place (crawlers and skid steers)
   turnBy(dh, s) {
-    dh *= this.grip;
+    dh *= this.turnGrip;   // turning on the spot: the going counts, pulling away does not
     if (this.collides(this.root.position.x, this.root.position.z, this.heading + dh, s && s.ignore)) { this.blockT += this.dt; return; }
     this.blockT = 0;
     this.heading = wrapAngle(this.heading + dh);
@@ -1103,18 +1170,39 @@ export class Machine {
   }
   trackMove() {}
 
+  // heavy tyres on soft ground cut ruts along the rear wheel lines (the rear wheels carry the load): grooves with the
+  // sand pushed up beside them, deeper the heavier the machine and the softer the ground (none on firm ground)
+  cutRuts(dist, pr) {
+    if ((this.rutAcc += dist) < 0.3) return;
+    this.rutAcc = 0;
+    if (!this.rutLine) {
+      let zr = 0, xr = 0;
+      for (const [x, z] of pr.at) { zr = Math.min(zr, z); xr = Math.max(xr, Math.abs(x)); }
+      this.rutLine = { z: zr, x: xr, r: pr.w * 0.5 };
+    }
+    const L = this.rutLine, p = this.root.position, h = this.heading, depth = this.heft.rutDepth;
+    const fx = Math.sin(h), fz = Math.cos(h), rx = Math.cos(h) * L.x, rz = -Math.sin(h) * L.x;
+    const cx = p.x + fx * L.z, cz = p.z + fz * L.z, o = this.rutAt || (this.rutAt = [0, 0, 0, 0, 0]);
+    if (o[4] && depth >= 0.004) {
+      rut(this.sand, o[0], o[1], cx + rx, cz + rz, L.r, depth);
+      rut(this.sand, o[2], o[3], cx - rx, cz - rz, L.r, depth);
+    }
+    o[0] = cx + rx; o[1] = cz + rz; o[2] = cx - rx; o[3] = cz - rz; o[4] = 1;
+  }
+
   // prints, pressed sand and a little dust after any movement
   afterMove(dist, backing) {
     const S = this.spec, p = this.root.position, h = this.heading;
     const fx = Math.sin(h), fz = Math.cos(h), rx = Math.cos(h), rz = -Math.sin(h);
     this.printAcc += dist;
-    const pr = S.prints;
+    const pr = S.prints, H = this.heft;
     if (pr && this.terrain) {
+      const a = pr.a * H.mark;   // heavier, softer: deeper, darker prints
       while (this.printAcc > pr.pitch) {
         this.printAcc -= pr.pitch;
         for (const [px, pz] of pr.at) {
           const x = p.x + fx * pz + rx * px, z = p.z + fz * pz + rz * px;
-          if (this.sand.inside(x, z, 0.2)) this.terrain.stamp(x, z, h, pr.w, pr.l, pr.a);
+          if (this.sand.inside(x, z, 0.2)) this.terrain.stamp(x, z, h, pr.w, pr.l, a);
         }
       }
     } else if (this.printAcc > 1) this.printAcc = 0;
@@ -1122,11 +1210,13 @@ export class Machine {
     this.pressAcc += dist;
     if (S.press && this.pressAcc > 0.12) {
       this.pressAcc = 0;
+      const ks = clamp(0.6 + 0.4 * H.press, 0.5, 1.4);   // a heavy machine presses harder
       for (const [px, pz, hl, hw, st] of S.press) {
         const x = p.x + fx * pz + rx * px, z = p.z + fz * pz + rz * px;
-        if (this.sand.inside(x, z, 0.5)) this.sand.flattenRect(x, z, fx, fz, hl, hw, st);
+        if (this.sand.inside(x, z, 0.5)) this.sand.flattenRect(x, z, fx, fz, hl, hw, st * ks);
       }
     }
+    if (this.heftSpec.ruts && pr) this.cutRuts(dist, pr);
     // spinning tyres or slipping tracks throw a spray of grit (dark wet clods off wet sand) back from the drive wheels
     const f = S.foot;
     if (f && dist > 0 && this.slip > 0.15 && Math.random() < this.slip * dist * 30 && this.particles.spill) {
@@ -1222,7 +1312,11 @@ export class Machine {
     const beaconBusy = this.beacon.update(dt, time, running ? L : 0);
 
     if (running && this.state !== 'waking' && Math.random() < dt * (0.8 + this.rpm * 5)) this.puff(1, 0.1 + this.rpm * 0.12);
-    if (Math.abs(this.v) > 0 || Math.abs(this.turn) > 0 || this.state === 'waking' || this.state === 'working' || (this.ride && !this.ride.settled())) this.placeOnGround(0.5);
+    // the load and the arms set the springs' pose; while the body still squats, dives or sloshes keep riding
+    this.heftPose(dt);
+    if (!this.v) this.heft.rest(dt);
+    const H = this.heft, sway = this.ride && (H.swaying || H.changed(this.ride));
+    if (Math.abs(this.v) > 0 || Math.abs(this.turn) > 0 || this.state === 'waking' || this.state === 'working' || sway || (this.ride && !this.ride.settled())) this.placeOnGround(0.5);
     else if (this.ride && (this.rideT = (this.rideT || 0) - dt) <= 0) {
       // standing still: look every quarter second whether the sand moved under it, and ride down or up if it did
       this.rideT = 0.25;
@@ -1230,8 +1324,46 @@ export class Machine {
       this.ride.aim(this.groundFn, ps.x, ps.z, this.heading);
       if (!this.ride.settled()) this.placeOnGround(0.5);
     }
-    if (this.state === 'asleep' && !beaconBusy && this.lights <= 0 && this.shake <= 0 && (!this.ride || this.ride.settled())) this.quiet = true;
+    if (this.state === 'asleep' && !beaconBusy && this.lights <= 0 && this.shake <= 0 && !H.swaying && (!this.ride || this.ride.settled())) this.quiet = true;
     return true;
+  }
+
+  // What the load and the arms do on the springs. The load's weight (bucket, bed, drum, tank) makes the machine
+  // heavier: slower to pull away and to climb, deeper into soft ground, stiffer and lower on its springs. Where the
+  // weight sits tilts it: a full dump bed squats the tail, a full bucket raised high dips the loader's nose, the backhoe
+  // leans toward its swung-out hoe (its legs take most of that).
+  heftPose(dt) {
+    const H = this.heft;
+    let fr = this.capacity > 0 ? clamp(this.load / this.capacity, 0, 1) : 0, py = 0, pp = 0, pr = 0;
+    switch (this.kind) {
+      case 'dumptruck': case 'mixer': {
+        // the bed or drum sits over the rear wheels; tipping the bed slides the load further back
+        const t = this.kind === 'dumptruck' ? clamp(this.tilt || 0, 0, 1) : 0;
+        py = -0.05 * fr; pp = -(0.03 + 0.025 * t) * fr;
+        break;
+      }
+      case 'watertruck': {
+        // the tank empties as it sprays and fills back up while it waits
+        H.fill = clamp(H.fill + (this.state === 'working' ? -dt / 45 : this.state === 'ready' ? dt / 20 : 0), 0.2, 1);
+        fr = H.fill; py = -0.04 * fr; pp = -0.018 * fr;
+        break;
+      }
+      case 'loader': case 'skidsteer': {
+        const L = this.spec.L, up = clamp(((this.armA ?? L.C[0]) - L.G[0]) / (L.H[0] - L.G[0]), 0, 1.2);
+        const s = this.kind === 'loader' ? 1 : 0.8;
+        pp = s * (0.008 + 0.04 * fr) * (0.35 + 0.65 * up); py = -0.02 * fr * s;
+        break;
+      }
+      case 'backhoe': {
+        const p = this.pose;
+        if (!p) break;
+        const a = Math.PI + p.swing, k = (0.006 + 0.03 * fr) * clamp(p.r / 2.4, 0.3, 1.3) * (1 - 0.8 * (this.stab || 0));
+        pp = k * Math.cos(a); pr = -k * Math.sin(a);
+        break;
+      }
+    }
+    H.carry((this.heftSpec.load || 0) * fr);
+    H.py = py; H.pp = pp; H.pr = pr;
   }
 
   puff(n, size) { this.particles.exhaust(this.exhaustTip.getWorldPosition(_w), n, size); }
@@ -1611,7 +1743,7 @@ export class Bulldozer extends Machine {
     }
     const cutY = Math.max(0.02, s.base - 0.02);
     const cap = 140;
-    let got = 0, mw = 0;
+    let got = 0, mw = 0, gk = 0, km = 0;
     const mo = this.mo;
     for (const row of [0.1, 0.4]) for (let i = 0; i < 5; i++) {
       const l = (-1 + i * 0.5) * (BW / 2 - 0.22);
@@ -1619,18 +1751,19 @@ export class Bulldozer extends Machine {
       if (!this.sand.inside(x, z, 0.3)) continue;
       const g = this.sand.cutBelow(x, z, 0.32, cutY, cap - got, mo);
       got += g; mw += g * mo.v;
+      if (g > gk) { gk = g; km = mo.mat; }   // the berm is the kind of the biggest bite
     }
     if (got > 0) {
       const moist = mw / got;
       const spill = got * 0.1, rest = got - spill;
       for (const sd of [1, -1]) {
         const x = px + rx * sd * (BW / 2 + 0.3) - fx * 0.1, z = pz + rz * sd * (BW / 2 + 0.3) - fz * 0.1;
-        this.sand.addMound(clamp(x, -LIM - 1, LIM + 1), clamp(z, -LIM - 1, LIM + 1), 0.32, spill / 2, moist);
+        this.sand.addMound(clamp(x, -LIM - 1, LIM + 1), clamp(z, -LIM - 1, LIM + 1), 0.32, spill / 2, moist, km);
       }
       for (let i = 0; i < 5; i++) {
         const l = (-1 + i * 0.5) * (BW / 2 - 0.3);
         const x = px + fx * 0.8 + rx * l, z = pz + fz * 0.8 + rz * l;
-        this.sand.addMound(clamp(x, -LIM - 1, LIM + 1), clamp(z, -LIM - 1, LIM + 1), 0.48, rest / 5, moist);
+        this.sand.addMound(clamp(x, -LIM - 1, LIM + 1), clamp(z, -LIM - 1, LIM + 1), 0.48, rest / 5, moist, km);
       }
       if (Math.random() < 0.35) { const sd = Math.random() < 0.5 ? 1 : -1; _w.set(px + rx * sd * BW / 2 + fx * 0.3, this.ground(px, pz) + 0.3, pz + rz * sd * BW / 2 + fz * 0.3); this.particles.trickle(_w, 1); }
       if (Math.random() < dt * 5) { _w.set(px + fx * 0.6, this.ground(px, pz) + 0.1, pz + fz * 0.6); this.particles.dust(_w, 1); }
@@ -1794,24 +1927,25 @@ export class MotorGrader extends Machine {
     if (s.level === undefined) s.level = mean;
     s.level += (mean - s.level) * Math.min(1, dt * 0.7);
     const lvl = s.level, mo = this.mo;
-    let got = 0, mw = 0;
+    let got = 0, mw = 0, gk = 0, km = 0;
     for (let i = 0; i < n; i++) {
       if (!this.sand.inside(xs[i], zs[i], 0.3)) continue;
       const g = this.sand.cutBelow(xs[i], zs[i], 0.24, lvl + 0.01, 60 - got, mo);
       got += g; mw += g * mo.v;
+      if (g > gk) { gk = g; km = mo.mat; }   // what the blade carries is the kind of the biggest bite
     }
     let avail = got;
     const moist = got > 0 ? mw / got : 0;
     for (let i = 0; i < n && avail > 0; i++) {
       if (hs[i] < lvl - 0.015) {
         const put = Math.min((lvl - hs[i]) * 8, avail * 0.5);
-        this.sand.addMound(xs[i], zs[i], 0.24, put, moist);
+        this.sand.addMound(xs[i], zs[i], 0.24, put, moist, km);
         avail -= put;
       }
     }
     if (avail > 0) {
       const W = this.local(GR_HW * ca + 0.35, GR_Z - GR_HW * sa - 0.15);
-      this.sand.addMound(clamp(W.x, -LIM - 1, LIM + 1), clamp(W.z, -LIM - 1, LIM + 1), 0.32, avail, moist);
+      this.sand.addMound(clamp(W.x, -LIM - 1, LIM + 1), clamp(W.z, -LIM - 1, LIM + 1), 0.32, avail, moist, km);
       if (Math.random() < 0.3) { _w.set(W.x, this.ground(W.x, W.z) + 0.25, W.z); this.particles.trickle(_w, 1); }
     }
     this.work = clamp(0.3 + got / 12, 0.3, 1);
@@ -1889,6 +2023,7 @@ class LoaderBase extends Machine {
     const pre = Math.min(0.4, L.run * 0.5), runLen = Math.min(L.run, pre + 0.7);
     const steps = [this.poseStep(L.C, 0.4)];
     steps.push(...this.approachFront(o, lipG + pre));
+    if (o.help) steps.push(this.holdStep(o));   // helping: wait for the truck (or drum) before scooping
     steps.push(this.poseStep(L.G, 0.6));
     let tries = 0;
     const aim = { k: 'call', fn() {
@@ -1932,18 +2067,20 @@ class LoaderBase extends Machine {
     }
     if (s.base === undefined) { const c = this.local(0, lz); s.base = this.ground(c.x, c.z); }
     const cutY = Math.max(0.02, s.base - L.depth);
-    let got = 0, mw = 0;
+    let got = 0, mw = 0, gk = 0, km = 0;
     const mo = this.mo;
     for (let i = 0; i < 3; i++) {
       const c = this.local((i - 1) * L.width / 3, lz - 0.12);
       if (!this.sand.inside(c.x, c.z, 0.3)) continue;
       const g = this.sand.cutBelow(c.x, c.z, L.width / 4.5, cutY, this.capacity - this.load - got, mo);
       got += g; mw += g * mo.v;
+      if (g > gk) { gk = g; km = mo.mat; }
     }
     if (got > 0) {
       this.loadMoist = (this.loadMoist * this.load + mw) / (this.load + got);
+      loadKind(this, km, got);
       this.load += got;
-      if (Math.random() < 0.5) { const c = this.local((Math.random() - 0.5) * L.width, lz); _w.set(c.x, this.ground(c.x, c.z) + 0.05, c.z); this.particles.spray(_w, 2); }
+      if (Math.random() < 0.5) { const c = this.local((Math.random() - 0.5) * L.width, lz); _w.set(c.x, this.ground(c.x, c.z) + 0.05, c.z); this.particles.spray(_w, 2, km); }
     }
     this.work = clamp(0.4 + got / (dt * 60), 0.4, 1);
     if (this.load >= this.capacity - 0.5) s.done = true;
@@ -1968,7 +2105,9 @@ class LoaderBase extends Machine {
   planDump(o) {
     const L = this.spec.L;
     if (this.load < 0.5) return;                     // nothing in the bucket (the spot was already dug out)
-    const truck = L.truck ? this.findHauler(12, 4) : null;
+    // the machine it is helping first; any hauler close by for a loader (or a skid steer with a truck on its team)
+    const mate = this.helping && this.helping.canReceive && this.helping.canReceive() ? this.helping : null;
+    const truck = mate || (L.truck || this.haulMate ? this.findHauler(12, 4) : null);
     const steps = [];
     if (truck) {
       const B = truck.bedWorld();
@@ -2025,12 +2164,12 @@ class LoaderBase extends Machine {
         let left = out;
         if (truck) {
           const B = truck.bedWorld();
-          if (Math.hypot(B.x - px, B.z - pz) < 1.9 && truck.tilt < 0.05) left -= truck.receive(out, this.loadMoist);
+          if (Math.hypot(B.x - px, B.z - pz) < 1.9 && truck.tilt < 0.05) left -= truck.receive(out, this.loadMoist, this.loadMat);
         }
-        if (left > 1e-6) this.sand.addMound(clamp(px, -LIM - 1, LIM + 1), clamp(pz, -LIM - 1, LIM + 1), L.width * 0.3, left, this.loadMoist);
+        if (left > 1e-6) this.sand.addMound(clamp(px, -LIM - 1, LIM + 1), clamp(pz, -LIM - 1, LIM + 1), L.width * 0.3, left, this.loadMoist, this.loadMat);
         this.load = Math.max(0, this.load - out);
         _w.set(px, this.root.position.y + ly, pz);
-        this.particles.pour(_w, truck ? _w.y - 0.6 : this.ground(px, pz), 4, this.loadMoist);
+        this.particles.pour(_w, truck ? _w.y - 0.6 : this.ground(px, pz), 4, this.loadMoist, this.loadMat);
         if (this.voice && Math.random() < dt * 2) this.voice.rev();
       }
       return 0.6;
@@ -2041,7 +2180,7 @@ class LoaderBase extends Machine {
     if (this.load <= 0) return;
     const [lz] = this.lipLocal(this.armA, this.tilt);
     const P = this.local(0, lz);
-    this.sand.addMound(clamp(P.x, -LIM - 1, LIM + 1), clamp(P.z, -LIM - 1, LIM + 1), this.spec.L.width * 0.3, this.load, this.loadMoist);
+    this.sand.addMound(clamp(P.x, -LIM - 1, LIM + 1), clamp(P.z, -LIM - 1, LIM + 1), this.spec.L.width * 0.3, this.load, this.loadMoist, this.loadMat);
     this.load = 0;
   }
   onJobDone() { this.dockWith = null; }
@@ -2054,6 +2193,7 @@ class LoaderBase extends Machine {
     const f = this.load / this.capacity;
     this.loadMesh.visible = f > 0.02;
     if (this.loadMesh.visible) {
+      this.loadMesh.material = loadLook(this.loadMat);
       const w = this.loadMesh.userData.w, s = this.spec.L.blob;
       this.loadMesh.scale.set(w * (0.3 + 0.12 * f), s * (0.12 + 0.22 * f), s * (0.3 + 0.12 * f));
     }
@@ -2450,7 +2590,7 @@ export class Backhoe extends Machine {
     }
     for (let k = 0; k < 2; k++) this.stabs[k].rotation.z = (k ? -1 : 1) * lerp(2.5, sf[k], this.stab);
     this.hload.visible = this.load > 0.4;
-    if (this.hload.visible) this.hload.scale.setScalar(0.6 + 0.5 * this.load / this.capacity);
+    if (this.hload.visible) { this.hload.scale.setScalar(0.6 + 0.5 * this.load / this.capacity); this.hload.material = loadLook(this.loadMat); }
   }
 
   // target point -> swing angle, radius from the swing axis and height in the swing frame
@@ -2482,6 +2622,7 @@ export class Backhoe extends Machine {
     const R = -BH.SW[2] + 1.9;
     const steps = [this.armStep(0.5, () => ({ swing: 0, ...this.tuck() }))];
     steps.push(...this.approachRear(o, R));
+    if (o.help) steps.push(this.holdStep(o));   // helping: wait for the truck before digging
     steps.push({ k: 'anim', dur: 1.0, fn(k) { this.stab = ease(k); this.front = ease(k); this.work = 0.6; return 0.6; } });
     steps.push({ k: 'call', fn() {
       const pol = this.polar(o.x, o.z);
@@ -2497,9 +2638,15 @@ export class Backhoe extends Machine {
         if (sc < bs) { bs = sc; best = sw; }
       }
       const W = this.worldAt(best, 2.0, this.t3);
-      const gd = this.ground(W.x, W.z) - this.pivotY();
+      let gd = this.ground(W.x, W.z) - this.pivotY(), rd = 2.0, truck = null;
+      // a truck on its team standing within reach of the swing gets the sand instead
+      const tr = this.helping || this.haulMate;
+      if (tr && tr.canReceive && tr.canReceive()) {
+        const B = tr.bedWorld(), bp = this.polar(B.x, B.z);
+        if (bp.r > 1.0 && bp.r < 4.4) { best = bp.swing; rd = clamp(bp.r, 1.4, 3.0); gd = B.y - this.pivotY() + 0.2; truck = tr; }
+      }
       const list = [];
-      for (let k = 0; k < 3; k++) list.push(...this.scoop(pol.swing, clamp(pol.r + 0.45 - k * 0.45, 1.3, 2.6), g, best, gd));
+      for (let k = 0; k < 3; k++) list.push(...this.scoop(pol.swing, clamp(pol.r + 0.45 - k * 0.45, 1.3, 2.6), g, best, gd, rd, truck));
       list.push(this.armStep(0.9, () => ({ swing: 0, ...this.tuck() })));
       list.push({ k: 'anim', dur: 0.9, fn(k) { this.stab = 1 - ease(k); this.front = 1 - ease(k); return 0.5; } });
       this.steps.unshift(...list);
@@ -2507,7 +2654,7 @@ export class Backhoe extends Machine {
     return steps;
   }
 
-  scoop(sDig, r, g, sDump, gd) {
+  scoop(sDig, r, g, sDump, gd, rd = 2.0, truck = null) {
     const B = 0.48, depth = 0.4;
     return [
       this.armStep(0.8, () => ({ swing: sDig, r: r + 0.45, y: g + B + 0.6, th: -1.25 })),
@@ -2521,32 +2668,36 @@ export class Backhoe extends Machine {
         p.th = lerp(f.th, -2.55, k);
         this.applyArm();
         this.root.updateMatrixWorld(true);
-        let got = 0, mw = 0;
+        let got = 0, mw = 0, gk = 0, km = 0;
         const mo = this.mo;
         for (const q of [BH_TEETH, BH_CUT]) {
           const w = this.hbucket.localToWorld(this.t3.copy(q));
           if (!this.sand.inside(w.x, w.z, 0.3)) continue;
           const c = this.sand.cutBelow(w.x, w.z, 0.3, Math.max(0, w.y), this.capacity - this.load - got, mo);
           got += c; mw += c * mo.v;
+          if (c > gk) { gk = c; km = mo.mat; }
         }
         if (got > 0) {
           this.loadMoist = (this.loadMoist * this.load + mw) / (this.load + got);
+          loadKind(this, km, got);
           this.load += got;
-          if (Math.random() < 0.4) this.particles.spray(this.hbucket.localToWorld(this.t3.copy(BH_TEETH)), 2);
+          if (Math.random() < 0.4) this.particles.spray(this.hbucket.localToWorld(this.t3.copy(BH_TEETH)), 2, km);
         }
         this.work = 1;
         return 1;
       } },
       this.armStep(0.7, () => ({ r: r - 0.2, y: Math.max(g, gd) + B + 1.0, th: -2.6 })),
-      this.armStep(1.0, () => ({ swing: sDump, r: 2.0, y: gd + B + 0.8 })),
+      this.armStep(1.0, () => ({ swing: sDump, r: rd, y: gd + B + 0.8 })),
       this.armStep(1.0, () => ({ th: -0.4 }), function (k, dt) {
         if (k < 0.3 || this.load <= 0) return 0.5;
         const out = Math.min(this.load, this.capacity * dt / 0.55);
         this.root.updateMatrixWorld(true);
         const w = this.hbucket.localToWorld(this.t3.copy(BH_TEETH));
-        this.sand.addMound(clamp(w.x, -LIM - 1, LIM + 1), clamp(w.z, -LIM - 1, LIM + 1), 0.5, out, this.loadMoist);
+        let left = out;
+        if (truck) { const Bw = truck.bedWorld(); if (Math.hypot(Bw.x - w.x, Bw.z - w.z) < 2.2 && !(truck.tilt > 0.05)) left -= truck.receive(out, this.loadMoist, this.loadMat); }
+        if (left > 1e-6) this.sand.addMound(clamp(w.x, -LIM - 1, LIM + 1), clamp(w.z, -LIM - 1, LIM + 1), 0.5, left, this.loadMoist, this.loadMat);
         this.load = Math.max(0, this.load - out);
-        this.particles.pour(w, this.ground(w.x, w.z), 3, this.loadMoist);
+        this.particles.pour(w, this.ground(w.x, w.z), 3, this.loadMoist, this.loadMat);
         return 0.5;
       }),
     ];
@@ -2558,7 +2709,7 @@ export class Backhoe extends Machine {
     if (this.load <= 0) return;
     this.root.updateMatrixWorld(true);
     const w = this.hbucket.localToWorld(this.t3.copy(BH_TEETH));
-    this.sand.addMound(clamp(w.x, -LIM - 1, LIM + 1), clamp(w.z, -LIM - 1, LIM + 1), 0.5, this.load, this.loadMoist);
+    this.sand.addMound(clamp(w.x, -LIM - 1, LIM + 1), clamp(w.z, -LIM - 1, LIM + 1), 0.5, this.load, this.loadMoist, this.loadMat);
     this.load = 0;
   }
   onSleep() { this.stab = 0; this.front = 0; }
@@ -2653,10 +2804,11 @@ class TruckBase extends Machine {
     this.root.updateMatrixWorld(true);
     return this._bed.set(...this.spec.bed).applyMatrix4(this.root.matrixWorld);
   }
-  receive(vol, moist = 0) {
+  receive(vol, moist = 0, mat = 0) {
     const a = Math.max(0, Math.min(vol, this.capacity - this.load));
     if (a <= 0) return 0;
     this.loadMoist = (this.loadMoist * this.load + moist * a) / (this.load + a);
+    loadKind(this, mat >= 0 && mat < 4 ? mat | 0 : 0, a);
     this.load += a;
     this.idle = 0;
     return a;
@@ -2668,27 +2820,40 @@ class TruckBase extends Machine {
     if (this.helpT > 0) return;
     this.helpT = 1;
     for (const o of this.fleet) if (o.dockWith === this) { this.idle = 0; return; }
-    if (this.load >= this.capacity * 0.9) {
-      if (this.dumpZone && this.dumpZone.length) {
+    if (this.load >= this.fillAt()) {
+      if (this.haulNext && this.job) this.haulNext();
+      else if (this.dumpZone && this.dumpZone.length) {
         const z = this.dumpZone[this.dumpNext++ % this.dumpZone.length];
-        const p = new THREE.Vector3(z.x, this.ground(z.x, z.z), z.z); p.order = true; p.area = true;
+        const p = new THREE.Vector3(z.x, this.ground(z.x, z.z), z.z); p.order = true; p.area = true; p.haul = true;
+        if (z.cells) p.cells = z.cells;
+        this.atHelper = null; this.helpTries = 0;
         this.orders.push(p);
+        if (this.job) this.job.tries = (this.job.tries || 0) + 1;   // a load on its way (counted off when it lands)
       }
       return;
     }
     const dig = this.findDigger();
-    if (!dig) return;
+    if (!dig) { this.atHelper = null; return; }
     this.idle = 0;
     const spot = this.helperSpot(dig);
     if (!spot) return;
     const pos = this.root.position;
-    if (Math.hypot(spot.x - pos.x, spot.z - pos.z) < 1.5) return;
+    // there (or as near as it could get after a few goes): the helper may start loading
+    const tries = this.helpTries || 0;
+    if (Math.hypot(spot.x - pos.x, spot.z - pos.z) < 1.5 || (tries >= 3 && this.bedNear(dig))) { this.atHelper = dig; return; }
+    // the spot beside the friend could not be reached: have the friend dig close to where the truck is instead
+    if (tries >= 5 && this.job && this.job.mate === dig) { this.job.anchor = { x: pos.x, z: pos.z, near: true }; this.helpTries = 0; }
+    this.atHelper = null;
+    if (this.job && this.job.mate === dig) this.helpTries = (this.helpTries || 0) + 1;
     this.state = 'driving';
     this.steps = [];
     if (spot.pre) this.steps.push({ k: 'drive', x: spot.pre[0], z: spot.pre[1], tol: 0.6 });
     this.steps.push({ k: 'drive', x: spot.x, z: spot.z, tol: 0.4 });
   }
   findDigger() {
+    // the friend on its team first, whatever it is doing right now
+    const mate = this.job && this.job.mate;
+    if (mate && mate.root && !mate.parked && mate.state !== 'asleep' && mate.state !== 'sleeping') return mate;
     let best = null, bd = 28;
     const p = this.root.position;
     for (const o of this.fleet) {
@@ -2704,20 +2869,38 @@ class TruckBase extends Machine {
   }
   helperSpot(dig) {
     const p = this.root.position, e = dig.root.position;
-    if (dig.kind === 'loader') {
-      const T = dig.target || e;
-      let vx = p.x - T.x, vz = p.z - T.z; const d = Math.hypot(vx, vz) || 1; vx /= d; vz /= d;
-      const [x, z] = this.clampXZ(T.x + vx * 5.5, T.z + vz * 5.5, 0.5);
+    const team = this.job && this.job.mate === dig;
+    // bringing loads: wait on the side of the dig toward where the loads go, so the way there is clear
+    const Z = team && this.job.kind === 'bring' && this.dumpZone && this.dumpZone.length ? this.dumpZone[this.dumpNext % this.dumpZone.length] : null;
+    if (dig.kind === 'loader' || dig.kind === 'skidsteer') {
+      const T = (team && this.job.src) || dig.target || e;
+      // well clear of where it scoops and backs out (a bucket machine wedged against the truck cannot turn free)
+      const far = team ? (dig.kind === 'skidsteer' ? 5.8 : 6.6) : (dig.kind === 'skidsteer' ? 4.4 : 5.5);
+      let vx = p.x - T.x, vz = p.z - T.z;
+      const d = Math.hypot(vx, vz);
+      let ux = vx, uz = vz, ul = d;
+      if (Z) { ux = Z.x - T.x; uz = Z.z - T.z; ul = Math.hypot(ux, uz); }
+      // already a short drive from the dig (on the right side): stay put (a truck that keeps shuffling only gets in the way)
+      if (d > far - 1.5 && d < far + 2.5 && (!Z || vx * ux + vz * uz > 0.3 * d * ul)) return { x: p.x, z: p.z };
+      if (ul > 0.1) { vx = ux / ul; vz = uz / ul; } else { vx = 1; vz = 0; }
+      const [x, z] = this.clampXZ(T.x + vx * far, T.z + vz * far, 0.5);
       return { x, z };
     }
-    // beside the excavator, broadside, bed in reach of its dump swing
+    // beside the excavator (or the backhoe's swing), broadside, bed in reach of its dump swing
     let dx, dz;
-    if (dig.target) { dx = dig.target.x - e.x; dz = dig.target.z - e.z; } else { dx = Math.sin(dig.heading || 0); dz = Math.cos(dig.heading || 0); }
+    const back = dig.kind === 'backhoe';
+    const tgt = dig.target || (team && this.job.src);
+    if (tgt) { dx = tgt.x - e.x; dz = tgt.z - e.z; } else { dx = Math.sin(dig.heading || 0) * (back ? -1 : 1); dz = Math.cos(dig.heading || 0) * (back ? -1 : 1); }
     const dl = Math.hypot(dx, dz) || 1; dx /= dl; dz /= dl;
+    // still on its way: meet it where it will stand to dig, not where it is now
+    const st = back ? 4.2 : 3.2;
+    const e2 = tgt && dl > st + 2 ? { x: tgt.x - dx * st, z: tgt.z - dz * st } : e;
+    const E = back ? { x: e2.x + dx * 1.62, z: e2.z + dz * 1.62 } : e2;   // the backhoe swings round a pivot behind its cab
     let sx = dz, sz = -dx;
-    if ((p.x - e.x) * sx + (p.z - e.z) * sz < 0) { sx = -sx; sz = -sz; }
-    const bed = -this.spec.bed[2];
-    const bx = e.x + sx * 3.2, bz = e.z + sz * 3.2;
+    const R = Z || p;
+    if ((R.x - E.x) * sx + (R.z - E.z) * sz < 0) { sx = -sx; sz = -sz; }
+    const bed = -this.spec.bed[2], lat = back ? 3.0 : 3.5;
+    const bx = E.x + sx * lat, bz = E.z + sz * lat;
     const [x, z] = this.clampXZ(bx + dx * bed, bz + dz * bed, 0.5);
     return { x, z, pre: this.clampXZ(x - dx * 3.5, z - dz * 3.5, 0.5) };
   }
@@ -2727,6 +2910,18 @@ class TruckBase extends Machine {
     return spots;
   }
   cancelOrders() { super.cancelOrders(); this.dumpZone = null; }
+  // how full the bed gets before it drives off: about two goes of the friend filling it (a toddler should not wait long)
+  fillAt() {
+    const m = this.job && this.job.mate;
+    return m && this.job.kind === 'bring' ? clamp((YIELD[m.kind] || 40) * 2, 56, this.capacity * 0.7) : this.capacity * 0.9;
+  }
+  // a helper waits for this before each scoop: parked beside it and ready to take sand
+  readyForLoad(h) { return this.atHelper === h && this.canReceive() && this.bedNear(h); }
+  // close enough for this friend to fill: in an arm's swing of a digger; a short drive for a bucket machine
+  bedNear(h) {
+    const b = this.bedWorld(), e = h.root.position;
+    return Math.hypot(b.x - e.x, b.z - e.z) < (BUCKETERS.includes(h.kind) ? 12 : 5.2);
+  }
 }
 
 // ------------------------------------------------------------------ dump truck
@@ -2787,10 +2982,153 @@ export class DumpTruck extends TruckBase {
     return root;
   }
 
-  // an outlined area is where full loads go: dump there now if there is anything in the bed, later loads follow by themselves
-  planArea(poly) {
-    this.dumpZone = gridInside(poly, 2.2, 6); this.dumpNext = 0;
-    return this.load > this.capacity * 0.1 && this.dumpZone.length ? [this.dumpZone[this.dumpNext++]] : [];
+  // ---------- teamwork ----------
+  // A job is either 'bring' (loads of sand to where it was sent, filled by a digging friend it calls over) or 'away'
+  // (carrying a digger's sand away from the digger's painted area). this.dumpZone holds where the loads go.
+  // A tap: bring a load of sand here (a bed that is already partly full goes there straight away).
+  command(world) {
+    if (this.parked) return false;
+    if (this.job && this.job.kind === 'away') this.endJob();
+    const [x, z] = this.clampXZ(world.x, world.z, 0.5);
+    this.bring([{ x, z, cells: null }], 1);
+    return true;
+  }
+  // a painted area is where the loads go: one load for each part of it (up to three); the paint fades as each lands
+  planArea(reg) {
+    if (this.job && this.job.kind === 'away') this.endJob();
+    const zone = reg.cover(2.2, 6, 1.5);
+    reg.assign(zone);
+    this.bring(zone, clamp(zone.length, 1, 3), true);
+    return [];
+  }
+  bring(spots, loads, isArea = false) {
+    let j = this.job;
+    if (!j) { j = this.job = { kind: 'bring', left: 0, mate: null, src: null, tryT: 0, lonely: 0 }; this.dumpZone = []; this.dumpNext = 0; }
+    if (!this.dumpZone) { this.dumpZone = []; this.dumpNext = 0; }
+    for (const s of spots) this.dumpZone.push(s);
+    if (isArea) j.area = this.area;
+    j.left = Math.min(8, j.left + loads);
+    j.tryT = 0;
+    if (this.load > this.capacity * 0.1 && !this.hauling()) this.haulNext();
+    this.idle = 0;
+    if (this.state === 'asleep' || this.state === 'sleeping') this.wake();
+    else if (this.state === 'ready' && this.orders.length) this.nextOrder();
+  }
+  hauling() { return this.orders.some((o) => o.haul) || !!(this.target && this.target.haul); }
+  haulNext() {
+    const j = this.job;
+    let z = this.dumpZone && this.dumpZone.length ? this.dumpZone[this.dumpNext++ % this.dumpZone.length] : null;
+    if (j) j.tries = (j.tries || 0) + 1;
+    if (!z || (j && j.tries > 4)) {
+      // could not get through to where the loads go after several goes: tip it just behind, here
+      const [fx, fz] = this.fwd(), q = this.root.position;
+      const [x, zz] = this.clampXZ(q.x - fx * 3.2, q.z - fz * 3.2, 0.5);
+      z = { x, z: zz, cells: null };
+    }
+    const p = new THREE.Vector3(z.x, this.ground(z.x, z.z), z.z); p.order = true; p.area = true; p.haul = true;
+    if (z.cells) p.cells = z.cells;
+    this.orders.push(p);
+    this.atHelper = null; this.helpTries = 0;
+  }
+  // a load has landed: the bed went from carrying sand to (nearly) empty
+  landed() {
+    const j = this.job;
+    if (this.load > this.capacity * 0.1) { j.bedFull = true; return false; }
+    if (this.load > this.capacity * 0.05 || !j.bedFull) return false;
+    j.bedFull = false; j.tries = 0;
+    return true;
+  }
+  // called by a digger that has a painted area and nobody to carry its sand
+  haulAway(dig) {
+    if (this.job || this.parked || !dig.area) return false;
+    const zone = haulAwaySpots(this.sand, this.fleet, dig.area);
+    if (!zone.length) return false;
+    this.job = { kind: 'away', mate: dig, left: Infinity, src: null };
+    dig.haulMate = this;
+    this.dumpZone = zone; this.dumpNext = 0;
+    greet(this.fleet, dig, this);
+    return true;
+  }
+  endJob() {
+    const j = this.job;
+    if (!j) return;
+    this.job = null;
+    if (j.mate) { if (j.mate.helping === this) letGo(j.mate); if (j.mate.haulMate === this) j.mate.haulMate = null; }
+    this.atHelper = null; this.helpTries = 0;
+    if (!this.hauling()) this.dumpZone = null;
+  }
+  cancelOrders() { this.endJob(); super.cancelOrders(); }
+  update(dt, time) { if (this.job) this.teamTick(Math.min(dt, 0.05)); return super.update(dt, time); }
+  // a few times a second: keep the friend busy, call one if there is none, and end the job when it is done
+  teamTick(dt) {
+    const j = this.job;
+    this.teamT = (this.teamT || 0) - dt;
+    if (this.teamT > 0) return;
+    this.teamT = 0.25;
+    if (this.parked || this.parkWanted || this.state === 'asleep' || this.state === 'sleeping') { this.endJob(); return; }
+    const hauling = this.hauling(), m = j.mate;
+    if (this.landed() && j.kind === 'bring') j.left--;
+    if (j.kind === 'away') {
+      const busy = m && !m.parked && m.state !== 'asleep' && m.state !== 'sleeping' && (m.orders.some((o) => o.area) || !!(m.target && m.target.area));
+      if (busy) { this.idle = 0; return; }
+      // the digger has finished: take what is in the bed away, then the job is over
+      if (hauling) return;
+      if (this.load > this.capacity * 0.1) { if (this.state === 'ready') { this.haulNext(); this.nextOrder(); } return; }
+      this.endJob();
+      return;
+    }
+    // loads still to fill (one on its way counts as done): none left lets the friend go; the job ends once the bed is empty
+    if (j.left - (hauling ? 1 : 0) <= 0) {
+      if (m) { letGo(m); j.mate = null; }
+      if (hauling) return;
+      if (this.load > this.capacity * 0.1) { if (this.state === 'ready') { this.haulNext(); this.nextOrder(); } return; }
+      this.endJob();
+      return;
+    }
+    if (m && (m.helping !== this || m.parked)) j.mate = null;   // the child gave the helper its own job
+    if (!j.mate) {
+      j.tryT -= 0.25; j.skipT = (j.skipT || 0) - 0.25;
+      if (j.tryT <= 0) {
+        j.tryT = 2;
+        const p = this.root.position, h = recruit(this.fleet, p.x, p.z, DIGGERS, (o) => o !== j.skip || (j.skipT || 0) <= 0);
+        if (h) { j.mate = h; j.everMate = true; h.helping = this; j.src = null; this.helpTries = 0; greet(this.fleet, this, h); }
+      }
+      if (!j.mate) {
+        // nobody free to help for a while: take what is in the bed (it may still wait beside a digger at work)
+        j.lonely += 0.25;
+        if (j.lonely > 8 && !hauling && this.state === 'ready' && this.load > this.capacity * 0.1) { j.lonely = 0; this.haulNext(); this.nextOrder(); }
+        // nobody at all to fill it and an empty bed: just drive over there (a tap still does something), then stop
+        else if (j.lonely > 6 && !hauling && this.state === 'ready' && !j.everMate) { j.left = 0; this.haulNext(); this.nextOrder(); }
+        return;
+      }
+    }
+    j.lonely = 0;
+    const h = j.mate;
+    h.idle = 0; this.idle = 0;
+    // a friend that has not moved or scooped for a long while is stuck: let it go and look for another
+    const hp = h.root.position, w = j.watch;
+    if (!w || w.h !== h || Math.hypot(hp.x - w.x, hp.z - w.z) > 0.4 || Math.abs(h.load - w.load) > 0.5 || this.hauling() || this.atHelper !== h) {
+      j.watch = { h, x: hp.x, z: hp.z, load: h.load, t: 0 };
+    } else if ((w.t += 0.25) > 30) {
+      letGo(h); j.mate = null; j.skip = h; j.skipT = 40; j.watch = null;
+      return;
+    }
+    // one scoop at a time, where the sand is, a little way from where the loads are going
+    const pending = h.orders.some((o) => o.help === this) || !!(h.target && h.target.help === this);
+    if (pending || h.state === 'waking') return;
+    // the last go brought nothing (out of reach, a wall, a hole): two of those and it digs somewhere new
+    const got = this.load + h.load;
+    if (j.gave !== undefined && !this.hauling()) j.dry = Math.abs(got - j.gave) > 1 ? 0 : (j.dry || 0) + 1;
+    j.gave = got;
+    if (j.dry >= 2 && j.anchor) { (j.shun || (j.shun = [])).push(j.anchor); if (j.shun.length > 4) j.shun.shift(); j.anchor = null; j.dry = 0; }
+    const avoid = areasOf(this.fleet), Z = this.dumpZone[this.dumpNext % this.dumpZone.length];
+    // dig round one spot (the anchor) so the friend and the truck stay put; a truck that could not get beside the
+    // friend sets the anchor near itself instead
+    const A = j.anchor;
+    let s = A ? sourceSpot(this.sand, this.fleet, A.x, A.z, A.near ? { r0: 3.5, r1: 6, step: 0.75, avoid, keep: [h], shun: j.shun } : { r1: 1.8, step: 0.6, avoid, keep: [h], from: j.src || A }) : null;
+    const fresh = !s || A.near;
+    if (!s) s = sourceSpot(this.sand, this.fleet, Z.x, Z.z, { r0: 5.5, r1: 10, step: 1, avoid, keep: [h], shun: j.shun });
+    if (s) { if (fresh) j.anchor = { x: s.x, z: s.z }; j.src = s; helpOrder(h, s.x, s.z, this); }
   }
 
   rigMore() {
@@ -2808,7 +3146,7 @@ export class DumpTruck extends TruckBase {
     this.bedRam.set(this._a, this._b);
     const f = this.load / this.capacity;
     this.loadMesh.visible = f > 0.004;
-    if (this.loadMesh.visible) this.loadMesh.scale.set(0.9, 0.08 + 0.75 * Math.pow(f, 0.8), 1.25 * (0.55 + 0.45 * Math.min(1, f * 2)));
+    if (this.loadMesh.visible) { this.loadMesh.scale.set(0.9, 0.08 + 0.75 * Math.pow(f, 0.8), 1.25 * (0.55 + 0.45 * Math.min(1, f * 2))); this.loadMesh.material = loadLook(this.loadMat); }
   }
   // the heap in the bed stays roughly level as the truck tips over bumps, and wobbles a moment after a jolt
   sloshLoad(dt) {
@@ -2835,12 +3173,12 @@ export class DumpTruck extends TruckBase {
     if (this.load <= 0 || (this.tilt < 0.3 && !all)) return;
     const out = all ? this.load : Math.min(this.load, this.capacity * dt / 3.2 * boost * clamp((this.tilt - 0.3) / 0.5, 0.2, 1.4));
     const P = this.local(0, -2.45 - this.tilt * 0.5);
-    this.sand.addMound(clamp(P.x, -LIM - 1, LIM + 1), clamp(P.z, -LIM - 1, LIM + 1), 0.75, out, this.loadMoist);
+    this.sand.addMound(clamp(P.x, -LIM - 1, LIM + 1), clamp(P.z, -LIM - 1, LIM + 1), 0.75, out, this.loadMoist, this.loadMat);
     this.load = Math.max(0, this.load - out);
     const T = this.local((Math.random() - 0.5) * 1.4, -2.15);
     _w.set(T.x, this.root.position.y + 0.95, T.z);
-    this.particles.pour(_w, this.ground(P.x, P.z), 5, this.loadMoist);
-    if (Math.random() < dt * 8) { _w.set(P.x, this.ground(P.x, P.z) + 0.1, P.z); this.particles.dust(_w, 1); }
+    this.particles.pour(_w, this.ground(P.x, P.z), 5, this.loadMoist, this.loadMat);
+    if (this.loadMat !== 2 && Math.random() < dt * 8) { _w.set(P.x, this.ground(P.x, P.z) + 0.1, P.z); this.particles.dust(_w, 1); }
   }
   dropLoad() { /* the load stays in the bed */ }
   animateMore(dt) { this.applyBed(); this.sloshLoad(Math.min(dt, 0.05)); }
@@ -2923,6 +3261,38 @@ export class MixerTruck extends TruckBase {
 
   rigMore() { this.drumSpin = this.part('drumSpin'); this.chute = this.part('chute'); }
 
+  // ---------- teamwork: an empty drum calls a free wheel loader or skid steer to top it up ----------
+  command(world) { if (!this.parked) this.wantFill(); return super.command(world); }
+  workArea(a) { if (!this.parked) this.wantFill(); return super.workArea(a); }
+  wantFill() {
+    if (this.job || this.load >= this.capacity * 0.35) return;
+    const p = this.root.position, h = recruit(this.fleet, p.x, p.z, BUCKETERS);
+    if (!h) return;
+    this.job = { kind: 'fill', mate: h, src: null };
+    h.helping = this;
+    greet(this.fleet, this, h);
+  }
+  canReceive() { return super.canReceive() || (!!this.waitFill && !this.parked && this.load < this.capacity - 1); }
+  readyForLoad(h) { return !!this.waitFill && !!this.job && this.job.mate === h && this.load < this.capacity - 1; }
+  endJob() { const j = this.job; this.job = null; this.waitFill = false; if (j && j.mate && j.mate.helping === this) letGo(j.mate); }
+  cancelOrders() { this.endJob(); super.cancelOrders(); }
+  update(dt, time) { if (this.job) this.teamTick(Math.min(dt, 0.05)); return super.update(dt, time); }
+  teamTick(dt) {
+    this.teamT = (this.teamT || 0) - dt;
+    if (this.teamT > 0) return;
+    this.teamT = 0.25;
+    const j = this.job, h = j.mate;
+    if (this.parked || this.state === 'asleep' || this.state === 'sleeping' || !h || h.helping !== this) { this.endJob(); return; }
+    h.idle = 0;
+    if (!this.waitFill) { if (this.state === 'ready' && !this.orders.length) this.endJob(); return; }
+    const pending = h.orders.some((o) => o.help === this) || !!(h.target && h.target.help === this);
+    if (pending || h.state === 'waking') return;
+    const p = this.root.position, avoid = areasOf(this.fleet);
+    let s = j.src ? sourceSpot(this.sand, this.fleet, j.src.x, j.src.z, { r1: 2, step: 0.75, avoid, keep: [h], from: j.src }) : null;
+    if (!s) s = sourceSpot(this.sand, this.fleet, p.x, p.z, { r0: 4.5, r1: 8, step: 1, avoid, keep: [h] });
+    if (s) { j.src = s; helpOrder(h, s.x, s.z, this); }
+  }
+
   // a drum load taken evenly and very thinly from a wide disc of sand around the truck (mass-conserving)
   selfLoad(vol, R = 3.4) {
     const p = this.root.position, mo = this.mo;
@@ -2930,23 +3300,34 @@ export class MixerTruck extends TruckBase {
     for (let x = -R; x <= R; x += 0.5) for (let z = -R; z <= R; z += 0.5) if (x * x + z * z <= R * R && this.sand.inside(p.x + x, p.z + z, 0.5)) pts.push([p.x + x, p.z + z]);
     if (!pts.length) return 0;
     let got = 0, mw = 0;
+    const kv = [0, 0, 0, 0];   // how much of each kind of ground went in
     for (let pass = 0; pass < 3 && got < vol - 0.01; pass++) {
       const per = (vol - got) / pts.length;
       for (const [x, z] of pts) {
         const g = this.sand.cutBelow(x, z, 0.3, Math.max(0.03, this.ground(x, z) - 0.06), per, mo);
-        got += g; mw += g * mo.v;
+        got += g; mw += g * mo.v; kv[mo.mat] += g;
       }
     }
     this.loadMoist = (this.loadMoist * this.load + mw) / Math.max(1e-6, this.load + got);
+    if (got > 0) loadKind(this, kv.indexOf(Math.max(...kv)), got);
     this.load += got;
     return got;
   }
 
   plan(o) {
     const steps = [];
-    if (this.load < 8) {
-      steps.push({ k: 'anim', dur: 3.0, fn(k, dt) { this.drumSpeed = 3; this.selfLoad(MIX_CAP * 0.7 * dt / 3.0); this.work = 0.8; return 0.85; } });
-    }
+    const mix = { k: 'anim', dur: 3.0, fn(k, dt) { this.drumSpeed = 3; this.selfLoad(MIX_CAP * 0.7 * dt / 3.0); this.work = 0.8; return 0.85; } };
+    if (this.load < MIX_CAP * 0.35 && this.job && this.job.mate) {
+      // a friend with a bucket is coming to fill the drum: wait here for it (and mix a drum after all if it can't)
+      steps.push({ k: 'anim', dur: 60, fn(k, dt, s) {
+        this.waitFill = true; this.drumSpeed = 1.5; this.work = 0.2; this.idle = 0;
+        const j = this.job, h = j && j.mate;
+        const want = h ? Math.min(MIX_CAP * 0.6, (YIELD[h.kind] || 40) * 2.5) : 0;
+        if (!h || this.load >= want) s.t = s.dur;
+        if (s.t >= s.dur) { this.waitFill = false; this.endJob(); if (this.load < 8) this.steps.splice(1, 0, mix); }
+        return 0.35;
+      } });
+    } else if (this.load < 8) steps.push(mix);
     steps.push(...this.approachRear(o, 2.75));
     steps.push({ k: 'anim', dur: 0.8, fn(k) { this.chuteT = ease(k); return 0.5; } });
     steps.push({ k: 'anim', dur: 4.0, fn(k, dt, s) {
@@ -2967,11 +3348,11 @@ export class MixerTruck extends TruckBase {
     const a = this.chute.rotation.y;
     const lx = -Math.sin(a) * 0.85, lz = -2.2 - Math.cos(a) * 0.85;
     const P = this.local(lx, lz - 0.2);
-    this.sand.addMound(clamp(P.x, -LIM - 1, LIM + 1), clamp(P.z, -LIM - 1, LIM + 1), 0.6, out, 1);
+    this.sand.addMound(clamp(P.x, -LIM - 1, LIM + 1), clamp(P.z, -LIM - 1, LIM + 1), 0.6, out, 1, this.loadMat);
     this.load = Math.max(0, this.load - out);
     const T = this.local(lx, lz);
     _w.set(T.x, this.root.position.y + 1.3, T.z);
-    this.particles.pour(_w, this.ground(P.x, P.z), 4, 1);
+    this.particles.pour(_w, this.ground(P.x, P.z), 4, 1, this.loadMat);
   }
   dropLoad() {}
   animateMore(dt) {

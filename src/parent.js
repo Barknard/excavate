@@ -47,8 +47,6 @@ export class ParentPanel {
         <button data-v="5">5 min</button><button data-v="10">10 min</button><button data-v="15">15 min</button></div></div>
       <div class="row"><div class="lbl">View</div><div class="seg" data-k="view">
         <button data-v="close">Close up, follows the picked machine</button><button data-v="whole">Whole site on one screen</button></div></div>
-      <div class="row"><div class="lbl">Hand tool size (shovel, push, bucket, water)</div><div class="seg" data-k="brush">
-        <button data-v="S">Small</button><button data-v="M">Medium</button><button data-v="L">Large</button><button data-v="XL">Extra large</button></div></div>
       <div class="row"><div class="lbl">Elevation lines on the sand</div><div class="seg" data-k="contours">
         <button data-v="true">On</button><button data-v="false">Off</button></div></div>
       <div class="row"><div class="lbl">Sound</div><div class="seg" data-k="volume">

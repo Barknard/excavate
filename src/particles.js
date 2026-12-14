@@ -19,6 +19,9 @@
 //   .waterfx  foam flecks and spreading rings on the water (waterfx.js)
 //   spill(p, vol, moist, n, speed, up, dirx, dirz)  throw real sand (vol already taken from the world) as grains
 //   drop(p, vol, moist, n, spread)                  let real sand fall as a stream of grains
+// Kinds of ground: spray, trickle, pour, spill and drop read p.mat (optional, an index into GROUND in sim.js) for
+// what the sand is made of; it tints the grains and specks and is laid down where real sand lands. Without it
+// they take the look of the ground under p.
 import * as THREE from 'three';
 import { softDotTexture } from './toon.js';
 import { Grains } from './grains.js';
@@ -29,6 +32,9 @@ const MAX = 1400;
 const DEAD = 0, GRAIN = 1, DUST = 2, SMOKE = 3, DROP = 4, SETTLE = 5, MIST = 6, DROPLET = 7;
 
 const C_SAND = [0.86, 0.72, 0.47], C_SAND_WET = [0.62, 0.48, 0.3];
+// fine specks per kind of ground (sand, soil, gravel, clay), dry and wet
+const C_FINE = [C_SAND, [0.55, 0.4, 0.28], [0.68, 0.66, 0.62], [0.82, 0.55, 0.37]];
+const C_FINE_WET = [C_SAND_WET, [0.4, 0.28, 0.19], [0.52, 0.5, 0.47], [0.6, 0.38, 0.24]];
 const C_DUST = [0.9, 0.82, 0.66], C_DUST_LIGHT = [0.97, 0.92, 0.8];
 const C_SMOKE_LIGHT = [0.84, 0.83, 0.82];
 const C_WATER = [0.62, 0.86, 0.95], C_WATER_LIGHT = [0.8, 0.94, 1.0], C_MIST = [0.9, 0.97, 1.0];
@@ -163,27 +169,33 @@ export class Particles {
   ground(x, z) { return this.sand.inside(x, z) ? this.sand.surfaceAt(x, z) : 0; }
 
   // sand flicked up by teeth or a blade: mostly big chunky grains, with a few fine specks between them
-  spray(p, n) {
-    this.grains.chips(p.x, p.y + 0.05, p.z, Math.max(1, Math.round(n * 0.7)), 0.2, 1.7);
+  // the kind of ground for p: mat if given, else p.mat, else -1 (unknown: the look of the ground under p)
+  kindOf(p, mat) { const g = mat ?? p.mat; return g >= 0 && g < C_FINE.length ? g : -1; }
+  fineColour(p, g, wet) { if (g < 0) g = this.sand.materialAt(p.x, p.z); return (wet ? C_FINE_WET : C_FINE)[g] || C_SAND; }
+
+  spray(p, n, mat) {
+    const g = this.kindOf(p, mat), c = this.fineColour(p, g, false);
+    this.grains.chips(p.x, p.y + 0.05, p.z, Math.max(1, Math.round(n * 0.7)), 0.2, 1.7, g);
     const fine = Math.round(n * 0.35);
-    for (let k = 0; k < fine; k++) this.spawn(GRAIN, p.x, p.y + 0.05, p.z, this.rnd(1.6), 1 + Math.random() * 1.4, this.rnd(1.6), 0.06 + Math.random() * 0.04, 1.2, C_SAND, 0, 1, 0.05);
+    for (let k = 0; k < fine; k++) this.spawn(GRAIN, p.x, p.y + 0.05, p.z, this.rnd(1.6), 1 + Math.random() * 1.4, this.rnd(1.6), 0.06 + Math.random() * 0.04, 1.2, c, 0, 1, 0.05);
   }
-  trickle(p, n) {
+  trickle(p, n, mat) {
+    const g = this.kindOf(p, mat);
     for (let k = 0; k < n; k++) {
-      const g = this.grains, r = g.size(0.2);
-      g.spawn(p.x + this.rnd(0.4), p.y, p.z + this.rnd(0.4), this.rnd(0.3), -0.2, this.rnd(0.3), r, 0, 0.2);
+      const gr = this.grains, r = gr.size(0.2);
+      gr.spawn(p.x + this.rnd(0.4), p.y, p.z + this.rnd(0.4), this.rnd(0.3), -0.2, this.rnd(0.3), r, 0, 0.2, undefined, g);
     }
   }
-  pour(p, groundY, n, wet = 0) {
-    const c = wet > 0.4 ? C_SAND_WET : C_SAND;
-    this.grains.drop(p.x, p.y, p.z, 0, wet, Math.max(1, Math.round(n * 0.6)), 0.5);
+  pour(p, groundY, n, wet = 0, mat) {
+    const g = this.kindOf(p, mat), c = this.fineColour(p, g, wet > 0.4);
+    this.grains.drop(p.x, p.y, p.z, 0, wet, Math.max(1, Math.round(n * 0.6)), 0.5, g);
     const fine = Math.round(n * 0.4);
     for (let k = 0; k < fine; k++) this.spawn(GRAIN, p.x + this.rnd(0.5), p.y + this.rnd(0.15), p.z + this.rnd(0.5), this.rnd(0.3), -0.5 - Math.random(), this.rnd(0.3), 0.07 + Math.random() * 0.05, 2, c, 0, 1, 0.05);
-    if (Math.random() < 0.4 && wet < 0.6) this.dust({ x: p.x, y: groundY + 0.1, z: p.z }, 1);
+    if (Math.random() < 0.4 && wet < 0.6 && g !== 2) this.dust({ x: p.x, y: groundY + 0.1, z: p.z }, 1);   // gravel makes no dust
   }
   // real sand thrown as grains: the caller has already taken vol out of the world, and it lands where the grains do
-  spill(p, vol, moist, n, speed = 2, up = 3, dirx = 0, dirz = 0) { this.grains.fling(p.x, p.y, p.z, vol, moist, n, speed, up, dirx, dirz); }
-  drop(p, vol, moist, n, spread = 0.4) { this.grains.drop(p.x, p.y, p.z, vol, moist, n, spread); }
+  spill(p, vol, moist, n, speed = 2, up = 3, dirx = 0, dirz = 0, mat) { this.grains.fling(p.x, p.y, p.z, vol, moist, n, speed, up, dirx, dirz, this.kindOf(p, mat)); }
+  drop(p, vol, moist, n, spread = 0.4, mat) { this.grains.drop(p.x, p.y, p.z, vol, moist, n, spread, this.kindOf(p, mat)); }
 
   // Layered billows: a wide faint base puff that hugs the ground, and often a brighter one that rises over it.
   dust(p, n) {
