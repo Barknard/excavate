@@ -41,6 +41,37 @@
   @keyframes tl-puff { 0% { opacity: 0; transform: scale(.3); } 25% { opacity: 1; } 100% { opacity: 0; transform: scale(1.8, 1.3) translateY(-.05em); } }
   @keyframes tl-bar { to { transform: scaleX(1); } }
   @media (prefers-reduced-motion: reduce) { #title h1 span, #title .bar { animation: none; transform: none; } #title h1 span::after { display: none; } }
+  #title:not(.go) h1 span, #title:not(.go) h1 span::after, #title:not(.go) .bar { animation-play-state: paused; }
+  /* studio intro: a black screen with one big play button (a tap is needed so the video and the title can make sound),
+     then the 9th Rivet video fades in and out, then the title. Tap again to skip the video. */
+  #intro { position: fixed; inset: 0; z-index: 30; background: #000; display: flex; align-items: center; justify-content: center;
+    transition: opacity .8s ease; touch-action: none; }
+  #intro.out { opacity: 0; pointer-events: none; }
+  #intro video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; opacity: 0; transition: opacity .8s ease; background: #000; }
+  #intro video.on { opacity: 1; }
+  #intro .play { position: relative; width: min(34vw, 34vh, 170px); height: min(34vw, 34vh, 170px); border-radius: 50%; border: 0; padding: 0; cursor: pointer;
+    background: radial-gradient(circle at 40% 35%, #ffb25a, #ff7a1a 60%, #d9560a); box-shadow: 0 0 0 6px rgba(255,170,80,.25), 0 10px 40px rgba(255,120,30,.45);
+    animation: pl-breathe 2.4s ease-in-out infinite; transition: opacity .4s ease, transform .4s ease; }
+  #intro .play svg { position: absolute; left: 50%; top: 50%; width: 46%; height: 46%; margin: -23% 0 0 -19%; }
+  #intro.playing .play { opacity: 0; transform: scale(.6); pointer-events: none; }
+  @keyframes pl-breathe { 50% { transform: scale(1.06); } }
+  /* the turn-sideways picture, shown by CSS alone from the first moment on a phone held upright (the game takes it over once loaded) */
+.turnme { position: fixed; inset: 0; z-index: 50; display: none; flex-direction: column; align-items: center; justify-content: center;
+  background: radial-gradient(circle at 50% 40%, #fff3d6 0%, #f3dca8 60%, #e9cf96 100%); touch-action: none;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); box-sizing: border-box; }
+.turnme.on { display: flex; }
+.turnme svg { width: min(72vw, 330px); height: auto; overflow: visible; }
+.turnme .phone { transform-box: view-box; transform-origin: 160px 150px; animation: tm-tip 3.6s cubic-bezier(.6,0,.3,1) infinite; }
+.turnme .arrow { opacity: 0; animation: tm-arrow 3.6s ease-in-out infinite; }
+.turnme .beacon { animation: tm-beacon 1.2s ease-in-out infinite; }
+.turnme p { margin: 18px 0 0; font: 700 16px ui-rounded, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  color: #6b5a46; opacity: .8; text-align: center; }
+@keyframes tm-tip { 0%, 18% { transform: rotate(0deg); } 48%, 82% { transform: rotate(-90deg); } 100% { transform: rotate(0deg); } }
+@keyframes tm-arrow { 0%, 8% { opacity: 0; } 18%, 44% { opacity: 1; } 56%, 100% { opacity: 0; } }
+@keyframes tm-beacon { 0%, 100% { fill: #ffb21f; } 50% { fill: #ffe27a; } }
+@media (prefers-reduced-motion: reduce) {
+  .turnme .phone { animation: none; transform: rotate(-90deg); } .turnme .arrow { animation: none; opacity: 1; } .turnme .beacon { animation: none; } }
+  @media (orientation: portrait) and (max-width: 600px) and (pointer: coarse) { .turnme.early { display: flex; } }
   #nogl { display: none; position: fixed; inset: 0; align-items: center; justify-content: center; font: 18px -apple-system, sans-serif; color: #2a2118; padding: 24px; text-align: center; }
 </style>
 <script type="importmap">{ "imports": { "three": "./vendor/three.min.js" } }</script>
@@ -48,19 +79,129 @@
 <body>
 <canvas id="game"></canvas>
 <div id="title" aria-label="Excavate"><h1 aria-hidden="true"><span style="--i:0;--c:#ffc21a;--r:-14deg;--rr:-3deg">E</span><span style="--i:1;--c:#ff8a3d;--r:10deg;--rr:2deg">X</span><span style="--i:2;--c:#ff6f61;--r:-8deg;--rr:-2deg">C</span><span style="--i:3;--c:#7fd18f;--r:12deg;--rr:3deg">A</span><span style="--i:4;--c:#5fb8f0;--r:-10deg;--rr:-2deg">V</span><span style="--i:5;--c:#b69cf0;--r:9deg;--rr:2deg">A</span><span style="--i:6;--c:#ffc21a;--r:-12deg;--rr:-3deg">T</span><span style="--i:7;--c:#ff8a3d;--r:8deg;--rr:2deg">E</span></h1><div class="bar"></div></div>
+<div id="intro"><video id="introVid" src="media/intro.mp4" playsinline preload="auto"></video><button class="play" aria-label="Play"><svg viewBox="0 0 10 10"><path d="M2 1.2 Q2 .6 2.6 .9 L9 4.5 Q9.5 5 9 5.5 L2.6 9.1 Q2 9.4 2 8.8 Z" fill="#fff"/></svg></button></div>
+<div class="turnme early"><svg viewBox="0 0 320 300" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <path class="arrow" d="M238 70 A 105 105 0 0 0 112 44" fill="none" stroke="#2a2118" stroke-width="9" stroke-linecap="round"/>
+  <path class="arrow" d="M120 26 L100 46 L126 58 Z" fill="#2a2118" stroke="#2a2118" stroke-width="5" stroke-linejoin="round"/>
+  <g class="phone">
+    <rect x="98" y="40" width="124" height="220" rx="24" fill="#2a2118"/>
+    <rect x="108" y="58" width="104" height="184" rx="12" fill="#bfe3f5"/>
+    <path d="M108 170 Q 135 158 160 166 T 212 160 V 230 a12 12 0 0 1 -12 12 H 120 a12 12 0 0 1 -12 -12 Z" fill="#e3c286"/>
+    <path d="M118 196 q12 -6 24 0" stroke="#c99d5a" stroke-width="4" fill="none" stroke-linecap="round"/>
+    <path d="M176 214 q10 -5 20 0" stroke="#c99d5a" stroke-width="4" fill="none" stroke-linecap="round"/>
+    <g stroke="#2a2118" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round">
+      <rect x="132" y="178" width="40" height="13" rx="6.5" fill="#4a4038"/>
+      <circle cx="140" cy="184.5" r="3" fill="#8a7a6a"/><circle cx="164" cy="184.5" r="3" fill="#8a7a6a"/>
+      <rect x="136" y="160" width="28" height="19" rx="4" fill="#ffc21a"/>
+      <rect x="148" y="150" width="15" height="14" rx="3" fill="#ffc21a"/>
+      <rect x="151" y="153" width="9" height="8" rx="1.5" fill="#bfe3f5"/>
+      <path d="M163 163 L182 146 L194 166" fill="none"/>
+      <path d="M190 162 l10 8 -9 5 z" fill="#8a7a6a"/>
+      <circle class="beacon" cx="155" cy="146" r="4.5" fill="#ffb21f"/>
+    </g>
+    <circle cx="160" cy="49" r="3.5" fill="#5a4c40"/>
+  </g>
+</svg><p>Turn sideways to play</p></div>
 <div id="nogl">This device's browser can't draw 3D graphics (WebGL 2 is off), so Excavate can't run here.</div>
 <script>
   (function () {
     try { var c = document.createElement('canvas'); if (!c.getContext('webgl2')) throw 0; }
-    catch (e) { document.getElementById('nogl').style.display = 'flex'; document.getElementById('title').style.display = 'none'; }
+    catch (e) { document.getElementById('nogl').style.display = 'flex'; document.getElementById('title').style.display = 'none'; document.getElementById('intro').style.display = 'none'; }
   })();
   // the title stays for at least 3.6 s (letters land, the stripe slides in) and until the sandbox is ready, then fades off
   (function () {
-    var t = document.getElementById('title'), t0 = Date.now(), MIN = 3600, gone = false;
+    var t = document.getElementById('title'), MIN = 3600, gone = false, started = false;
     function ready() { return document.body.classList.contains('ready'); }
     function go() { if (gone) return; gone = true; t.classList.add('out'); setTimeout(function () { t.remove(); }, 1000); }
-    (function check() { if (ready()) setTimeout(go, Math.max(0, MIN - (Date.now() - t0))); else setTimeout(check, 150); })();
-    t.addEventListener('pointerdown', function () { if (ready()) go(); });
+    t.addEventListener('pointerdown', function () { if (started && ready()) go(); });
+    // starts the letters dropping (after the intro); ac is the intro's sound context, if there is one
+    window.startTitle = function (ac) {
+      if (started) return; started = true;
+      var t0 = Date.now();
+      t.classList.add('go');
+      if (ac && !matchMedia('(prefers-reduced-motion: reduce)').matches) titleSounds(ac);
+      (function check() { if (ready()) setTimeout(go, Math.max(0, MIN - (Date.now() - t0))); else setTimeout(check, 150); })();
+    };
+    // playful drop sounds: a falling whistle, a rubbery doink as each letter lands (rising up a scale), a small tick on the
+    // little bounce, and a zip for the hazard stripe. Times match the CSS: letter i lands at 0.80 + 0.14 i s.
+    function titleSounds(ac) {
+      var now = ac.currentTime + 0.03, out = ac.createGain();
+      out.gain.value = 0.32; out.connect(ac.destination);
+      var scale = [392, 440, 494, 523, 587, 659, 740, 784];
+      function tone(type, at, f0, f1, dur, vol, bendAt) {
+        var o = ac.createOscillator(), g = ac.createGain();
+        o.type = type; o.frequency.setValueAtTime(f0, at);
+        if (bendAt) { o.frequency.exponentialRampToValueAtTime(f1 * 1.5, at + bendAt); o.frequency.exponentialRampToValueAtTime(f1, at + dur); }
+        else o.frequency.exponentialRampToValueAtTime(f1, at + dur);
+        g.gain.setValueAtTime(0.0001, at); g.gain.exponentialRampToValueAtTime(vol, at + 0.012);
+        g.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+        o.connect(g); g.connect(out); o.start(at); o.stop(at + dur + 0.02);
+      }
+      for (var i = 0; i < 8; i++) {
+        var land = now + 0.80 + i * 0.14, f = scale[i];
+        tone('sine', land - 0.5, 1500 + i * 60, 520, 0.46, 0.05);          // falling whistle
+        tone('sine', land, 90, 45, 0.16, 0.5);                              // soft thud
+        tone('triangle', land + 0.005, f * 0.7, f, 0.32, 0.38, 0.05);       // doink: pops up then settles
+        tone('sine', land + 0.31, f * 2, f * 1.8, 0.09, 0.12);              // tick on the little bounce
+      }
+      tone('square', now + 1.78, 300, 900, 0.32, 0.05);                     // the stripe zips across
+      setTimeout(function () { try { ac.close(); } catch (e) {} }, 4000);
+    }
+  })();
+  // phones go full screen (address bar hidden) and lock sideways on the first tap of a visit. Browsers only allow it from
+  // a tap, and only some (Android Chrome and Samsung Internet yes, iPhone Safari no). Leaving is the parent's 5-tap button.
+  window.goFullPhone = (function () {
+    var tried = false;
+    return function () {
+      if (tried) return; tried = true;
+      try {
+        var phone = matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 600;
+        var el = document.documentElement, req = el.requestFullscreen || el.webkitRequestFullscreen;
+        if (!phone || !req || document.fullscreenElement || document.webkitFullscreenElement) return;
+        var p = el.requestFullscreen ? el.requestFullscreen({ navigationUI: 'hide' }) : el.webkitRequestFullscreen();
+        var lock = function () { try { var o = screen.orientation; if (o && o.lock) o.lock('landscape').catch(function () {}); } catch (e) {} };
+        if (p && p.then) p.then(lock, function () {}); else lock();
+      } catch (e) {}
+    };
+  })();
+  (function () {
+    var tm = document.querySelector('.turnme');
+    if (tm) tm.addEventListener('pointerdown', function () { window.goFullPhone(); });
+  })();
+  // the studio intro. Waits for one tap (sound needs it), plays the video with sound, then hands over to the title.
+  // Anything that goes wrong (no video, autoplay refused, slow network) skips straight to the title.
+  (function () {
+    var box = document.getElementById('intro'), v = document.getElementById('introVid'), btn = box.querySelector('.play');
+    var ac = null, done = false, began = 0;
+    function finish(fast) {
+      if (done) return; done = true;
+      v.classList.remove('on');
+      setTimeout(function () {
+        box.classList.add('out');
+        window.startTitle(ac);
+        setTimeout(function () { try { v.pause(); v.removeAttribute('src'); v.load(); } catch (e) {} box.remove(); }, 900);
+      }, fast ? 250 : 800);
+    }
+    function start() {
+      if (began) { if (Date.now() - began > 1000) finish(true); return; }   // second tap skips the video
+      began = Date.now();
+      window.goFullPhone();
+      box.classList.add('playing');
+      try { var AC = window.AudioContext || window.webkitAudioContext; if (AC) { ac = new AC(); ac.resume && ac.resume(); } } catch (e) { ac = null; }
+      v.volume = 0.6;
+      var p;
+      try { p = v.play(); } catch (e) { finish(true); return; }
+      if (p && p.catch) p.catch(function () { v.muted = true; v.play().catch(function () { finish(true); }); });
+      var shown = false;
+      function show() { if (!shown) { shown = true; v.classList.add('on'); } }
+      v.addEventListener('playing', show);
+      v.addEventListener('timeupdate', function () { if (v.duration && v.currentTime > v.duration - 0.9) finish(false); });
+      v.addEventListener('ended', function () { finish(false); });
+      v.addEventListener('error', function () { finish(true); });
+      setTimeout(function () { if (!shown) finish(true); }, 5000);     // never got going: skip it
+      setTimeout(function () { finish(false); }, 15000);               // stalled partway: move on
+    }
+    box.addEventListener('pointerdown', function (e) { e.preventDefault(); start(); });
   })();
   // safety net: if the game fails while starting, say so in plain words instead of leaving the title up forever
   (function () {
@@ -72,6 +213,7 @@
       var n = document.getElementById('nogl'), t = document.getElementById('title');
       n.textContent = "Excavate couldn't start on this browser. Please try reloading. (" + String(msg || 'unknown').slice(0, 160) + ')';
       n.style.display = 'flex'; if (t) t.style.display = 'none';
+      var it = document.getElementById('intro'); if (it) it.style.display = 'none';
     }
     window.addEventListener('error', function (e) { fail(e.message || (e.target && e.target.src ? 'could not load ' + e.target.src : '')); }, true);
     window.addEventListener('unhandledrejection', function (e) { fail(e.reason && e.reason.message); });

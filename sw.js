@@ -1,5 +1,5 @@
 // Keeps Excavate playable offline once it has been opened from the website.
-const CACHE = 'excavate-v14b';
+const CACHE = 'excavate-v15';
 const FILES = ['./', './index.html', './manifest.webmanifest', './vendor/three.min.js',
   './src/audio.js', './src/beacon.js', './src/cursors.js', './src/daylight.js', './src/excavator.js',
   './src/grains.js', './src/ride.js', './src/stopsign.js', './src/goodnight.js', './src/rotate.js', './src/fullscreen.js', './src/nav.js', './src/tbicons.js', './src/extras.js', './src/hose.js', './src/input.js', './src/main.js', './src/marker.js', './src/parent.js',
@@ -11,7 +11,7 @@ self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
 });
 self.addEventListener('fetch', (e) => {
-  if (e.request.method !== 'GET') return;
+  if (e.request.method !== 'GET' || e.request.headers.has('range')) return;   // video streams by ranges: leave those to the browser
   // network first so updates arrive, cache when offline
   e.respondWith(fetch(e.request).then((r) => {
     const copy = r.clone();

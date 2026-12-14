@@ -3,7 +3,7 @@
 // the way. The play clock waits while it shows. Tablets stay playable either way up.
 
 const CSS = `
-.turnme { position: fixed; inset: 0; z-index: 12; display: none; flex-direction: column; align-items: center; justify-content: center;
+.turnme { position: fixed; inset: 0; z-index: 50; display: none; flex-direction: column; align-items: center; justify-content: center;
   background: radial-gradient(circle at 50% 40%, #fff3d6 0%, #f3dca8 60%, #e9cf96 100%); touch-action: none;
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); box-sizing: border-box; }
 .turnme.on { display: flex; }
@@ -47,10 +47,11 @@ const SVG = `<svg viewBox="0 0 320 300" xmlns="http://www.w3.org/2000/svg" aria-
 export class TurnMe {
   constructor(onChange) {
     const st = document.createElement('style'); st.textContent = CSS; document.head.appendChild(st);
-    const el = this.el = document.createElement('div');
-    el.className = 'turnme';
-    el.innerHTML = SVG + '<p>Turn sideways to play</p>';
-    document.body.appendChild(el);
+    // index.html shows its own copy from the first moment (before the game has loaded): take it over if it is there
+    let el = document.querySelector('.turnme');
+    if (!el) { el = document.createElement('div'); el.className = 'turnme'; el.innerHTML = SVG + '<p>Turn sideways to play</p>'; document.body.appendChild(el); }
+    el.classList.remove('early');
+    this.el = el;
     for (const t of ['pointerdown', 'touchstart', 'wheel']) el.addEventListener(t, (e) => e.stopPropagation(), { passive: true });
     this.on = false;
     const check = () => this.check();
