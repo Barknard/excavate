@@ -1,5 +1,5 @@
 // Keeps Excavate playable offline once it has been opened from the website.
-const CACHE = 'excavate-v14';
+const CACHE = 'excavate-v14b';
 const FILES = ['./', './index.html', './manifest.webmanifest', './vendor/three.min.js',
   './src/audio.js', './src/beacon.js', './src/cursors.js', './src/daylight.js', './src/excavator.js',
   './src/grains.js', './src/ride.js', './src/stopsign.js', './src/goodnight.js', './src/rotate.js', './src/fullscreen.js', './src/nav.js', './src/tbicons.js', './src/extras.js', './src/hose.js', './src/input.js', './src/main.js', './src/marker.js', './src/parent.js',

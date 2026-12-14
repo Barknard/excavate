@@ -52,12 +52,14 @@ export class TurnMe {
     el.innerHTML = SVG + '<p>Turn sideways to play</p>';
     document.body.appendChild(el);
     for (const t of ['pointerdown', 'touchstart', 'wheel']) el.addEventListener(t, (e) => e.stopPropagation(), { passive: true });
-    this.onChange = onChange;
     this.on = false;
     const check = () => this.check();
     window.addEventListener('resize', check);
     window.addEventListener('orientationchange', () => setTimeout(check, 250));
+    // the first check runs before the game loop exists, so it sets the picture without calling back;
+    // the caller reads turnMe.on once it is built
     this.check();
+    this.onChange = onChange;
   }
 
   // phones only: a small screen standing taller than it is wide. Tablets (shorter side 600 px or more) play either way.

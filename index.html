@@ -62,6 +62,21 @@
     (function check() { if (ready()) setTimeout(go, Math.max(0, MIN - (Date.now() - t0))); else setTimeout(check, 150); })();
     t.addEventListener('pointerdown', function () { if (ready()) go(); });
   })();
+  // safety net: if the game fails while starting, say so in plain words instead of leaving the title up forever
+  (function () {
+    var shown = false;
+    function fail(msg) { setTimeout(function () { show(msg); }, 4000); }
+    function show(msg) {
+      if (shown || document.body.classList.contains('ready')) return;
+      shown = true;
+      var n = document.getElementById('nogl'), t = document.getElementById('title');
+      n.textContent = "Excavate couldn't start on this browser. Please try reloading. (" + String(msg || 'unknown').slice(0, 160) + ')';
+      n.style.display = 'flex'; if (t) t.style.display = 'none';
+    }
+    window.addEventListener('error', function (e) { fail(e.message || (e.target && e.target.src ? 'could not load ' + e.target.src : '')); }, true);
+    window.addEventListener('unhandledrejection', function (e) { fail(e.reason && e.reason.message); });
+    setTimeout(function () { fail('still loading after 30 seconds'); }, 30000);
+  })();
 </script>
 <script type="module" src="./src/main.js"></script>
 </body>
