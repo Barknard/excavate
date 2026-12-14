@@ -196,7 +196,7 @@
   })();
   (function () {
     var tm = document.querySelector('.turnme');
-    if (tm) tm.addEventListener('pointerdown', function () { window.goFullPhone(); });
+    if (tm) tm.addEventListener('click', function () { window.goFullPhone(); });
   })();
   // the studio intro. Waits for one tap (sound needs it), plays the video with sound, then hands over to the title.
   // Anything that goes wrong (no video, autoplay refused, slow network) skips straight to the title.
@@ -231,7 +231,7 @@
       setTimeout(function () { if (!shown) finish(true); }, 5000);     // never got going: skip it
       setTimeout(function () { finish(false); }, 15000);               // stalled partway: move on
     }
-    box.addEventListener('pointerdown', function (e) { e.preventDefault(); start(); });
+    box.addEventListener('click', function (e) { e.preventDefault(); start(); });   // click, not pointerdown: a touch only counts as a real tap (sound allowed) once the finger lifts
   })();
   // safety net: if the game fails while starting, say so in plain words instead of leaving the title up forever
   (function () {
