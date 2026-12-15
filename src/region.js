@@ -14,9 +14,18 @@
 // Region.from(polygonOrRegion, size) turns an old outline polygon [{x, z}] into a Region.
 export const CELL = 0.5;
 
+// The grid's middle in the world. In the sandbox it is (0, 0). In the Nature Preserve the sim window slides over the map
+// (simwindow.js), so a new Region is laid over the window as it is when the region is made (track(sand) points here at
+// the sim), and keeps that place in the world after the window moves on. Regions made at different window places can
+// still be merged: their cells are matched up by where they are in the world (the window moves in whole cells).
+let SAND = null;
+export function track(sand) { SAND = sand; }
+
 export class Region {
-  constructor(size) {
+  constructor(size, ox = SAND && Math.abs(SAND.size - size) < 1e-9 ? SAND.ox || 0 : 0, oz = SAND && Math.abs(SAND.size - size) < 1e-9 ? SAND.oz || 0 : 0) {
     this.size = size; this.half = size / 2;
+    this.ox = ox; this.oz = oz;
+    this.hx = this.half - ox; this.hz = this.half - oz;   // world x + hx = distance from the grid's low edge
     this.n = Math.ceil(size / CELL);
     const N = this.n * this.n;
     this.on = new Uint8Array(N);       // painted
@@ -35,10 +44,13 @@ export class Region {
   get area() { return this.list.length * CELL * CELL; }
   get gone() { return this.finished && !this.easing; }
 
-  cx(c) { return ((c % this.n) + 0.5) * CELL - this.half; }
-  cz(c) { return (((c / this.n) | 0) + 0.5) * CELL - this.half; }
+  cx(c) { return ((c % this.n) + 0.5) * CELL - this.hx; }
+  cz(c) { return (((c / this.n) | 0) + 0.5) * CELL - this.hz; }
+  same(o) { return o.n === this.n && o.ox === this.ox && o.oz === this.oz; }
+  // the cell of this grid over cell c of region o (another place in the world when o was made at another window place)
+  mapCell(o, c) { return this.same(o) ? c : this.cellOf(o.cx(c), o.cz(c)); }
   cellOf(x, z) {
-    const i = Math.floor((x + this.half) / CELL), j = Math.floor((z + this.half) / CELL);
+    const i = Math.floor((x + this.hx) / CELL), j = Math.floor((z + this.hz) / CELL);
     return i < 0 || j < 0 || i >= this.n || j >= this.n ? -1 : j * this.n + i;
   }
 
@@ -55,15 +67,15 @@ export class Region {
   // spray a disc; returns how many new cells it painted
   stamp(x, z, r, margin = 0) {
     const n = this.n, lim = this.half - margin;
-    const a0 = Math.max(0, Math.floor((x - r + this.half) / CELL)), a1 = Math.min(n - 1, Math.floor((x + r + this.half) / CELL));
-    const b0 = Math.max(0, Math.floor((z - r + this.half) / CELL)), b1 = Math.min(n - 1, Math.floor((z + r + this.half) / CELL));
+    const a0 = Math.max(0, Math.floor((x - r + this.hx) / CELL)), a1 = Math.min(n - 1, Math.floor((x + r + this.hx) / CELL));
+    const b0 = Math.max(0, Math.floor((z - r + this.hz) / CELL)), b1 = Math.min(n - 1, Math.floor((z + r + this.hz) / CELL));
     let added = 0;
     for (let j = b0; j <= b1; j++) {
-      const z0 = (j + 0.5) * CELL - this.half;
-      if (Math.abs(z0) > lim) continue;
+      const z0 = (j + 0.5) * CELL - this.hz;
+      if (Math.abs(z0 - this.oz) > lim) continue;
       for (let i = a0; i <= a1; i++) {
-        const x0 = (i + 0.5) * CELL - this.half;
-        if (Math.abs(x0) > lim) continue;
+        const x0 = (i + 0.5) * CELL - this.hx;
+        if (Math.abs(x0 - this.ox) > lim) continue;
         const dx = x0 - x, dz = z0 - z;
         if (dx * dx + dz * dz <= r * r && this.add(j * n + i)) added++;
       }
@@ -83,7 +95,7 @@ export class Region {
     if (c >= 0 && this.on[c]) return true;
     if (!grow) return false;
     const g = Math.ceil(grow / CELL), n = this.n;
-    const i = Math.floor((x + this.half) / CELL), j = Math.floor((z + this.half) / CELL);
+    const i = Math.floor((x + this.hx) / CELL), j = Math.floor((z + this.hz) / CELL);
     for (let b = Math.max(0, j - g); b <= Math.min(n - 1, j + g); b++)
       for (let a = Math.max(0, i - g); a <= Math.min(n - 1, i + g); a++) {
         const k = b * n + a;
@@ -96,19 +108,29 @@ export class Region {
   // every cell of another region (same grid) joins this one
   merge(o) {
     let added = 0;
-    for (const c of o.list) {
+    for (const oc of o.list) {
+      const c = this.mapCell(o, oc);
+      if (c < 0) continue;
       const fresh = !this.on[c];
-      if (this.add(c, o.on[c] ? Math.max(o.want[c], 0.001) : 1)) added++;
-      if (fresh && o.cur[c] > this.cur[c]) this.cur[c] = o.cur[c];   // already showing: no blink
+      if (this.add(c, o.on[oc] ? Math.max(o.want[oc], 0.001) : 1)) added++;
+      if (fresh && o.cur[oc] > this.cur[c]) this.cur[c] = o.cur[oc];   // already showing: no blink
     }
     this.finished = false;
     if (added) this.version++;
     return added;
   }
+  // this region laid over o's grid (itself when they already share one)
+  inFrameOf(o) {
+    if (this.same(o)) return this;
+    const r = new Region(o.size, o.ox, o.oz);
+    for (const c of this.list) { const k = r.mapCell(this, c); if (k >= 0) { r.add(k, this.want[c]); r.cur[k] = this.cur[c]; } }
+    r.version++;
+    return r;
+  }
   // the cells of this region that are not in `o`, as a new region
   minus(o) {
-    const r = new Region(this.size);
-    for (const c of this.list) if (!o.on[c]) r.add(c, this.want[c]);
+    const r = new Region(this.size, this.ox, this.oz);
+    for (const c of this.list) { const k = o.mapCell(this, c); if (k < 0 || !o.on[k]) r.add(c, this.want[c]); }
     r.version++;
     return r;
   }
@@ -206,7 +228,7 @@ export class Region {
     for (const s of spots) {
       let x = s.x, z = s.z;
       if (s.n) { const mx = s.sx / s.n, mz = s.sz / s.n; if (this.contains(mx, mz)) { x = mx; z = mz; } }
-      out.push({ x: Math.max(-lim, Math.min(lim, x)), z: Math.max(-lim, Math.min(lim, z)) });
+      out.push({ x: this.ox + Math.max(-lim, Math.min(lim, x - this.ox)), z: this.oz + Math.max(-lim, Math.min(lim, z - this.oz)) });
     }
     if (!out.length) out.push({ x: I.cx, z: I.cz });
     return out;
@@ -270,8 +292,8 @@ export class Region {
     const r = new Region(size);
     let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
     for (const p of a) { x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x); z0 = Math.min(z0, p.z); z1 = Math.max(z1, p.z); }
-    for (let z = Math.floor((z0 + r.half) / CELL); z <= Math.floor((z1 + r.half) / CELL); z++)
-      for (let x = Math.floor((x0 + r.half) / CELL); x <= Math.floor((x1 + r.half) / CELL); x++) {
+    for (let z = Math.floor((z0 + r.hz) / CELL); z <= Math.floor((z1 + r.hz) / CELL); z++)
+      for (let x = Math.floor((x0 + r.hx) / CELL); x <= Math.floor((x1 + r.hx) / CELL); x++) {
         if (x < 0 || z < 0 || x >= r.n || z >= r.n) continue;
         const c = z * r.n + x;
         if (inPolygon(r.cx(c), r.cz(c), a)) r.add(c);

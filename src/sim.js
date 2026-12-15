@@ -99,8 +99,45 @@ const G_HOLD = Float32Array.from(GROUND, (g) => g.hold);
 const G_DRAIN = Float32Array.from(GROUND, (g) => g.drain);
 const G_DRY = Float32Array.from(GROUND, (g) => g.dryRate);
 const G_ERODE = Float32Array.from(GROUND, (g) => g.erode);
+// How each kind of ground lets go on a slope (settle), so a heap of each looks like that stuff and not one smooth cone:
+//   coh   cohesion, how far past its resting angle it can be pushed before it gives (in units of the dead band):
+//         clay and snow hang on and then let go in a lump, dry sand runs as soon as it is a hair too steep
+//   chunk how much of the excess goes at once when it does give (sand trickles, clay slumps off in a block)
+//   roll  share of what slides that rolls one cell further on (gravel and broken rock bounce past the foot)
+//   lump  how lumpy a fresh dump of it lands (clods of soil and clay, nearly none for dry sand)
+//   slump how often a big slide pulls a whole chunk of the flank down with it, leaving a scoop and a lobe at the foot
+//                 sand  soil gravel clay  snow  mud  rock  red   grass
+const G_COH   = [   2,   6,  1.2,  20,  12,   3,   4,   4,    6 ];
+const G_CHUNK = [ 0.42, 0.5, 0.42, 0.85, 0.7, 0.5, 0.5, 0.5, 0.5 ];
+const G_ROLL  = [   0,   0,  0.38,   0,   0,   0,  0.3, 0.3,   0 ];
+const G_SLUMP = [ 0.006, 0.025, 0.003, 0.04, 0.03, 0.03,  0,   0,  0.02 ];   // chance a big slide takes a chunk of the flank with it
+const G_LUMP  = [ 0.4,  1,   0.5,  1.25, 1.1, 0.7, 0.7, 0.7,  1 ];
+const JIT_MIN = 0.65, JIT_SPAN = 0.6;   // resting angles vary 0.65x to 1.25x over the ground's patches and lumps
 
 // resting slope (tan) of ground g at moisture m under water depth w
+// How soft each patch of ground is, fixed to the world (so it moves with the preserve's window): a smooth, lumpy
+// field 0..1 from three layers of value noise (about 4.5, 1.5 and 0.5 units across) and a pinch of grain. Running water
+// cuts the soft patches first, so channels wander and widen unevenly instead of running dead straight, and loose
+// heaps slump unevenly (settle), so they come out lumpy instead of a perfect cone.
+function hash2(i, j) { return (Math.imul(Math.imul(i, 0x27d4eb2d) ^ Math.imul(j, 0x165667b1), 0x9E3779B1) >>> 8) / 16777216; }
+function vnoise(x, z) {
+  const i = Math.floor(x), j = Math.floor(z), fx = x - i, fz = z - j;
+  const u = fx * fx * (3 - 2 * fx), v = fz * fz * (3 - 2 * fz);
+  const a = hash2(i, j), b = hash2(i + 1, j), c = hash2(i, j + 1), d = hash2(i + 1, j + 1);
+  return (a + (b - a) * u) * (1 - v) + (c + (d - c) * u) * v;
+}
+export function roughAt(gi, gj) {   // gi, gj: world cell coordinates (cells of 1/8 unit)
+  const r = vnoise(gi / 36 - 5.3, gj / 36 + 2.9) * 0.35 + vnoise(gi / 12, gj / 12) * 0.4 + vnoise(gi / 4 + 37.1, gj / 4 - 11.3) * 0.17 + hash2(gi + 7, gj - 3) * 0.08;
+  return r < 0 ? 0 : r > 1 ? 1 : r;
+}
+
+// Small-scale unevenness (lumps about 3 cells across), fixed to the world: how steep loose stuff stands varies over
+// it, so the flanks of a heap come out knobbly and the elevation lines on them wiggle.
+export function gritAt(gi, gj) {
+  const r = vnoise(gi / 3 + 91.7, gj / 3 - 43.1) * 0.75 + hash2(gi - 5, gj + 11) * 0.25;
+  return r < 0 ? 0 : r > 1 ? 1 : r;
+}
+
 export function restingTanG(g, m, w) {
   let t = m < G_MP[g] ? G_TD[g] + (G_TK[g] - G_TD[g]) * m * G_IMP[g] : G_TK[g] + (G_TS[g] - G_TK[g]) * (m - G_MP[g]) * G_IMQ[g];
   if (w > 0.03) { const f = 1 - (w - 0.03) / 0.06; t = f > 0 ? G_TL[g] + (t - G_TL[g]) * f : G_TL[g]; }
@@ -138,15 +175,18 @@ const W_DRY = 1e-5;
 const W_ACT = 0.002;       // water moved in a block per frame below which that block is calm...
 const W_CALM_U = 0.12;     // ...or when nothing in it flows faster than this (an invisible creep)
 const W_WAKE = 40;         // frames a block keeps simulating after its water stops moving
-const W_ERODE_CAP = 0.16;  // how much sand fast water can carry
-const W_ERODE_V0 = 0.45;   // speed below which water carries nothing
-const W_ERODE_MAX = 0.05;  // most sand height a cell can lose per second
+const W_ERODE_CAP = 0.22;  // how much sand fast water can carry
+const W_ERODE_V0 = 0.32;   // speed below which water carries nothing
+const W_ERODE_MAX = 0.09;  // most sand height a cell can lose per second
+// the ground's small lumps (rough, up to this tall) steer water shallower than W_MICRO_D, so a stream wanders
+const W_MICRO = 0.22 / 255, W_MICRO_D = 0.25;
+const W_BANK = 2.2;        // how hard running water cuts into the dry banks beside it
 // The sand is BED units deeper than the old 0.9: the sandbox floor sits at y = 0 and the wooden frame and grass are
 // raised by BED (see scenery.js), so holes can go much deeper and there is far more sand to heap into tall dunes.
 export const BED = 2.6;
 
 const TAN_DRY = Math.tan(38 * Math.PI / 180);   // dry sand: the steep end of real sand (30 to 40 degrees), so heaps stand tall
-const TAN_LOOSE = Math.tan(28 * Math.PI / 180) * 0.93; // the loosest any kind of ground stands with no water on it (loose soaked clay)
+const TAN_LOOSE = Math.tan(28 * Math.PI / 180) * JIT_MIN; // the loosest any kind of ground stands with no water on it (loose soaked clay)
 const TAN_DAMP = Math.tan(68 * Math.PI / 180);  // damp sand, sandcastle walls
 const TAN_SLURRY = Math.tan(14 * Math.PI / 180); // sand under standing water
 
@@ -187,6 +227,10 @@ export class Sand {
     // how packed the ground is, 0 loose (freshly dug or dumped) .. 255 rolled hard (the roller). Packed ground drinks
     // water slower, is a little firmer to drive on and looks a touch smoother and darker.
     this.pack = new Uint8Array(N).fill(PACK_MID);
+    // how soft each cell's ground is (roughAt x 255): fixed to the world, refilled when the preserve's window moves
+    this.rough = new Uint8Array(N);
+    this.grit = new Uint8Array(N);    // small-scale unevenness of how steep loose stuff stands (see gritAt)
+    this.fillRough(0, 0, n, n);
     // the beach: 255 marks the sea strip (its water is held at seaLevel); otherwise the least moisture the cell keeps
     // (x 1/254), so the sand by the water stays wet. seaLevel: the sea's surface (-1: no sea).
     this.shore = new Uint8Array(N);
@@ -221,9 +265,20 @@ export class Sand {
     this.pours = [];                       // x, z, r of water poured since the renderer last looked
     this.slides = new Float32Array(4 * 32); // x, z, dirx, dirz of sand that just slid down a steep slope
     this.slideN = 0;
+    this.slumpQ = new Float32Array(4 * 3); this.slumpN = 0;   // slumps found by settle, done after its sweep
   }
 
   idx(i, j) { return j * this.n + i; }
+
+  // the softness field over cells [i0, i1) x [j0, j1), from the world (simwindow.js calls it for chunks coming in)
+  fillRough(i0, j0, i1, j1) {
+    const n = this.n, gi0 = Math.round(this.ox / this.dx), gj0 = Math.round(this.oz / this.dx), r = this.rough;
+    const gr = this.grit;
+    for (let j = j0; j < j1; j++) for (let i = i0, k = j * n + i0; i < i1; i++, k++) {
+      r[k] = Math.round(roughAt(gi0 + i, gj0 + j) * 255);
+      gr[k] = Math.round(gritAt(gi0 + i, gj0 + j) * 255);
+    }
+  }
 
   // world (x,z) to continuous cell coords
   toCell(x, z) { return [(x - this.ox + this.size / 2) / this.dx - 0.5, (z - this.oz + this.size / 2) / this.dx - 0.5]; }
@@ -549,18 +604,37 @@ export class Sand {
 
   // Add a heap of the given volume (cell-height units). mat (optional): the kind of ground it is made of;
   // it covers the cells where it lands (see cover). Without it the mound is more of the ground it lands on.
-  addMound(x, z, r, vol, moist = 0, mat = -1) {
+  addMound(x, z, r, vol, moist = 0, mat = -1, whole = false) {
     if (vol <= 0) return;
     const n = this.n;
+    // A bucketful never lands as one neat cone: it tumbles out as two to four clods of different sizes a little
+    // apart, so heaps built up dump by dump come out humped and uneven, like real dirt piles.
+    if (!whole && r >= 0.45) {
+      const c = 2 + Math.floor(Math.random() * 3);
+      const wts = []; let ws = 0;
+      for (let q = 0; q < c; q++) { const v = 0.4 + Math.random(); wts.push(v); ws += v; }
+      const a0 = Math.random() * Math.PI * 2;
+      for (let q = 0; q < c; q++) {
+        const a = a0 + q * (Math.PI * 2 / c) + (Math.random() - 0.5), d = r * (q === 0 ? 0.15 : 0.35 + Math.random() * 0.3);
+        this.addMound(x + Math.cos(a) * d, z + Math.sin(a) * d, r * (0.55 + 0.3 * wts[q] / ws * c / 1.4), vol * wts[q] / ws, moist, mat, true);
+      }
+      return;
+    }
     const g = mat >= 0 && mat < GROUND.length ? mat | 0 : -1;
     const [ci, cj] = this.toCell(x, z);
     const rc = Math.max(1.5, r / this.dx);
     const i0 = Math.max(0, Math.floor(ci - rc)), i1 = Math.min(n - 1, Math.ceil(ci + rc));
     const j0 = Math.max(0, Math.floor(cj - rc)), j1 = Math.min(n - 1, Math.ceil(cj + rc));
+    // Dumped stuff lands in clods, not a perfect cone: each dump gets its own lumpy pattern (a fresh random
+    // offset into the noise), stronger for sticky kinds. The heap then settles, but clay and soil keep their clods.
+    const lump = G_LUMP[g >= 0 ? g : this.mat[this.idx(Math.round(Math.min(n - 1, Math.max(0, ci))), Math.round(Math.min(n - 1, Math.max(0, cj))))]];
+    const sx = Math.random() * 1000, sz = Math.random() * 1000, lf = Math.max(1.2, rc * 0.45);
+    const clod = (i, j) => { const v = vnoise(i / 2.2 + sz, j / 2.2 + sx); return v > 0.6 ? Math.min(230, (v - 0.6) * 900) : 0; };
+    const shape = (i, j, d) => (1 - d) * (1 - lump * 0.5 + lump * vnoise(i / lf + sx, j / lf + sz));
     let wsum = 0;
     for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
       const d = Math.hypot(i - ci, j - cj) / rc;
-      if (d < 1) wsum += (1 - d);
+      if (d < 1) wsum += shape(i, j, d);
     }
     if (wsum <= 0) { // fall back to the nearest cell
       const k = this.idx(Math.round(Math.min(n - 1, Math.max(0, ci))), Math.round(Math.min(n - 1, Math.max(0, cj))));
@@ -572,14 +646,16 @@ export class Sand {
         const d = Math.hypot(i - ci, j - cj) / rc;
         if (d >= 1) continue;
         const k = j * n + i;
-        const a = vol * (1 - d) / wsum;   // a cone, the shape stuff takes as it pours down
+        const a = vol * shape(i, j, d) / wsum;   // a lumpy cone, the shape stuff takes as it pours down
         const h0 = this.h[k];
         this.m[k] = (this.m[k] * h0 + moist * a) / Math.max(1e-6, h0 + a);
         this.h[k] = h0 + a;
         this.cover(k, g >= 0 ? g : this.mat[k], a);
-        // dumped or poured stuff lies loose: 0.03 of it buries packed ground under loose
-        const p = this.pack[k];
-        if (p) this.pack[k] = a >= 0.033 ? 0 : p * (1 - a * 30);
+        // dumped or poured stuff lies loose: 0.03 of it buries packed ground under loose. Sticky kinds land partly
+        // as clods, firm lumps that hold steeper than the loose stuff round them until they slide and break up.
+        const p = this.pack[k], cl = lump > 0.6 ? clod(i, j) : 0;
+        if (cl > 0) this.pack[k] = Math.max(a >= 0.033 ? 0 : p * (1 - a * 30), cl);
+        else if (p) this.pack[k] = a >= 0.033 ? 0 : p * (1 - a * 30);
       }
     }
     this.wakeCells(i0, j0, i1, j1);
@@ -770,12 +846,12 @@ export class Sand {
 
   settle() {
     const n = this.n, B = BLOCK, nb = this.nb, h = this.h, m = this.m, w = this.w, dx = this.dx, mat = this.mat;
-    const under = this.under, fresh = this.fresh, top = this.top, pack = this.pack, rock = this.rock;
+    const under = this.under, fresh = this.fresh, top = this.top, pack = this.pack, rock = this.rock, rough = this.rough, grit = this.grit;
     const diag = dx * Math.SQRT2;
     const NI = [1, -1, 0, 0, 1, -1, 1, -1];
     const NJ = [0, 0, 1, -1, 1, 1, -1, -1];
     const ND = [dx, dx, dx, dx, diag, diag, diag, diag];
-    const ex = new Float32Array(8);
+    const ex = new Float32Array(8), exr = new Float32Array(8);
     const slack = dx * 0.025;
     let total = 0;
     const flip = (this.sweepDir ^= 1);
@@ -816,7 +892,9 @@ export class Sand {
           // with a little unevenness (real grains never all agree): it rounds what would be an eight-sided cone on this
           // grid and roughens the flanks. Fixed per cell (a hash, not a dice roll each frame), so a heap that has come to
           // rest stays at rest instead of creeping.
-          const jit = 0.93 + (Math.imul(k, 0x9E3779B1) >>> 0) * (0.14 / 4294967296);
+          // The unevenness follows the ground's soft and firm patches (rough, fixed to the world), plus a pinch per
+          // cell, so a heap gets spurs, gullies and lobes down its flanks instead of a smooth cone.
+          const jit = JIT_MIN + (rough[k] * 0.45 + grit[k] * 0.55) * (JIT_SPAN / 255);
           const tD = (G_LD[g] + (G_TD[g] - G_LD[g]) * fp) * jit, tK = (G_LK[g] + (G_TK[g] - G_LK[g]) * fp) * jit, tS = (G_LS[g] + (G_TS[g] - G_LS[g]) * fp) * jit;
           for (let q = 0; q < 8; q++) {
             const i2 = i + NI[q], j2 = j + NJ[q];
@@ -827,18 +905,47 @@ export class Sand {
             let tanA = mm < mP ? tD + (tK - tD) * mm * iP : tK + (tS - tK) * (mm - mP) * iQ;
             if (ww > 0.03) { const f = 1 - (ww - 0.03) / 0.06; tanA = f > 0 ? tL + (tanA - tL) * f : tL; }
             const e = hk - h[k2] - tanA * ND[q];
-            if (e > 0) { ex[q] = e; sumEx += e; if (e > maxEx) { maxEx = e; qMax = q; } }
+            if (e > 0) { exr[q] = e; ex[q] = e * e; sumEx += e * e; if (e > maxEx) { maxEx = e; qMax = q; } }   // squared: most goes down the steepest way, in tongues
           }
           // a small dead band (static friction): a slope a hair steeper than its resting angle stays put.
           // Without it, piles creep forever as damp sand slowly dries, and the game never rests.
-          if (maxEx < slack) continue;
-          const amount = Math.min(rock !== null ? hk - rock[k] : hk, maxEx * 0.42);
+          // Sticky kinds (clay, snow, soil) hold on past their angle and then let go in a lump; under water nothing sticks.
+          const wet = w[k] > 0.03;
+          if (maxEx < (wet ? slack : slack * G_COH[g])) continue;
+          // A slide is a little avalanche, not a smooth flow: how much goes varies each time, and often it all runs
+          // one way (chosen by steepness), so a heap's flanks get tongues, scars and lobes instead of a perfect cone.
+          // Only a cell past its angle moves, so a heap that has come to rest still stays at rest.
+          let amount = Math.min(rock !== null ? hk - rock[k] : hk, wet ? maxEx * 0.42 : Math.min(maxEx * 0.95, maxEx * G_CHUNK[g] * (0.6 + Math.random() * 0.7)));
+          if (!wet && Math.random() < 0.55) {
+            let r = Math.random() * sumEx, pick = qMax;
+            for (let q = 0; q < 8; q++) { if (ex[q] <= 0) continue; r -= ex[q]; if (r <= 0) { pick = q; break; } }
+            const lim = exr[pick] * 0.7;
+            if (amount > lim) amount = lim;
+            for (let q = 0; q < 8; q++) if (q !== pick) ex[q] = 0;
+            sumEx = ex[pick];
+          }
           // what slides is the top layer, or mostly what lies under it when the slide cuts deeper than the top
           const gd = under[k] !== g && top[k] < amount * 0.5 ? under[k] : g;
+          const roll = G_ROLL[gd];
           for (let q = 0; q < 8; q++) {
             if (ex[q] <= 0) continue;
-            const k2 = (j + NJ[q]) * n + (i + NI[q]);
-            const a = amount * ex[q] / sumEx;
+            let k2 = (j + NJ[q]) * n + (i + NI[q]);
+            let a = amount * ex[q] / sumEx;
+            // gravel and rubble: some of it bounces on past the next cell when the ground keeps falling away there
+            if (roll > 0) {
+              const i3 = i + 2 * NI[q], j3 = j + 2 * NJ[q];
+              if (i3 >= 0 && j3 >= 0 && i3 < n && j3 < n) {
+                const k3 = j3 * n + i3, r = a * roll;
+                if (h[k3] + r < h[k2] && w[k3] < 0.03) {
+                  const h3 = h[k3];
+                  m[k3] = (m[k3] * h3 + m[k] * r) / Math.max(1e-6, h3 + r);
+                  h[k3] = h3 + r;
+                  if (mat[k3] !== gd) this.cover(k3, gd, r); else if (under[k3] !== gd) top[k3] += r;
+                  const p3 = pack[k3]; if (p3) pack[k3] = r >= 0.033 ? 0 : p3 * (1 - r * 30);
+                  a -= r;
+                }
+              }
+            }
             const h2 = h[k2];
             m[k2] = (m[k2] * h2 + m[k] * a) / Math.max(1e-6, h2 + a);
             h[k2] = h2 + a;
@@ -851,6 +958,11 @@ export class Sand {
           if (fresh[k] > 0) this.lose(k, amount);
           else if (g !== under[k]) { const r = top[k] - amount; if (r > 0) top[k] = r; else { mat[k] = under[k]; top[k] = 0; } }
           moved += amount;
+          // a big dry slide now and then takes a chunk of the flank with it (done after the sweep, see slump)
+          if (!wet && amount > dx * 0.05 && this.slumpN < 3 && Math.random() < G_SLUMP[gd]) {
+            const o = this.slumpN++ * 4;
+            this.slumpQ[o] = i; this.slumpQ[o + 1] = j; this.slumpQ[o + 2] = NI[qMax] * dx / ND[qMax]; this.slumpQ[o + 3] = NJ[qMax] * dx / ND[qMax];
+          }
           // a real slide (not a creep): remember a few, so loose grains can be seen tumbling down it
           if (amount > dx * 0.12 && this.slideN < 32 && Math.random() < 0.06) {
             const o = this.slideN++ * 4, L = ND[qMax];
@@ -868,6 +980,8 @@ export class Sand {
         this.awake[b] = 0;
       }
     }
+    for (let q = 0; q < this.slumpN; q++) this.slump(this.slumpQ[q * 4], this.slumpQ[q * 4 + 1], this.slumpQ[q * 4 + 2], this.slumpQ[q * 4 + 3]);
+    this.slumpN = 0;
     for (let q = 0; q < wakeNext.length; q += 2) {
       const bi = wakeNext[q], bj = wakeNext[q + 1];
       for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
@@ -876,6 +990,20 @@ export class Sand {
       }
     }
     return total;
+  }
+
+  // A slump: a scoop of the flank just above cell (i, j) lets go and slides down as one lump, leaving a curved scar
+  // and a lobe at the foot. Both stand gentler than the angle of repose, so they stay, and a heap built up dump by
+  // dump ends up with dents and bulges instead of a perfect cone. Conserves the ground like every other edit.
+  slump(i, j, ux, uz) {
+    const [x, z] = this.toWorld(i, j);
+    const R = 0.22 + Math.random() * 0.25;
+    const cx = x - ux * R * 0.6, cz = z - uz * R * 0.6;
+    if (!this.inside(cx, cz) || !this.inside(x + ux * R * 2, z + uz * R * 2)) return;
+    const mo = { v: 0 };
+    const got = this.cutBelow(cx, cz, R, this.heightAt(cx, cz) - R * 0.45, 0.6 * (R / this.dx) ** 2, mo);
+    if (got <= 0) return;
+    this.addMound(x + ux * R * 1.4, z + uz * R * 1.4, R * 1.1, got, mo.v, mo.mat, true);
   }
 
   // Shallow water as "virtual pipes": every cell edge carries a flow velocity that gravity
@@ -892,6 +1020,7 @@ export class Sand {
     const h = this.h, w = this.w, m = this.m, ux = this.ux, uz = this.uz, fx = this.fx, fz = this.fz;
     const sc = this.wd, sed = this.sed, vx = this.vx, vz = this.vz, mat = this.mat, sedMat = this.sedMat;
     const inR = this.inR, prevR = this.prevR, wake = this.wake, list = this.rlist, act = this.act;
+    const rough = this.rough;
 
     // 1. the region: moving blocks and their neighbours
     inR.fill(0);
@@ -941,9 +1070,10 @@ export class Sand {
               else {
                 const h2 = h[k2], s2 = h2 + w2, bed = hk > h2 ? hk : h2;
                 let ds = sk - s2, u = ux[k];
+                { const dd = wk > w2 ? wk : w2; if (dd < W_MICRO_D) ds += (rough[k] - rough[k2]) * W_MICRO * (1 - dd / W_MICRO_D); }   // the ground's small lumps steer shallow water
                 const dg = (ds > 0 ? sk : s2) - bed;
                 if (dg < W_STICK_D) {
-                  const thr = W_STICK * (1 - dg / W_STICK_D);
+                  const thr = W_STICK * (1 - dg / W_STICK_D) * (0.35 + rough[k] * 0.0051);   // uneven ground: the wet edge creeps out in fingers
                   if (ds > thr) ds -= thr; else if (ds < -thr) ds += thr; else { ds = 0; u *= 0.5; }
                 }
                 u += gdt * ds;
@@ -963,9 +1093,10 @@ export class Sand {
               else {
                 const h2 = h[k2], s2 = h2 + w2, bed = hk > h2 ? hk : h2;
                 let ds = sk - s2, u = uz[k];
+                { const dd = wk > w2 ? wk : w2; if (dd < W_MICRO_D) ds += (rough[k] - rough[k2]) * W_MICRO * (1 - dd / W_MICRO_D); }
                 const dg = (ds > 0 ? sk : s2) - bed;
                 if (dg < W_STICK_D) {
-                  const thr = W_STICK * (1 - dg / W_STICK_D);
+                  const thr = W_STICK * (1 - dg / W_STICK_D) * (0.35 + rough[k] * 0.0051);   // uneven ground: the wet edge creeps out in fingers
                   if (ds > thr) ds -= thr; else if (ds < -thr) ds += thr; else { ds = 0; u *= 0.5; }
                 }
                 u += gdt * ds;
@@ -1093,9 +1224,11 @@ export class Sand {
           vx[k] = a; vz[k] = c;
           const sp = Math.sqrt(a * a + c * c);
           if (sp > 0) moving = 1;
-          // erosion: fast water lifts a pinch of sand and drops it again where it slows
-          const cap = W_ERODE_CAP * Math.max(0, sp - W_ERODE_V0) * Math.min(wk, 0.08);
+          // erosion: running water lifts sand and drops it again where it slows. How much it can carry grows with how
+          // fast and deep it runs, and softer patches (rough) give way first, so the channel finds its own wandering line.
+          const cap = W_ERODE_CAP * Math.max(0, sp - W_ERODE_V0) * Math.min(wk, 0.1);
           const sk = sed[k];
+          const soft = 0.3 + rough[k] * 0.0055;   // 0.3 .. 1.7
           if (sk < cap) {
             const hk = h[k];
             if (hk > 0.1) {
@@ -1104,8 +1237,9 @@ export class Sand {
                 Math.abs(hk - h[i > 0 ? k - 1 : k]), Math.abs(hk - h[i < n - 1 ? k + 1 : k]),
                 Math.abs(hk - h[j > 0 ? k - n : k]), Math.abs(hk - h[j < n - 1 ? k + n : k])) / dx;
               // gravel barely budges, clay and soil hold together better than sand
-              const ge = G_ERODE[gk];
-              const take = Math.min((cap - sk) * dt * 3 * (0.4 + Math.min(1.5, g)) * ge, eroMax * ge, hk - 0.1);
+              const ge = G_ERODE[gk] * soft;
+              let take = Math.min((cap - sk) * dt * 3 * (0.4 + Math.min(1.5, g)) * ge, eroMax * ge, hk - 0.1);
+              if (this.rock !== null && hk - take < this.rock[k]) take = Math.max(0, hk - this.rock[k]);   // bare rock holds
               if (take > 0) {
                 if (take > sk) sedMat[k] = gk;
                 h[k] = hk - take; sed[k] = sk + take; eroded += take;
@@ -1117,6 +1251,10 @@ export class Sand {
             h[k] += drop; sed[k] = sk - drop; eroded += drop;
             if (sedMat[k] !== gk) this.cover(k, sedMat[k], drop); else if (this.under[k] !== gk) this.top[k] += drop;
           }
+          // the banks: the water undercuts the dry sides of its channel, most where it runs at them (the outside of
+          // a bend), so a channel widens unevenly and swings from side to side as it goes. What falls in is carried
+          // on and dropped where the water slows, building little bars that push the flow over again.
+          if (sp > W_ERODE_V0 && wk > 0.004) eroded += this.cutBanks(k, i, j, a / sp, c / sp, (sp - W_ERODE_V0) * eroMax * W_BANK);
           bw += wk; wet++;
           if (wk > newMaxD) newMaxD = wk;
           const um = Math.max(ux[k] < 0 ? -ux[k] : ux[k], uz[k] < 0 ? -uz[k] : uz[k]);
@@ -1149,6 +1287,39 @@ export class Sand {
     }
     this.waterTotal = total;
     if (!anyWake && this.frame - this.pourFrame > 30) this.sleepWater();
+  }
+
+  // running water in cell k (flow direction ux, uz) bites into its dry, higher neighbours: up to `amt` of each, more
+  // from the side the flow runs at and from softer ground, carried off as sediment. Returns how much it took.
+  cutBanks(k, i, j, ux, uz, amt) {
+    const n = this.n, h = this.h, w = this.w, rough = this.rough, hk = h[k] + w[k];
+    let got = 0;
+    for (let q = 0; q < 4; q++) {
+      const di = q === 0 ? 1 : q === 1 ? -1 : 0, dj = q === 2 ? 1 : q === 3 ? -1 : 0;
+      const ii = i + di, jj = j + dj;
+      if (ii < 0 || jj < 0 || ii >= n || jj >= n) continue;
+      const k2 = k + di + dj * n;
+      if (this.shore[k2] === 255) continue;
+      const rise = h[k2] - hk;   // a bank: its ground stands above this cell's water
+      if (rise < this.dx * 0.25) continue;
+      const toward = di * ux + dj * uz;            // -1 .. 1: the flow running straight at this bank
+      const push = toward > 0 ? 0.25 + toward : 0.25 + toward * 0.2;
+      if (push <= 0) continue;
+      const g2 = this.mat[k2];
+      let take = amt * push * G_ERODE[g2] * (0.2 + rough[k2] * 0.0063);
+      if (this.rock && h[k2] - take < this.rock[k2]) take = Math.max(0, h[k2] - this.rock[k2]);   // rock banks hold
+      if (take > rise * 0.35) take = rise * 0.35;
+      if (take <= 1e-6) continue;
+      h[k2] -= take;
+      if (g2 !== this.under[k2] || this.fresh[k2] > 0) this.lose(k2, take);
+      if (this.pack[k2]) this.pack[k2] = 0;          // the slumped bank is loose
+      if (take > this.sed[k]) this.sedMat[k] = g2;
+      this.sed[k] += take;
+      got += take;
+      const nb = this.nb, b2 = ((jj / BLOCK) | 0) * nb + ((ii / BLOCK) | 0);
+      this.dirty[b2] = 1; this.awake[b2] = 1;
+    }
+    return got;
   }
 
   // the deepest water in a block (for choosing how many substeps to take)

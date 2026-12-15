@@ -712,7 +712,7 @@ export class Excavator {
     if (!reg || !reg.count) return false;
     if (this.helping) letGo(this);
     let part = reg;
-    if (this.area && !this.area.finished && this.area !== reg) { part = freshPart(reg, this.area); this.area.merge(reg); }
+    if (this.area && !this.area.finished && this.area !== reg) { const r2 = reg.inFrameOf(this.area); part = freshPart(r2, this.area); this.area.merge(r2); }
     else this.area = reg;
     const spots = part.count ? areaSpots(part, this.sand) : [];
     part.assign(spots);

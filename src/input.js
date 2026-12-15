@@ -91,6 +91,14 @@ export class Input {
   }
 
   // ---------- picking ----------
+  // on the ground where a machine can be sent: inside the sandbox, or anywhere on the preserve's map
+  onMap(w) {
+    if (!w) return false;
+    const s = this.sand;
+    if (s.inside(w.x, w.z, 0.05)) return true;
+    const b = (s.bound || 0) - 1;
+    return !!s.far && b > 0 && Math.abs(w.x) < b && Math.abs(w.z) < b;
+  }
   worldAt(px, py) {
     const r = this.canvas.getBoundingClientRect();
     this.v2.set(((px - r.left) / r.width) * 2 - 1, -((py - r.top) / r.height) * 2 + 1);
@@ -100,6 +108,14 @@ export class Input {
     const yTop = this.sand.yTop || 12.0;   // yTop: the preserve's tallest ground (sim.js leaves it unset)
     if (d.y >= -1e-4) return null;
     let t = (o.y - yTop) / -d.y;
+    // a dune taller than yTop: start the march higher up the ray, above it
+    for (let k = 0; k < 8 && t > 0; k++) {
+      const q = this.v3 || (this.v3 = new THREE.Vector3());
+      q.copy(o).addScaledVector(d, t);
+      const g = this.sand.inside(q.x, q.z) || this.sand.far ? this.sand.heightAt(q.x, q.z) : 0;
+      if (q.y > g + 0.5) break;
+      t = Math.max(0, t - (g + 2 - q.y) / -d.y);
+    }
     const tEnd = (o.y + 0.1) / -d.y;
     const step = this.sand.dx * 0.8;
     const p = new THREE.Vector3();
@@ -249,8 +265,10 @@ export class Input {
     if (p.mode === 'place') { if (p.grab) this.hooks.place.dragTo(p.x, p.y); else if (p.moved && this.ptrs.size === 1) this.hooks.panBy(p.x - px, p.y - py); this.hooks.wake(); return; }
     if (!p.moved || p.machine || this.asleep || this.ptrs.size > 1 || !p.mode) return;
     const w = this.worldAt(p.x, p.y);
-    if (!w || !this.sand.inside(w.x, w.z, 0.05)) { p.cur = null; return; }
-    p.cur = w;
+    const inWin = !!w && this.sand.inside(w.x, w.z, 0.05);
+    p.cur = inWin ? w : null;
+    // a machine's paint may go anywhere on the ground (the preserve: beyond the sim window too, see onMap)
+    if (!inWin && !(p.mode === 'machine' && this.onMap(w))) return;
     if (p.mode === 'machine') {
       // the tower crane paints nothing: a drag is a tap where the finger lifts
       if (this.machine && this.machine.kind === 'crane') return;
@@ -258,7 +276,7 @@ export class Input {
       const P = this.marker.paint;
       if (!P.painting) {
         const w0 = this.worldAt(p.x0, p.y0);
-        P.begin(w0 && this.sand.inside(w0.x, w0.z, 0.05) ? w0 : w, this.paintR());
+        P.begin(this.onMap(w0) ? w0 : w, this.paintR());
         this.audio.tock();
       }
       if (P.to(w)) this.fingerLevel = Math.min(1, this.fingerLevel + 0.15);
@@ -350,8 +368,11 @@ export class Input {
     if (s) {
       // a real stroke: the painted patch is handed to the machine, which works exactly those cells
       // (areaOrder keeps the paint on show while it is worked, or lets it fade)
-      if (s.len >= Math.max(0.9, s.r * 1.1) && this.areaOrder(m, s.region)) {
-        this.audio.tock(); this.hooks.commanded(m); return;
+      if (s.len >= Math.max(0.9, s.r * 1.1)) {
+        // the preserve: paint far from the machine (or beyond the window) sends it driving there first, and the
+        // painted patch becomes its job when it arrives
+        const go = () => this.areaOrder(m, s.region);
+        if ((this.hooks.areaTrip && this.hooks.areaTrip(m, s.region, go)) || go()) { this.audio.tock(); this.hooks.commanded(m); return; }
       }
       P.drop(s.region);
       // a tiny stroke (a wobbly tap): one stop where the finger lifted

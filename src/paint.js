@@ -57,11 +57,14 @@ export class PaintLayer {
     this._m = new THREE.Matrix4();
   }
 
-  ground(x, z) { return (this.sand.inside(x, z) ? this.sand.surfaceAt(x, z) : 0) + LIFT; }
+  ground(x, z) { const s = this.sand; return (s.inside(x, z) ? s.surfaceAt(x, z) : s.far ? s.heightAt(x, z) : 0) + LIFT; }
 
   // ---------- the stroke a finger is painting ----------
   begin(p, r) {
-    this.stroke = { region: new Region(this.sand.size), r, last: { x: p.x, z: p.z }, len: 0, pts: [{ x: p.x, z: p.z }] };
+    // a stroke started beyond the preserve's sim window gets its own grid, centred near where it starts
+    const s = this.sand, out = s.far && !s.inside(p.x, p.z, 0.05);
+    const reg = out ? new Region(s.size, Math.round(p.x / 16) * 16, Math.round(p.z / 16) * 16) : new Region(s.size);
+    this.stroke = { region: reg, r, last: { x: p.x, z: p.z }, len: 0, pts: [{ x: p.x, z: p.z }] };
     this.stroke.region.stamp(p.x, p.z, r, 0.3);
   }
   to(p) {
@@ -107,7 +110,7 @@ export class PaintLayer {
     const want = this._want || (this._want = new Set());
     want.clear();
     if (this.stroke) want.add(this.stroke.region);
-    if (fleet) for (const m of fleet) if (m.area) want.add(m.area);
+    if (fleet) for (const m of fleet) { if (m.area) want.add(m.area); if (m.pendingArea) want.add(m.pendingArea); }   // pendingArea: on its way there (preserve.js)
     for (const r of this.loose) { if (r.gone) this.loose.delete(r); else want.add(r); }
     for (const r of this.shown.keys()) if (!want.has(r) && !r.gone) { r.finishAll(); this.loose.add(r); want.add(r); }
     const sandMoved = this.sand.busy();
@@ -134,7 +137,7 @@ export class PaintLayer {
     if (!r.count) { if (e.mesh) e.mesh.visible = false; return; }
     const span = Math.max(r.i1 - r.i0 + 1, r.j1 - r.j0 + 1) * CELL;
     const h = span > 18 ? CELL : CELL / 2;            // finer for small patches, coarser for big ones
-    const x0 = (r.i0 - 1) * CELL - r.half, z0 = (r.j0 - 1) * CELL - r.half;
+    const x0 = (r.i0 - 1) * CELL - r.hx, z0 = (r.j0 - 1) * CELL - r.hz;
     const nx = Math.ceil(((r.i1 - r.i0 + 3) * CELL) / h) + 1, nz = Math.ceil(((r.j1 - r.j0 + 3) * CELL) / h) + 1;
     const pos = new Float32Array(nx * nz * 3), col = new Float32Array(nx * nz * 4), uv = new Float32Array(nx * nz * 2);
     for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
@@ -158,7 +161,7 @@ export class PaintLayer {
 
   // the strength of the paint at a world point: the painted cells blended smoothly (soft, sprayed edges)
   alphaAt(r, x, z) {
-    const fx = (x + r.half) / CELL - 0.5, fz = (z + r.half) / CELL - 0.5;
+    const fx = (x + r.hx) / CELL - 0.5, fz = (z + r.hz) / CELL - 0.5;
     const i = Math.floor(fx), j = Math.floor(fz), tx = fx - i, tz = fz - j, n = r.n;
     const get = (a, b) => (a < 0 || b < 0 || a >= n || b >= n ? 0 : r.cur[b * n + a]);
     const v = (get(i, j) * (1 - tx) + get(i + 1, j) * tx) * (1 - tz) + (get(i, j + 1) * (1 - tx) + get(i + 1, j + 1) * tx) * tz;

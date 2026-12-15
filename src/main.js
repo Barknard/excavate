@@ -22,6 +22,7 @@ import { TowerCrane } from './crane.js';
 import { Builder } from './build.js';
 import { Crew } from './crew.js';
 import { Radio } from './radio.js';
+import { track as trackRegions } from './region.js';
 import { PRESERVE, PRESERVE_SPAN, Preserve } from './preserve.js';   // the Nature Preserve (hidden address ?preserve=1)
 
 // The site is huge: 64 x 64 units of sand. At the starting zoom you have to zoom out about four times
@@ -51,6 +52,7 @@ const scene = new THREE.Scene();
 const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 260);
 
 const sand = new Sand(N, SIZE);
+trackRegions(sand);   // painted areas lie over the sand where it is (the preserve's window moves)
 // every visit starts with a fresh sandbox (Eddie, Dec 14): nothing of the last game's sand is kept, only the grown-up settings
 if (store.data.sand || store.data.extras) { store.data.sand = null; store.data.extras = null; store.save(); }
 const savedSand = false;
@@ -463,7 +465,8 @@ const input = new Input({
     commanded,
     poke: (w) => extras.poke(w) | crew.poke(w),
     stamp: (w, r) => extras.stamp(w, r),
-    trip: preserve ? (m, w) => preserve.trip(m, w) : null,   // the preserve: a far tap is a long drive there (travel.js)
+    trip: preserve ? (m, w) => preserve.trip(m, w) : null,
+    areaTrip: preserve ? (m, reg, go) => preserve.areaTrip(m, reg, go) : null,   // paint far away: drive there, then work it   // the preserve: a far tap is a long drive there (travel.js)
   },
 });
 input.setBrush(store.data.brush || 'L');

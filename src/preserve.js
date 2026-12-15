@@ -281,6 +281,38 @@ export class Preserve {
     return true;
   }
 
+  // a painted patch for the picked machine (input.js): when it lies beyond the window or far from the machine, the
+  // machine drives there first (the paint stays on show as it goes) and `go` makes the patch its job on arrival.
+  // false: near enough to start on it right away.
+  areaTrip(m, reg, go) {
+    if (!this.travel || !m || !m.root || m.kind === 'crane' || !reg || !reg.count) return false;
+    const I = reg.info(), p = m.root.position;
+    const rad = Math.max(I.amax - I.amin, I.bmax - I.bmin) / 2;
+    const far = Math.hypot(I.cx - p.x, I.cz - p.z) - rad;
+    if (this.sand.inside(I.cx, I.cz, 3) && far < TRIP) return false;
+    // stop at the patch's near edge, on the side the machine comes from
+    const dx = p.x - I.cx, dz = p.z - I.cz, d = Math.hypot(dx, dz) || 1;
+    const gx = I.cx + dx / d * (rad + 1.5), gz = I.cz + dz / d * (rad + 1.5);
+    const then = (mm, ok) => {
+      if (mm.pendingArea !== reg) return;
+      mm.pendingArea = null;
+      const q = mm.root.position;
+      if ((ok || Math.hypot(q.x - gx, q.z - gz) < 6) && go()) return;
+      reg.finishAll();   // never got there: the paint fades
+    };
+    if (!this.travel.go(m, gx, gz, { then })) return false;
+    m.pendingArea = reg;
+    m.orderAt = nowMs();
+    if (this.convoy.lead && this.convoy.lead !== m) this.convoy.stop();
+    if (this.homing) this.homing.delete(m);
+    if (this.wake) this.wake();
+    return true;
+  }
+  // a machine stopped on its way to paint (a new order, home, the convoy): the paint it was going to fades
+  dropStrayPaint() {
+    for (const m of this.fleet || []) if (m.pendingArea && !this.travel.driving(m)) { m.pendingArea.finishAll(); m.pendingArea = null; }
+  }
+
   // the follow-me button: the convoy behind the picked machine, or everyone let go
   toggleConvoy() {
     if (!this.convoy) return;
@@ -336,6 +368,7 @@ export class Preserve {
     this.lastMs = tm;
     let moving = false;
     if (this.travel) { const c = this.convoy.update(dt); moving = this.travel.update(dt) || c; }
+    if (this.travel) this.dropStrayPaint();
     if (this.homing && this.homing.size) moving = this.parkHome() || moving;
     if (this.convoyBtn && this.fleet && this.fleet.some((m) => m.selected && m.kind !== 'crane') !== this.convoyCan) this.showConvoy(this.convoy.on);
     if (this.rockDug() && !this.floraDue) this.floraDue = 20;   // the plants sit back on dug ground a moment later

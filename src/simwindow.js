@@ -15,7 +15,7 @@ import { CHUNK, FINE, NCX, NCZ, MAP_X0, MAP_Z0 } from './chunks.js';
 
 const SLOTS = 4;            // chunks across the window
 const SLIDE = 18;           // how far (world units) the focus may stray from the window's middle before it slides
-const CELL_ARRAYS = ['h', 'm', 'w', 'mat', 'under', 'top', 'fresh', 'freshMat', 'pack', 'sed', 'sedMat', 'rock', 'shore'];
+const CELL_ARRAYS = ['h', 'm', 'w', 'mat', 'under', 'top', 'fresh', 'freshMat', 'pack', 'sed', 'sedMat', 'rock', 'shore', 'rough', 'grit'];
 
 export class SimWindow {
   constructor(sand, store) {
@@ -25,6 +25,7 @@ export class SimWindow {
     this.cx0 = Math.round((0 - MAP_X0) / CHUNK) - SLOTS / 2;
     this.cz0 = Math.round((0 - MAP_Z0) / CHUNK) - SLOTS / 2;
     this.place();
+    if (sand.fillRough) sand.fillRough(0, 0, sand.n, sand.n);   // the ground's softness, where the window starts
     this.touched = new Uint8Array(SLOTS * SLOTS);   // window chunks that changed since they came in (saved on leaving)
     this.sig = new Float64Array(SLOTS * SLOTS);     // each window chunk's ground signature as it came in (see signature)
     this.stage = [];
@@ -188,6 +189,7 @@ export class SimWindow {
         s.shore.set(st.shore.subarray(a, a + S), b);
         s.freshMat.fill(0, b, b + S); s.sed.fill(0, b, b + S); s.sedMat.fill(0, b, b + S);
       }
+      if (s.fillRough) s.fillRough(sx * S, sz * S, sx * S + S, sz * S + S);
       wet = wet || st.wet;
       this.touched[sz * SLOTS + sx] = 0;
       this.sig[sz * SLOTS + sx] = st.sig;

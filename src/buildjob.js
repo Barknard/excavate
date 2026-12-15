@@ -257,10 +257,10 @@ export class BuildWork {
 
   // the work-area cells within r of (x, z)
   disc(x, z, r) {
-    const out = [], reg = this.J ? this.J.sceneReg : new Region(this.host.sand.size), n = reg.n, half = reg.half;
-    for (let j = Math.floor((z - r + half) / CELL); j <= Math.floor((z + r + half) / CELL); j++) for (let i = Math.floor((x - r + half) / CELL); i <= Math.floor((x + r + half) / CELL); i++) {
+    const out = [], reg = this.J ? this.J.sceneReg : new Region(this.host.sand.size), n = reg.n, hx = reg.hx, hz = reg.hz;
+    for (let j = Math.floor((z - r + hz) / CELL); j <= Math.floor((z + r + hz) / CELL); j++) for (let i = Math.floor((x - r + hx) / CELL); i <= Math.floor((x + r + hx) / CELL); i++) {
       if (i < 0 || j < 0 || i >= n || j >= n) continue;
-      if (Math.hypot((i + 0.5) * CELL - half - x, (j + 0.5) * CELL - half - z) <= r + CELL * 0.5) out.push(j * n + i);
+      if (Math.hypot((i + 0.5) * CELL - hx - x, (j + 0.5) * CELL - hz - z) <= r + CELL * 0.5) out.push(j * n + i);
     }
     return out;
   }
@@ -730,8 +730,8 @@ export class BuildWork {
       if (!this.mine(m.target, p)) continue;
       const st = m.steps && m.steps[0];
       if (!st || !(st.work || st.k === 'anim')) continue;
-      const q = m.root.position, i0 = Math.floor((q.x - R + reg.half) / CELL), i1 = Math.floor((q.x + R + reg.half) / CELL);
-      const j0 = Math.floor((q.z - R + reg.half) / CELL), j1 = Math.floor((q.z + R + reg.half) / CELL);
+      const q = m.root.position, i0 = Math.floor((q.x - R + reg.hx) / CELL), i1 = Math.floor((q.x + R + reg.hx) / CELL);
+      const j0 = Math.floor((q.z - R + reg.hz) / CELL), j1 = Math.floor((q.z + R + reg.hz) / CELL);
       for (let j = Math.max(0, j0); j <= Math.min(n - 1, j1); j++) for (let i = Math.max(0, i0); i <= Math.min(n - 1, i1); i++) {
         const c = j * n + i, pq = p.pos[c];
         if (!pq || p.done[pq - 1]) continue;

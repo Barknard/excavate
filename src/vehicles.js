@@ -655,8 +655,9 @@ export class Machine {
     if (this.helping) letGo(this);
     let part = reg;
     if (this.area && !this.area.finished && this.area !== reg) {
-      part = freshPart(reg, this.area);
-      this.area.merge(reg);
+      const r2 = reg.inFrameOf(this.area);   // the window may have moved since the area was painted (the preserve)
+      part = freshPart(r2, this.area);
+      this.area.merge(r2);
     } else this.area = reg;
     this.keepClear = this.area;
     const list = part.count ? this.planArea(part) : [];
