@@ -15,6 +15,9 @@
 //   backin the digger calls the first truck in line to back in beside it      turn   "your turn": the next truck in
 //   wait   a machine is about to drive into a swinging excavator's reach        line, or the next phase's machine
 //   clear  the digger has stopped swinging: "all clear", go on through
+// and the road's manners (contact.js askAside):
+//   aside  a machine on its way is stopped by one standing about (idle, asleep or parked): "scoot over, please" /
+//          "roger"; the other wakes if it has to, drives clear of the way, and dozes off again there
 // Each bubble shows a tiny picture and a short word or two under it (for the grown-ups; the picture is for the
 // child), and the machine that answers gives a little nod (a jiggle and a rev) as it says "roger".
 //
@@ -55,11 +58,12 @@ const TALK = {
   drop: ['down', 'tell', 4, 5, 'lowering'], check: ['ask', 'ask', 4, 6, ''], go: ['truck', 'tell', 3, 5, 'on my way'],
   backin: ['backin', 'tell', 3, 5, 'back in'], turn: ['turn', 'tell', 3, 4, 'your turn'],
   wait: ['stop', 'tell', 2, 3, 'wait'], clear: ['clear', 'tell', 3, 4, 'all clear'],
+  aside: ['aside', 'ask', 3, 5, 'scoot over'],
 };
 // which talk wins the waiting slot when two come close together
-const RANK = { wait: 7, backin: 6, turn: 6, call: 5, clear: 5, full: 4, hook: 3, drop: 3, dump: 3, bye: 2, go: 2, load: 1, check: 0 };
+const RANK = { wait: 7, aside: 6, backin: 6, turn: 6, call: 5, clear: 5, full: 4, hook: 3, drop: 3, dump: 3, bye: 2, go: 2, load: 1, check: 0 };
 // what the one who answers says back: a check mark, or a little hand up for "I'll wait"
-const ANSWER = { wait: 'hold' };
+const ANSWER = { wait: 'hold', aside: 'aside' };
 
 // ------------------------------------------------------------------ the bubble
 const CSS = `
@@ -112,6 +116,12 @@ const ICON = {
     <path d="M12 11 V12.5 M12 14.5 V16.5" stroke="#fff" stroke-width="1.4" stroke-linecap="round"/>
     <circle cx="17" cy="7" r="5.6" fill="#7bc95a" stroke="${INK}" stroke-width="1.3"/>
     <path d="M14.3 7.2 L16.3 9 L19.6 5.4" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>`,
+  // "scoot over": a little truck with a blue arrow bending off to the side of the road
+  aside: `<path d="M1 21 H23" stroke="#c9a877" stroke-width="1.8" stroke-linecap="round"/>
+    <path d="M3 11 H12 L13 17 H3 Z" fill="#f2b705" stroke="${INK}" stroke-width="1.4" stroke-linejoin="round"/>
+    <path d="M13 13 H16 L18 15.5 V17 H13 Z" fill="#f2b705" stroke="${INK}" stroke-width="1.3" stroke-linejoin="round"/>
+    <circle cx="6" cy="18.5" r="1.9" fill="${INK}"/><circle cx="15" cy="18.5" r="1.9" fill="${INK}"/>
+    <path d="M9 9 C9 4 14 3 19 3 M16.5 0.8 L19.5 3 L16.5 5.4" fill="none" stroke="#3b7fd0" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>`,
   ok: `<circle cx="12" cy="12" r="9" fill="#7bc95a" stroke="${INK}" stroke-width="1.5"/>
     <path d="M7.5 12.5 L10.8 15.5 L16.5 9" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>`,
 };
@@ -290,7 +300,7 @@ export class Radio {
     const ic = P.kind === 'call' && (DIGGERS.includes(P.a.kind) || P.a.kind === 'feller') ? 'truck' : P.kind === 'call' && P.a.kind === 'mixer' ? 'scoop' : icon;
     this.talk = { kind: P.kind, lines: [
       { who: P.a, icon: ic, tone, syl: Math.round(rnd(s0, s1 + 0.49)), cap },
-      { who: P.b, icon: ANSWER[P.kind] || 'ok', tone: 'ok', syl: 2, cap: P.kind === 'wait' ? 'ok, waiting' : '', nod: true },
+      { who: P.b, icon: ANSWER[P.kind] || 'ok', tone: 'ok', syl: 2, cap: P.kind === 'wait' ? 'ok, waiting' : P.kind === 'aside' ? 'ok, moving' : '', nod: true },
     ], i: -1, t: 0.01 };
     this.stats.log.push(`${this.time.toFixed(1)} ${P.kind} ${P.a.kind}>${P.b.kind}`);
     if (this.stats.log.length > 80) this.stats.log.shift();

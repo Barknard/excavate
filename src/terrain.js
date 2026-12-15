@@ -82,9 +82,9 @@ export class Terrain {
     this.contour = { value: 1 };   // elevation lines on (1) or off (0)
     const mat = new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: toonGradient(), map: this.marks });
     // the preserve's extra kinds: snow, mud, rock, red rock (gmat2) and grass (gmat3.x), blended like the others
-    const xV = XK ? '\nattribute vec4 gmat2;\nattribute vec4 gmat3;\nvarying vec4 vMat2;\nvarying float vGrass;' : '\nattribute vec4 gmat2;\nvarying float vRock;';
-    const xVm = XK ? '\nvMat2 = gmat2;\nvGrass = gmat3.x;' : '\nvRock = gmat2.z;';
-    const xF = XK ? '\nvarying vec4 vMat2;\nvarying float vGrass;' : '\nvarying float vRock;';
+    const xV = XK ? '\nattribute vec4 gmat2;\nattribute vec4 gmat3;\nvarying vec4 vMat2;\nvarying float vGrass;\nvarying float vRough;' : '\nattribute vec4 gmat2;\nvarying float vRock;\nvarying float vRough;';
+    const xVm = XK ? '\nvMat2 = gmat2;\nvGrass = gmat3.x;\nvRough = gmat3.y;' : '\nvRock = gmat2.z;\nvRough = gmat2.x;';
+    const xF = XK ? '\nvarying vec4 vMat2;\nvarying float vGrass;\nvarying float vRough;' : '\nvarying float vRock;\nvarying float vRough;';
     const xW = XK ? `
           vec4 gm2 = clamp(vMat2 + (gs2 - 0.5) * 2.4 * vMat2 * (1.0 - vMat2), 0.0, 1.0);
           float gg = clamp(vGrass + (gs2 - 0.5) * 2.4 * vGrass * (1.0 - vGrass), 0.0, 1.0);
@@ -172,22 +172,24 @@ export class Terrain {
           }
           // rolled ground is smoother: its grain fades
           gl_FragColor.rgb *= mix(sp, 1.0, 0.55 * smoothstep(0.55, 1.0, vPack));
-          // elevation lines: a thin one every 0.1 of height, a stronger one every 0.5
-          float cv = vH * 10.0;
-          float fw = max(fwidth(cv), 1e-4);
-          float dd = abs(fract(cv + 0.5) - 0.5);
-          float ln = 1.0 - smoothstep(fw * 0.5, fw * 1.6, dd);
+          // elevation lines (Eddie, Dec 15: far fewer, softer): one faint line every 0.5 of height, and only on gentle
+          // ground. Where the ground is steep (a fresh hole, a heap, a slumping bank) the lines fade out, so a dent or a
+          // dab of the shovel never shows as a stack of jagged rings, and sand that is still sliding does not make the
+          // lines crawl. Slope: the height's change over the ground's change across the pixel (screen derivatives).
           float cv5 = vH * 2.0;
           float fw5 = max(fwidth(cv5), 1e-4);
           float dd5 = abs(fract(cv5 + 0.5) - 0.5);
-          float ln5 = 1.0 - smoothstep(fw5 * 0.8, fw5 * 2.4, dd5);
-          float c = max(ln * 0.28, ln5 * 0.5) * smoothstep(0.02, 0.08, vH) * uContour${xL};
-          gl_FragColor.rgb = mix(gl_FragColor.rgb, gl_FragColor.rgb * vec3(0.55, 0.42, 0.3), c);${xS}`);
+          float ln5 = 1.0 - smoothstep(fw5 * 0.6, fw5 * 1.9, dd5);
+          float slope = fwidth(vH) / max(fwidth(vXZ.x) + fwidth(vXZ.y), 1e-5);
+          // vRough (see roughByte): how dented the ground is round each vertex; the lines leave a gap round every dent and
+          // heap instead of tracing its rim
+          float c = ln5 * 0.3 * (1.0 - smoothstep(0.3, 0.5, slope)) * (1.0 - smoothstep(0.2, 0.65, vRough)) * smoothstep(0.02, 0.08, vH) * uContour${xL};
+          gl_FragColor.rgb = mix(gl_FragColor.rgb, gl_FragColor.rgb * vec3(0.62, 0.5, 0.38), c);${xS}`);
       sh.uniforms.uContour = this.contour;
       sh.uniforms.uGD = { value: G_D.subarray(0, NK * 3) }; sh.uniforms.uGE = { value: G_E.subarray(0, NK * 3) }; sh.uniforms.uGF = { value: G_F.subarray(0, NK * 3) };
       sh.uniforms.uFloor = { value: FLOOR };
     };
-    mat.customProgramCacheKey = () => 'sand-contours-ground' + (XK ? '-kinds' : '-rock');
+    mat.customProgramCacheKey = () => 'sand-contours2-ground' + (XK ? '-kinds' : '-rock');
     this.mesh = new THREE.Mesh(geo, mat);
     this.mesh.receiveShadow = true;
 
@@ -214,6 +216,11 @@ export class Terrain {
         attribute float depth; attribute vec2 flow;
         varying float vD; varying vec3 vP; varying vec2 vF;
         void main(){ vD = depth; vP = position; vF = flow; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
+      // Water (Eddie, Dec 15: "more realistic", keeping W2's foam and ripples). Light is soaked up with depth (Beer's
+      // law): a shallow film is nearly clear and the bed shows through with a soft aqua tint and gently moving caustic
+      // light, deeper water turns blue-green and hides the bed. The ripples are carried along by the current, soft on
+      // still water and stronger where it runs; their flanks catch a little sky sheen and small sun glints. White water
+      // where it runs fast (down a drop), and a lacy rim along the shore. No screen derivatives (no blocky pixels).
       fragmentShader: `
         uniform float uTime; uniform vec3 uTint;
         varying float vD; varying vec3 vP; varying vec2 vF;
@@ -224,45 +231,59 @@ export class Terrain {
           float a = wHash(i), b = wHash(i + vec2(1.0, 0.0)), c = wHash(i + vec2(0.0, 1.0)), d = wHash(i + vec2(1.0, 1.0));
           return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
         }
-        // soft ripple pattern, about 0..1
-        float wRip(vec2 p){ return wNoise(p) * 0.65 + wNoise(p * 2.3 + vec2(17.0, 5.0)) * 0.35; }
         void main(){
-          if (vD < 0.004) discard;
+          float d = max(vD, 0.0);
           float sp = length(vF);
           float moving = smoothstep(0.04, 0.45, sp);
-          vec3 shallow = vec3(0.56, 0.85, 0.90), deep = vec3(0.20, 0.52, 0.74);
-          vec3 c = mix(shallow, deep, clamp(vD * 6.0, 0.0, 1.0));
-          float edge = 1.0 - smoothstep(0.004, 0.035, vD);
-          // still water: a slow soft glint, glassy in deep pools
-          float rip = sin(vP.x * 7.0 + uTime * 1.3) * sin(vP.z * 6.0 - uTime * 1.1);
-          c += vec3(0.07) * smoothstep(0.55, 0.95, rip) * (1.0 - edge) * (1.0 - moving);
-          // running water: two copies of a ripple pattern carried downstream at half the water speed;
-          // each restarts while the other is at full weight, and the blend keeps the contrast steady (no pulsing)
+          // ripples: two copies of a soft pattern carried downstream at half the water speed, each restarting while the
+          // other is at full weight (the blend keeps the contrast steady, no pulsing); over still water a slow breeze
           float t0 = fract(uTime * 0.8), t1 = fract(uTime * 0.8 + 0.5);
-          float k0 = 1.0 - abs(1.0 - 2.0 * t0), k1 = 1.0 - k0;
-          vec2 p = vP.xz * 2.6;
+          float k0 = 1.0 - abs(1.0 - 2.0 * t0), k1 = 1.0 - k0, kn = inversesqrt(k0 * k0 + k1 * k1);
           vec2 carry = vF * 1.625;              // pattern units moved over one 1.25 s cycle
-          float n0 = wRip(p - carry * t0), n1 = wRip(p - carry * t1 + vec2(3.7, 1.9));
-          float n = 0.5 + (n0 * k0 + n1 * k1 - 0.5) * inversesqrt(k0 * k0 + k1 * k1);
-          c += vec3(0.10, 0.12, 0.12) * smoothstep(0.55, 0.85, n) * moving;
-          c -= vec3(0.05, 0.04, 0.02) * (1.0 - smoothstep(0.15, 0.45, n)) * moving;
-          // white water where it runs fast, broken up by the moving ripples
+          vec2 p = vP.xz * 2.6 + vec2(uTime * 0.07, -uTime * 0.05) * (1.0 - moving);
+          vec2 a0 = p - carry * t0, a1 = p - carry * t1 + vec2(3.7, 1.9);
+          float b0 = wNoise(a0), b1 = wNoise(a1);
+          float n0 = b0 * 0.65 + wNoise(a0 * 2.3 + vec2(17.0, 5.0)) * 0.35, n1 = b1 * 0.65 + wNoise(a1 * 2.3 + vec2(17.0, 5.0)) * 0.35;
+          float n = 0.5 + (n0 * k0 + n1 * k1 - 0.5) * kn;
+          // how far the ripples tilt toward the sun's glint (a step of the big ripples toward it): sheen and glints
+          vec2 o = vec2(0.1, 0.16);
+          float tilt = ((wNoise(a0 + o) - b0) * k0 + (wNoise(a1 + o) - b1) * k1) * kn;
+          // colour: soaked-up light with depth
+          float absorb = 1.0 - exp(-d * 9.0);
+          vec3 c = mix(vec3(0.58, 0.84, 0.82), vec3(0.11, 0.4, 0.5), absorb);
+          float a = mix(0.16, 0.9, absorb);
+          // caustics: a soft web of light dancing on a shallow bed
+          float shallow = smoothstep(0.008, 0.035, d) * (1.0 - smoothstep(0.07, 0.22, d)) * (1.0 - 0.6 * moving);
+          if (shallow > 0.01) {
+            vec2 q = vP.xz * 3.1 - vF * uTime * 0.5;
+            float ca = wNoise(q + vec2(uTime * 0.23, uTime * 0.17)), cb = wNoise(q * 1.13 + vec2(5.2, 1.3) - vec2(uTime * 0.19, -uTime * 0.21));
+            float web = 1.0 - smoothstep(0.0, 0.16, abs(ca - cb));
+            c += vec3(0.2, 0.22, 0.18) * web * shallow;
+            a = max(a, 0.3 * web * shallow);
+          }
+          // the ripples: lighter crests and darker troughs, soft on still water, stronger where it runs
+          float rk = 0.35 + 0.65 * moving;
+          c += vec3(0.07, 0.09, 0.09) * smoothstep(0.55, 0.85, n) * rk;
+          c -= vec3(0.04, 0.04, 0.02) * (1.0 - smoothstep(0.15, 0.45, n)) * rk;
+          // sky sheen on the flanks that face the sky, a shade darker on the ones turned away, and small sun glints
+          c = mix(c, vec3(0.84, 0.93, 1.0), clamp(tilt * 2.2, 0.0, 0.3) * (0.4 + 0.6 * absorb));
+          c *= 1.0 - clamp(-tilt * 0.8, 0.0, 0.12);
+          float glint = smoothstep(0.13, 0.2, tilt * (0.8 + 0.4 * moving)) * smoothstep(0.015, 0.05, d) * 0.6;
+          // white water where it runs fast (down a drop it always does), broken up by the streaks
           float foam = smoothstep(0.55, 1.5, sp);
           float fm = foam * smoothstep(0.35, 0.75, n + foam * 0.3);
-          // a lacy white rim of foam along every shore, busier where the water is running
-          float lace = wNoise(vP.xz * 7.0 + vec2(uTime * 0.25, -uTime * 0.2)) * 0.6 + wNoise(vP.xz * 15.0 - uTime * 0.3) * 0.4;
-          float shore = edge * smoothstep(0.42 - 0.12 * moving, 0.62 - 0.12 * moving, lace);
-          float white = max(shore * 0.85, fm * 0.75);
+          // a lacy white rim along every shore, busier where the water is running
+          float edge = 1.0 - smoothstep(0.004, 0.035, vD);
+          float shore = 0.0;
+          if (edge > 0.0) {
+            float lace = wNoise(vP.xz * 7.0 + vec2(uTime * 0.25, -uTime * 0.2)) * 0.6 + wNoise(vP.xz * 15.0 - uTime * 0.3) * 0.4;
+            shore = edge * smoothstep(0.45 - 0.12 * moving, 0.66 - 0.12 * moving, lace);
+          }
+          float white = max(shore * 0.8, fm * 0.75);
           c = mix(c, vec3(0.96, 0.99, 1.0), white);
-          // sparkles: tiny bright glints that wink on and off in open water (each lasts about a fifth of a second)
-          vec2 sc = vP.xz * 9.0, ci = floor(sc);
-          float ph = uTime * 4.0 + wHash(ci) * 9.0, life = fract(ph);
-          float on = step(0.96, wHash(ci + mod(floor(ph), 61.0) * vec2(0.37, 1.71)));
-          float dot2 = 1.0 - smoothstep(0.05, 0.22, length(fract(sc) - 0.5));
-          float spark = on * dot2 * sin(life * 3.14159) * smoothstep(0.015, 0.05, vD) * (1.0 - fm);
-          c = mix(c, vec3(1.0), spark * 0.85);
-          float a = mix(0.55, 0.85, clamp(vD * 5.0, 0.0, 1.0));
-          a = max(a, max(white, spark) * 0.92);
+          c += vec3(1.0, 0.98, 0.92) * glint * (1.0 - white);
+          a = max(a, max(white, glint) * 0.92);
+          if (vD < 0.004) discard;
           gl_FragColor = vec4(c * uTint, a);
           #include <colorspace_fragment>
         }`,
@@ -288,6 +309,7 @@ export class Terrain {
     c.fillStyle = `rgba(120, 92, 60, ${alpha})`;
     c.fillRect(-w * k / 2, -l * k / 2, w * k, l * k);
     c.restore();
+    this.ink(px, py, Math.max(w, l) * k);
     this.marksDirty++;
   }
 
@@ -300,12 +322,25 @@ export class Terrain {
     c.lineWidth = r * 2 * this.marksPx / this.sand.size;
     c.lineCap = 'round';
     c.beginPath(); c.moveTo(a, b); c.lineTo(d, e); c.stroke();
+    const steps = Math.ceil(Math.hypot(d - a, e - b) / INK_TILE) + 1;
+    for (let t = 0; t <= steps; t++) this.ink(a + (d - a) * t / steps, b + (e - b) * t / steps, c.lineWidth);
     this.marksDirty++;
+  }
+
+  // which 32-pixel tiles of the marks canvas hold any marks: digging where there are none (most of the sand) wipes
+  // nothing, so the whole 1024 x 1024 texture is not sent to the GPU again and again while a hole is dug
+  ink(px, py, size) {
+    const T = this.marksPx / INK_TILE, inked = this.inked || (this.inked = new Uint8Array(T * T)), r = size / 2 + 2;
+    const x0 = Math.max(0, Math.floor((px - r) / INK_TILE)), x1 = Math.min(T - 1, Math.floor((px + r) / INK_TILE));
+    const y0 = Math.max(0, Math.floor((py - r) / INK_TILE)), y1 = Math.min(T - 1, Math.floor((py + r) / INK_TILE));
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) inked[y * T + x] = 1;
   }
 
   eraseCell(i, j) {
     const c = this.mctx; if (!c) return;
-    const cell = this.marksPx / this.sand.n;
+    const cell = this.marksPx / this.sand.n, T = this.marksPx / INK_TILE;
+    const tx = Math.floor(i * cell / INK_TILE), ty = Math.floor(j * cell / INK_TILE);
+    if (!this.inked || !this.inked[ty * T + tx]) return;
     c.fillStyle = '#ffffff';
     c.fillRect(i * cell - cell, j * cell - cell, cell * 3, cell * 3);
     this.marksDirty++;
@@ -315,6 +350,7 @@ export class Terrain {
     if (!this.mctx) return;
     this.mctx.fillStyle = '#ffffff'; this.mctx.fillRect(0, 0, this.marksPx, this.marksPx);
     this.prevH.fill(-1);
+    if (this.inked) this.inked.fill(0);
     this.marksDirty++;
   }
 
@@ -354,22 +390,24 @@ export class Terrain {
 
   // refresh only the parts of the mesh whose sand changed
   update(force = false) {
-    const s = this.sand, n = s.n, nb = s.nb, B = BLOCK;
-    let rowMin = n, rowMax = -1;
+    const s = this.sand, n = s.n, nb = s.nb, B = BLOCK, M = ROUGH_REACH;
     const h = s.h, m = s.m, w = s.w, dx = s.dx, gmat = s.mat, ga = this.gmat.array, pk = s.pack, g2 = this.gmat2 ? this.gmat2.array : null;
     const pos = this.pos.array, nrm = this.nrm.array, col = this.col.array;
     const wpos = this.wpos.array, wdep = this.wdep.array, wflow = this.wflow.array, vx = s.vx, vz = s.vz;
-    let anyWater = false;
-    const bands = this.bands || (this.bands = new Uint8Array(nb));
-    bands.fill(0);
+    const bend = g2 ? this.bend || (this.bend = new Float32Array(n * n)) : null;
+    // per band of block rows, the vertex columns touched (c0 > c1: none), so only those parts of the rows go up: the
+    // sand's (one cell round each block, for the normals), the dent measure's (three cells round), the water's
+    const sp = this.spans || (this.spans = { c0: new Int32Array(nb), c1: new Int32Array(nb), r0: new Int32Array(nb), r1: new Int32Array(nb), w0: new Int32Array(nb), w1: new Int32Array(nb) });
+    sp.c0.fill(n); sp.c1.fill(-1); sp.r0.fill(n); sp.r1.fill(-1); sp.w0.fill(n); sp.w1.fill(-1);
+    let anyWater = false, anySand = false;
     for (let bj = 0; bj < nb; bj++) for (let bi = 0; bi < nb; bi++) {
       const b = bj * nb + bi;
       if (!s.dirty[b] && !force) continue;
       s.dirty[b] = 0;
-      bands[bj] = 1;
+      anySand = true;
       const j0 = Math.max(0, bj * B - 1), j1 = Math.min(n - 1, (bj + 1) * B);
       const i0 = Math.max(0, bi * B - 1), i1 = Math.min(n - 1, (bi + 1) * B);
-      rowMin = Math.min(rowMin, j0); rowMax = Math.max(rowMax, j1);
+      if (i0 < sp.c0[bj]) sp.c0[bj] = i0; if (i1 > sp.c1[bj]) sp.c1[bj] = i1;
       for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
         const k = j * n + i;
         const hk = h[k];
@@ -399,33 +437,43 @@ export class Terrain {
         if (vx) { wflow[k * 2] = vx[k] * WATER_PACE; wflow[k * 2 + 1] = vz[k] * WATER_PACE; }
         if (wk > 0.004) anyWater = true;
       }
+      // the dent measure for the elevation lines (roughFrom) reaches three cells round the block
+      if (g2) {
+        const J0 = Math.max(0, bj * B - M), J1 = Math.min(n - 1, (bj + 1) * B + M - 1);
+        const I0 = Math.max(0, bi * B - M), I1 = Math.min(n - 1, (bi + 1) * B + M - 1);
+        bendField(h, n, I0 - 1, I1 + 1, J0 - 1, J1 + 1, bend);
+        for (let j = J0; j <= J1; j++) for (let i = I0, k = j * n + I0; i <= I1; i++, k++) g2[k * 4] = roughFrom(bend, n, i, j);
+        if (I0 < sp.r0[bj]) sp.r0[bj] = I0; if (I1 > sp.r1[bj]) sp.r1[bj] = I1;
+      }
     }
-    if (rowMax >= rowMin) {
-      // send the GPU only the bands of rows that changed (a digger at the top and a truck at the bottom are two small
-      // uploads, not the whole sandbox between them)
-      const arrs = [[this.pos, 3], [this.nrm, 3], [this.col, 3], [this.gmat, 4], [this.wpos, 3], [this.wdep, 1], [this.wflow, 2]];
-      if (this.gmat2) arrs.push([this.gmat2, 4]);
-      for (const [a] of arrs) { a.clearUpdateRanges(); a.needsUpdate = true; }
+    // the water layer only goes up while there is water to draw; rows changed while it was all dry go up when water
+    // comes back (digging in a dry sandbox sends the sand alone)
+    const wet = anyWater || s.waterOn || s.waterTotal > 0 || this.water.visible;
+    const sandArrs = this.sandArrs || (this.sandArrs = [[this.pos, 3], [this.nrm, 3], [this.col, 3], [this.gmat, 4]]);
+    const waterArrs = this.waterArrs || (this.waterArrs = [[this.wpos, 3], [this.wdep, 1], [this.wflow, 2]]);
+    const g2Arrs = this.gmat2 ? [[this.gmat2, 4]] : null;
+    if (anySand) {
       for (let bj = 0; bj < nb; bj++) {
-        if (!bands[bj]) continue;
-        let e = bj; while (e + 1 < nb && bands[e + 1]) e++;
-        const r0 = Math.max(0, bj * B - 1), r1 = Math.min(n - 1, (e + 1) * B);
-        const start = r0 * n, count = (r1 - r0 + 1) * n;
-        for (const [a, c] of arrs) a.addUpdateRange(start * c, count * c);
-        bj = e;
+        if (sp.c1[bj] < sp.c0[bj]) continue;
+        const r0 = Math.max(0, bj * B - 1), r1 = Math.min(n - 1, (bj + 1) * B);
+        this.queueRows(sandArrs, r0, r1, sp.c0[bj], sp.c1[bj]);
+        if (g2Arrs) this.queueRows(g2Arrs, Math.max(0, bj * B - M), Math.min(n - 1, (bj + 1) * B + M - 1), sp.r0[bj], sp.r1[bj]);
+        if (wet) this.queueRows(waterArrs, r0, r1, sp.c0[bj], sp.c1[bj]);
+        else { this.wStale0 = Math.min(this.wStale0 ?? n, r0); this.wStale1 = Math.max(this.wStale1 ?? -1, r1); }
       }
       if (anyWater) this.water.visible = true;
     }
     // water that moved over unchanged sand: refresh just the water layer (cheap; the sand stays as it is)
     const wd = s.wdirty;
-    let wMin = n, wMax = -1;
+    let wAny = false;
     if (wd) for (let bj = 0; bj < nb; bj++) for (let bi = 0; bi < nb; bi++) {
       const b = bj * nb + bi;
       if (!wd[b]) continue;
       wd[b] = 0;
+      wAny = true;
       const j0 = Math.max(0, bj * B - 1), j1 = Math.min(n - 1, (bj + 1) * B);
       const i0 = Math.max(0, bi * B - 1), i1 = Math.min(n - 1, (bi + 1) * B);
-      wMin = Math.min(wMin, j0); wMax = Math.max(wMax, j1);
+      if (i0 < sp.w0[bj]) sp.w0[bj] = i0; if (i1 > sp.w1[bj]) sp.w1[bj] = i1;
       for (let j = j0; j <= j1; j++) for (let i = i0, k = j * n + i0; i <= i1; i++, k++) {
         const wk = w[k];
         wpos[k * 3 + 1] = wk > 0.004 ? h[k] + wk : h[k] - 0.03;
@@ -435,21 +483,77 @@ export class Terrain {
         if (wk > 0.004) anyWater = true;
       }
     }
-    if (wMax >= wMin) {
-      const start = wMin * n, count = (wMax - wMin + 1) * n;
-      for (const [a, c] of [[this.wpos, 3], [this.wdep, 1], [this.wflow, 2]]) {
-        // ranges pile up only if frames go undrawn; then just send it all
-        if (a.updateRanges.length > 8) { a.clearUpdateRanges(); a.addUpdateRange(0, a.array.length); }
-        else a.addUpdateRange(start * c, count * c);
-        a.needsUpdate = true;
-      }
+    if (wAny) {
+      for (let bj = 0; bj < nb; bj++) if (sp.w1[bj] >= sp.w0[bj]) this.queueRows(waterArrs, Math.max(0, bj * B - 1), Math.min(n - 1, (bj + 1) * B), sp.w0[bj], sp.w1[bj]);
       if (anyWater) this.water.visible = true;
     }
-    if (s.waterTotal <= 0 && this.water.visible && rowMax < rowMin && wMax < wMin) {
+    // water is back after dry digging: send the rows it missed
+    if ((anyWater || s.waterOn || s.waterTotal > 0) && this.wStale1 >= 0) {
+      for (const [a, c] of waterArrs) queueSpan(a, this.wStale0 * n * c, (this.wStale1 - this.wStale0 + 1) * n * c);
+      this.wStale0 = n; this.wStale1 = -1;
+    }
+    if (s.waterTotal <= 0 && this.water.visible && !anySand && !wAny) {
       // nothing changed and no water left anywhere
       this.water.visible = false;
     }
     if (s.waterOn || s.waterTotal > 0) this.water.visible = true;
-    return rowMax >= rowMin || wMax >= wMin;
+    return anySand || wAny;
   }
+
+  // queue rows r0..r1 of the given attributes for the GPU: just columns i0..i1 of each row when that is a small part of
+  // it (a shovel dab sends a few thousand vertices, not whole 512-vertex rows), the whole rows otherwise
+  queueRows(arrs, r0, r1, i0, i1) {
+    const n = this.sand.n, wide = i1 - i0 + 1;
+    for (const [a, c] of arrs) {
+      if (wide > n / 3) queueSpan(a, r0 * n * c, (r1 - r0 + 1) * n * c);
+      else for (let r = r0; r <= r1; r++) queueSpan(a, (r * n + i0) * c, wide * c);
+    }
+  }
+}
+
+// the marks canvas's tiles (pixels) for knowing where there are marks to wipe
+const INK_TILE = 32;
+
+// how far (cells) a change of the sand reaches into the vertex data: the dent measure below looks three cells round
+const ROUGH_REACH = 3;
+
+// How dented the ground is round each cell, for the elevation lines. bendField: the sand's bend over two cells (its
+// height against the four cells two away) for cells i0..i1, j0..j1 (clamped to the grid), into out. roughFrom: the
+// largest bend of a cell and its four neighbours as a byte, 0 on smooth ground up to 255 at a dent's rim (a bend of
+// 0.03). Smooth fresh sand stays under about 0.005 (99 in 100 spots); a shovel dab reads 0.03 to 0.06 for six cells
+// round it, so the lines step aside there instead of tracing it as a stack of rings. roughByte: both for one cell.
+export function bendField(h, n, i0, i1, j0, j1, out) {
+  const L = n - 1;
+  if (i0 < 0) i0 = 0; if (j0 < 0) j0 = 0; if (i1 > L) i1 = L; if (j1 > L) j1 = L;
+  for (let j = j0; j <= j1; j++) {
+    const row = j * n, up = (j > 1 ? j - 2 : 0) * n, dn = (j < L - 1 ? j + 2 : L) * n;
+    for (let i = i0; i <= i1; i++) {
+      const b = h[row + i] - 0.25 * (h[row + (i > 1 ? i - 2 : 0)] + h[row + (i < L - 1 ? i + 2 : L)] + h[up + i] + h[dn + i]);
+      out[row + i] = b < 0 ? -b : b;
+    }
+  }
+}
+export function roughFrom(bend, n, i, j) {
+  const L = n - 1, k = j * n + i;
+  let r = bend[k];
+  if (i > 0 && bend[k - 1] > r) r = bend[k - 1];
+  if (i < L && bend[k + 1] > r) r = bend[k + 1];
+  if (j > 0 && bend[k - n] > r) r = bend[k - n];
+  if (j < L && bend[k + n] > r) r = bend[k + n];
+  return r >= 0.03 ? 255 : (r * 8500) | 0;
+}
+const _bend1 = { n: 0, a: null };
+export function roughByte(h, n, i, j) {
+  if (_bend1.n !== n) { _bend1.n = n; _bend1.a = new Float32Array(n * n); }
+  bendField(h, n, i - 1, i + 1, j - 1, j + 1, _bend1.a);
+  return roughFrom(_bend1.a, n, i, j);
+}
+
+// add a range to an attribute's GPU upload; if ranges pile up (frames that were not drawn), send it all instead
+function queueSpan(a, start, count) {
+  if (a.updateRanges.length > 600) { a.clearUpdateRanges(); a.addUpdateRange(0, a.array.length); a.needsUpdate = true; a.allQueued = true; return; }
+  if (a.allQueued && a.updateRanges.length === 1 && a.updateRanges[0].count === a.array.length) { a.needsUpdate = true; return; }
+  a.allQueued = false;
+  a.addUpdateRange(start, count);
+  a.needsUpdate = true;
 }

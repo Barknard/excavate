@@ -131,16 +131,17 @@ ring.renderOrder = 5; ring.frustumCulled = false; ring.visible = false;
 scene.add(ring);
 let ringKey = '';
 function updateRing() {
-  const h = input.hover;
-  if (!h || panel.isOpen || !input.tool) { const was = ring.visible; ring.visible = false; return was; }
-  const r = input.brushR;
-  const key = h.x.toFixed(3) + h.z.toFixed(3) + r + sand.frame;
+  const h = input.hover, hint = input.workHint;   // hint: a machine that only works some ground, can it here (input.js)
+  if (!h || panel.isOpen || !(input.tool || hint !== null)) { const was = ring.visible; ring.visible = false; return was; }
+  const r = input.tool ? input.brushR : input.paintR();
+  const key = h.x.toFixed(3) + h.z.toFixed(3) + r + sand.frame + hint;
+  ring.material.color.setHex(input.tool ? 0x2a2118 : hint ? 0x2f9e44 : 0xd8402f);   // green: it can work here, red: it can't
   if (key === ringKey && ring.visible) return false;
   ringKey = key;
   const a = ringGeo.attributes.position.array;
   for (let k = 0; k < RING_N; k++) {
     const t = k / RING_N * Math.PI * 2, x = h.x + Math.cos(t) * r, z = h.z + Math.sin(t) * r;
-    a[k * 3] = x; a[k * 3 + 1] = (sand.inside(x, z) ? sand.heightAt(x, z) : 0) + 0.02; a[k * 3 + 2] = z;
+    a[k * 3] = x; a[k * 3 + 1] = (sand.inside(x, z) || sand.far ? sand.heightAt(x, z) : 0) + 0.02; a[k * 3 + 2] = z;
   }
   ringGeo.attributes.position.needsUpdate = true;
   ring.visible = true;

@@ -24,6 +24,7 @@ import { toonGradient } from './toon.js';
 import { GROUND } from './sim.js';
 
 const MAX = 720;
+const FEWER = 0.65;   // bigger grains, fewer of them (see size)
 const DEAD = 0, FLY = 1, ROLL = 2, REST = 3;
 const GRAV = 10.5;
 // grain colours per kind of ground: dry, damp, soaked
@@ -80,7 +81,7 @@ export class Grains {
   colour(i, moist, g = 0) {
     const c = this._c, k = Math.max(0, Math.min(1, moist)), C = GCOL[g] || GCOL[0];
     if (k < 0.5) c.copy(C[0]).lerp(C[1], k / 0.5); else c.copy(C[1]).lerp(C[2], (k - 0.5) / 0.5);
-    const j = 1 + this.rnd(g === 2 ? 0.3 : 0.16);   // gravel stones vary more, light and dark
+    const j = 0.9 + this.rnd(g === 2 ? 0.3 : 0.16);   // gravel stones vary more, light and dark; a touch darker than the ground, so a grain reads against the sand under it
     c.r *= j; c.g *= j; c.b *= j;
     this.mesh.setColorAt(i, c);
     this.colorsDirty = true;
@@ -110,11 +111,12 @@ export class Grains {
     return i;
   }
 
-  // damp sand comes off in bigger clumps than dry sand
-  size(moist) { return (0.065 + Math.random() * 0.06) * (1 + Math.min(1, moist) * 0.45); }
+  // damp sand comes off in bigger clumps than dry sand. Eddie, Dec 15: "larger more visible particles": about one and
+  // a half times the old size, and a third fewer of them (fling and drop), so the pool and the iPad's load stay the same
+  size(moist) { return (0.1 + Math.random() * 0.085) * (1 + Math.min(1, moist) * 0.45); }
 
   fling(x, y, z, vol, moist, n, speed = 2, up = 3, dirx = 0, dirz = 0, mat = -1) {
-    n = Math.max(1, Math.round(n));
+    n = Math.max(1, Math.round(n * FEWER));
     const each = vol > 0 ? vol / n : 0, aimed = dirx || dirz;
     for (let k = 0; k < n; k++) {
       let cx, cz;
@@ -126,7 +128,7 @@ export class Grains {
   }
 
   drop(x, y, z, vol, moist, n, spread = 0.4, mat = -1) {
-    n = Math.max(1, Math.round(n));
+    n = Math.max(1, Math.round(n * FEWER));
     const each = vol > 0 ? vol / n : 0;
     for (let k = 0; k < n; k++) {
       // staggered heights, so a pour arrives as a stream rather than all at once
@@ -250,8 +252,10 @@ export class Grains {
     }
     this.hi = hi;
     this.mesh.count = hi + 1;
-    this.mesh.instanceMatrix.needsUpdate = true;
-    if (this.colorsDirty) { this.mesh.instanceColor.needsUpdate = true; this.colorsDirty = false; }
+    // send the GPU only the grains in use (the pool's live end), not all 720
+    const im = this.mesh.instanceMatrix;
+    im.clearUpdateRanges(); im.addUpdateRange(0, (hi + 1) * 16); im.needsUpdate = true;
+    if (this.colorsDirty) { const ic = this.mesh.instanceColor; ic.clearUpdateRanges(); ic.addUpdateRange(0, (hi + 1) * 3); ic.needsUpdate = true; this.colorsDirty = false; }
     return this.alive > 0;
   }
 }

@@ -7,10 +7,14 @@
 //   - Bucket: drag (or hold still) to pour new sand; a quick tap stamps a wet sand tower.
 //   - Water: hold or drag to pour water; it runs downhill into holes and trenches.
 //  A machine
-//   - tap the sand: the machine goes there and does its job (taps queue up, orange X marks). The job is the one lit
-//     on the machine's job ring (jobring.js: Dig, Fill, Dump or Load), or its own job for a machine with no ring.
+//   - tap the sand: a move. The machine just drives there (no digging, dumping or other job); a newer tap replaces a
+//     move still waiting, and turns a move under way to the new spot. The tower crane swings its hook over there.
 //   - drag: spray a fat stroke of orange marking paint; let go and the machine works exactly the painted patch
-//     (painting again while it works adds to the patch). A tiny wobble of a stroke is just one stop.
+//     (painting again while it works adds to the patch). This is the only way to give a machine a job: the one lit
+//     on its job ring (jobring.js: Dig, Fill, Dump or Load), or its own job for a machine with no ring. A tiny wobble
+//     of a stroke is just a move. A machine that only works some ground (feller buncher: trees, rock breaker: rock)
+//     paints grey where it can't work, keeps only the orange part, and takes no job (a soft knock) when none is
+//     orange. The tower crane paints nothing: its drag hooks or sets down where the finger lifts.
 //  Anywhere
 //   - tap a machine: select it (and wake it). Tap it again for a friendly rev.
 //   - two fingers: pinch to zoom, drag to look around. Mouse: wheel zooms, right or middle drag looks around,
@@ -50,6 +54,7 @@ export class Input {
     this.brushName = 'L';
     this.sel = 'shovel';        // a tool name or a machine
     this.hover = null;          // where the mouse is over the sand, for the brush ring
+    this.workHint = null;       // under the mouse, can the picked machine work there (true / false; null: no hint)
     this.cursor = '';
     this.keys = new Set();
     // the shovel's load
@@ -88,7 +93,7 @@ export class Input {
       const d = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
       hooks.zoomBy(Math.exp(Math.max(-200, Math.min(200, d)) * 0.0015));
     }, opt);
-    canvas.addEventListener('pointerleave', () => { this.hover = null; });
+    canvas.addEventListener('pointerleave', () => { this.hover = null; this.workHint = null; });
   }
 
   // ---------- picking ----------
@@ -173,6 +178,7 @@ export class Input {
   setSelection(s) {
     if (this.machine && s !== this.sel) this.marker.cancel();
     this.sel = s;
+    this.workHint = null;
     this.updateCursor(null);
   }
 
@@ -182,10 +188,26 @@ export class Input {
     if (this.asleep) return this.setCursor('default');
     // a machine shows its job: the one lit on its job ring (jobring.js, set as this.jobs by main) or its own
     const m = this.machine;
+    // a machine that only works some ground: over ground it can't work, a "no" sign instead of its job
+    if (m && this.workHint === false && typeof m.canWorkAt === 'function') return this.setCursor(cursorFor('no'));
     this.setCursor(m ? cursorFor(this.jobs ? this.jobs.cursorId(m) : machineCursorId(m.action)) : cursorFor(this.tool));
   }
-  // the selected machine's order for a tap or a painted patch, as its job ring says (or its own job without a ring)
-  tapOrder(m, w) { return this.jobs ? this.jobs.tap(m, w) : m.command(w); }
+  // the selected machine's order for a tap: a move, it just drives there (no digging, dumping or other job). Only a
+  // painted patch gives it a job (areaOrder: the one lit on its job ring, or its own job without a ring).
+  tapOrder(m, w) { return m.goTo ? m.goTo(w) : m.command(w); }
+  // a machine that can only work some ground (the feller buncher: trees and logs; the rock breaker: rock) judges each
+  // painted cell as the brush goes over it (region.js judge, paint.js shows the cells it can't work in grey)
+  judgeFor(m) {
+    if (!m || typeof m.canWorkAt !== 'function') return null;
+    const job = this.jobs && this.jobs.job ? this.jobs.job(m) : undefined;   // the job lit on its ring (feller: Cut or Stack)
+    return (x, z) => m.canWorkAt(x, z, job);
+  }
+  // no, not there: a soft low knock and a little shake of the machine (it has nothing to work in that patch)
+  nope(m) {
+    if (this.audio && this.audio.bonk) this.audio.bonk(0.35, 0.55);
+    if (m) m.shake = Math.max(m.shake || 0, 0.35);
+    this.hooks.wake();
+  }
   areaOrder(m, reg) {
     if (this.jobs) return this.jobs.area(m, reg);
     if (!m.workArea(reg)) return false;
@@ -194,12 +216,17 @@ export class Input {
   }
 
   // mouse only: the hard-hat pick icon over a machine, the tool's own picture everywhere else, and a ring showing the tool size
+  // With a machine picked that only works some ground (canWorkAt: the feller buncher, the rock breaker), the ring
+  // shows the brush under the mouse, green where it can work and red where it can't (workHint, main.js draws it), and
+  // the cursor turns to a "no" sign over ground it can't work.
   hoverAt(e) {
     if (e.pointerType !== 'mouse') return;
     const over = !this.asleep && this.machineAt(e.clientX, e.clientY);
-    this.updateCursor(over);
     const w = over || this.asleep ? null : this.worldAt(e.clientX, e.clientY);
-    this.hover = w && this.sand.inside(w.x, w.z) ? w : null;
+    const m = this.machine, judge = !over && w && this.onMap(w) && this.judgeFor(m);
+    this.hover = w && (this.sand.inside(w.x, w.z) || judge) ? w : null;
+    this.workHint = judge ? !!judge(w.x, w.z) : null;   // null: no hint (a hand tool, or a machine that works anywhere)
+    this.updateCursor(over);
     if (this.hover && this.carry > 0 && this.ptrs.size === 0) this.carryAt = this.hover.clone();
   }
 
@@ -271,13 +298,13 @@ export class Input {
     // a machine's paint may go anywhere on the ground (the preserve: beyond the sim window too, see onMap)
     if (!inWin && !(p.mode === 'machine' && this.onMap(w))) return;
     if (p.mode === 'machine') {
-      // the tower crane paints nothing: a drag is a tap where the finger lifts
+      // the tower crane paints nothing: a drag is its job where the finger lifts (machineUp)
       if (this.machine && this.machine.kind === 'crane') return;
       // paint the work patch: a fat stroke of orange marking paint, about as wide as the machine works
       const P = this.marker.paint;
       if (!P.painting) {
         const w0 = this.worldAt(p.x0, p.y0);
-        P.begin(this.onMap(w0) ? w0 : w, this.paintR());
+        P.begin(this.onMap(w0) ? w0 : w, this.paintR(), this.judgeFor(this.machine));
         this.audio.tock();
       }
       if (P.to(w)) this.fingerLevel = Math.min(1, this.fingerLevel + 0.15);
@@ -370,16 +397,32 @@ export class Input {
       // a real stroke: the painted patch is handed to the machine, which works exactly those cells
       // (areaOrder keeps the paint on show while it is worked, or lets it fade)
       if (s.len >= Math.max(0.9, s.r * 1.1)) {
+        // only the cells it can work are kept (the grey ones fade); none at all: no job, the paint fades
+        if (s.region.judge) {
+          const no = s.region.splitBad();
+          if (no) P.drop(no);
+          if (!s.region.count) { this.nope(m); return; }
+        }
         // the preserve: paint far from the machine (or beyond the window) sends it driving there first, and the
         // painted patch becomes its job when it arrives
         const go = () => this.areaOrder(m, s.region);
         if ((this.hooks.areaTrip && this.hooks.areaTrip(m, s.region, go)) || go()) { this.audio.tock(); this.hooks.commanded(m); return; }
+        P.drop(s.region);
+        this.nope(m);   // a patch it could not take: no job, and no drive either
+        return;
       }
       P.drop(s.region);
-      // a tiny stroke (a wobbly tap): one stop where the finger lifted
+      // a tiny stroke (a wobbly tap): a move to where the finger lifted
       const e = s.pts[s.pts.length - 1], w = new THREE.Vector3(e.x, this.sand.heightAt(e.x, e.z), e.z);
       this.particles.tapPuff(w);
       if (this.tapOrder(m, w)) this.hooks.commanded(m);
+      return;
+    }
+    // the tower crane paints nothing: its brush stroke is a drag, and the drag is its job where the finger lifts
+    // (hook what lies there, or set down what it holds); a plain tap only swings the hook over
+    if (m.kind === 'crane' && p.moved && p.cur) {
+      this.particles.tapPuff(p.cur);
+      if (m.command(p.cur)) { this.audio.tock(); this.hooks.commanded(m); }
       return;
     }
     if (!p.cur) {

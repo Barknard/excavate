@@ -78,6 +78,11 @@ export const ICONS = {
     <path d="M11 13.5 Q12 11.8 13.5 11.5" fill="none" stroke="#fff6cf" stroke-width="1.4"/>`, 16, 16),
 };
 ICONS.push_machine = ICONS.push2;
+// "not here": the picked machine can't work this ground (the feller buncher away from trees, the rock breaker away
+// from rock). A round red sign with a bar across it, the middle is the hot spot.
+ICONS.no = svg(`<circle cx="16" cy="16" r="12.5" fill="#ffffff" stroke-width="2"/>
+  <circle cx="16" cy="16" r="10.2" fill="none" stroke="#d8402f" stroke-width="3.6"/>
+  <path d="M9 23 L23 9" stroke="#d8402f" stroke-width="3.6"/>`, 16, 16);
 // job ring jobs (jobring.js): bring sand and drop it here, tip the load here, put the sand in a truck
 ICONS.fill = svg(`<path d="M3 30 Q9 19 16 19 Q23 19 29 30 Z" fill="#e3c286"/><path d="M16 2 L16 12" stroke-width="4.2"/>
   <path d="M16 2 L16 12" stroke="#5ea53f" stroke-width="2.2"/><path d="M10.5 10 L16 16.5 L21.5 10 Z" fill="#5ea53f"/>

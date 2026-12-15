@@ -27,6 +27,7 @@ import { jolt } from './ride.js';
 
 export const GAP = 0.06;          // the gap a driving machine keeps from everything
 const TURN_TOL = 0.12;            // turning on the spot may press this much deeper (summed, gap included)
+const ASIDE_TOL = 0.3;            // moving aside for the machine that asked may graze it this much (summed, gap included)
 const LOW = 1.2;                  // a bucket lower than this (above the machine's base) sweeps the ground
 const LOOK = 2.4;                 // how far ahead a driving machine looks
 const PUSH_MIN = 0.012;           // overlaps smaller than this are left alone (no jitter)
@@ -189,6 +190,9 @@ export function blocked(m, nx, nz, nh) {
   if (who && who.prop) { who.pressM = m; who.pressF = FRAME; }   // pressed on this frame (the preserve tips trees, cracks rocks)
   const dx = nx - p.x, dz = nz - p.z;
   if (dx * dx + dz * dz < 1e-6 && next <= TURN_TOL) return false;   // turning on the spot beside something
+  // getting out of the way of the machine that radioed it (askAside): it may graze that one a little as it slides
+  // along its side, or it could never leave (the asker stopped right against it)
+  if (who && who === m._asideFrom && next <= ASIDE_TOL && typeof m.makingWay === 'function' && m.makingWay()) return false;
   m.blocker = who;
   return true;
 }
@@ -304,8 +308,10 @@ function clearOfPath(m, x, z, o, ux, uz, s0, s1) {
   return true;
 }
 // a spot for m to stand while o goes by: off to the side of o's way, on the side m already leans to (or the side of
-// m's own goal), as near as is open; null when nothing is open
-export function sideStep(m, o) {
+// m's own goal), as near as is open; null when nothing is open. straight: m was standing about (makeWay), so first try
+// a spot straight ahead of it or straight behind it (no turning, so nothing swings into o, which is right beside it);
+// the answer's fifth entry is then true when that spot is behind it (back up to it)
+export function sideStep(m, o, straight = false) {
   const p = m.root.position, op = o.root.position;
   const [ux, uz] = wayOf(o, p), nx = uz, nz = -ux;
   const along = (p.x - op.x) * ux + (p.z - op.z) * uz, lat = (p.x - op.x) * nx + (p.z - op.z) * nz;
@@ -319,12 +325,23 @@ export function sideStep(m, o) {
   const save = m._feet, sf = m._feetF;
   m._feet = m._body; m._feetF = FRAME; m._reach = m._bodyR; m.nBody = m._feet.length;   // a tool held up does not count
   let best = null, bc = Infinity;
+  if (straight) {
+    const fx = Math.sin(m.heading), fz = Math.cos(m.heading);
+    for (const d of [2.2, -2.2, 3, -3, 4, -4, 5, -5]) {
+      const x = p.x + fx * d, z = p.z + fz * d, c = Math.abs(d) - 1.5 + (d < 0 ? 0.2 : 0);
+      if (c >= bc || x < -L || x > L || z < -L || z > L || wetAt(m, x, z)) continue;
+      if (overlapAt(m, x, z, m.heading, GAP * 2, false) > 0) continue;
+      if (!clearOfPath(m, x, z, o, ux, uz, 0, Math.max(along, 0) + 6)) continue;
+      bc = c; best = [x, z, ux, uz, d < 0];
+    }
+  }
   for (const side of [pref, -pref]) for (const back of [0.6, 2, 3.6]) {
     const sl = side * Math.max(C, Math.abs(lat) + 0.3), sa = Math.max(along, 0) + back;
     const x = op.x + ux * sa + nx * sl, z = op.z + uz * sa + nz * sl;
     if (x < -L || x > L || z < -L || z > L) continue;
     const dd = Math.hypot(x - p.x, z - p.z), c = dd + (side === pref ? 0 : 2.5);
     if (c >= bc || dd > 5.2) continue;   // further than a short shuffle: better to wait where it is
+    if (wetAt(m, x, z)) continue;   // never into the water
     if (overlapAt(m, x, z, m.heading, GAP * 2, false) > 0 || overlapAt(m, x, z, m.heading + 1.57, GAP * 2, false) > 0) continue;
     if (!clearOfPath(m, x, z, o, ux, uz, 0, sa + 4)) continue;
     bc = c; best = [x, z, ux, uz];
@@ -340,13 +357,26 @@ export function clearOf(m, o, ux, uz) {
   if (dx * ux + dz * uz > 0.5) return true;          // past: further along its way than m
   return dx * dx + dz * dz > (m._bodyR + o._bodyR + 5) ** 2;
 }
-// m is stopped by o, awake and standing about with nothing to do: o moves aside. True while o is on its way.
+// m is stopped by o, standing about with nothing to do (awake and idle, or asleep, or parked): m calls it on the
+// walkie-talkie, o wakes if it has to, drives clear of m's way, and dozes off again there (its makeWay). Truthy while
+// o is on its way: 2 while o is still busy getting out of the way for m (waking, or driving aside), so the caller can
+// wait for it without counting that as another try; true for a few seconds after it got there.
 export function askAside(m, o) {
   if (!o || o.fixed || o.prop || typeof o.makeWay !== 'function') return false;
-  if (o._asideFor === m && lastTime - o._asideT < 5) return true;
+  if (o._asideFor === m) {
+    const busy = typeof o.makingWay === 'function' && o.makingWay();
+    if (busy && lastTime - o._asideT < 16) return 2;
+    if (lastTime - o._asideT < 5) return true;
+  }
   if (!o.makeWay(m)) return false;
   o._asideFor = m; o._asideT = lastTime;
-  return true;
+  if (m.fleet && m.fleet.radio) m.fleet.radio.event('aside', m, o);   // "scoot over, please" / "roger" (radio.js)
+  return 2;
+}
+// water standing at (x, z) on m's ground (a machine pulling aside never parks in it)
+function wetAt(m, x, z) {
+  const s = m.sand;
+  return !!(s && s.w && typeof s.sample === 'function' && s.inside(x, z) && s.sample(s.w, x, z) > 0.04);
 }
 // the giving way that traffic() asked of m, if it is fresh (taken once); passGiveWay hands it to o instead
 export function takeGiveWay(m) {

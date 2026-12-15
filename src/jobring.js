@@ -1,8 +1,9 @@
 // The job ring: a few big round picture buttons beside the picked machine (next to its STOP sign) that choose what
-// the next tap or painted patch asks that machine to do. Only the jobs a machine can really do are shown, the one in
+// the next painted patch asks that machine to do (a tap on the ground is only ever a move, input.js; tapJob stays for
+// callers that want a job at one spot). Only the jobs a machine can really do are shown, the one in
 // use is lit, and a machine with only one natural job (bulldozer, grader, roller, water truck, crane) shows
 // none: its STOP stands alone. The cement mixer's ring is what it pours (pourpick.js): cement, sand, soil, gravel,
-// clay, rock or water; the lit one is what its next tap or painted patch pours.
+// clay, rock or water; the lit one is what its next painted patch pours.
 //   Dig  : take sand away here (the machine's own dig; a dump truck calls a free digger over and carries the sand off)
 //   Fill : bring sand and drop it here (a loader or skid steer scoops it from high ground nearby; a dump truck brings a
 //          load, filled by a digger it calls over: what its tap always did)

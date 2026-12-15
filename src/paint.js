@@ -2,11 +2,15 @@
 // (a Region) until the machine has worked it and the paint has faded away. Each area is one small mesh laid over its
 // painted cells, hugging the sand (it follows the surface as the sand changes), with soft edges and a speckled spray
 // look from a tiny tiled texture. Meshes are only rebuilt when the paint or the sand under it changes.
+// A machine that can only work some ground (the feller buncher: trees, the rock breaker: rock) judges each cell as the
+// brush goes over it (begin's judge, region.js): where it can't work, the paint goes on grey instead of orange, so the
+// child sees at once what the machine will take (input.js keeps only the orange part; the grey fades away).
 // Also: a soft dotted orange line that links two machines for a moment when one calls the other to help.
 import * as THREE from 'three';
 import { Region, CELL } from './region.js';
 
 const ORANGE = new THREE.Color(0xff7a1a);
+const GREY = new THREE.Color(0xeae6de);   // painted where the machine can't work: a pale chalky wash that shows on grass, dirt and gravel
 const LIFT = 0.04;
 const LINK_DOTS = 22, LINK_LIFE = 3.2;
 
@@ -60,10 +64,11 @@ export class PaintLayer {
   ground(x, z) { const s = this.sand; return (s.inside(x, z) ? s.surfaceAt(x, z) : s.far ? s.heightAt(x, z) : 0) + LIFT; }
 
   // ---------- the stroke a finger is painting ----------
-  begin(p, r) {
+  begin(p, r, judge = null) {
     // a stroke started beyond the preserve's sim window gets its own grid, centred near where it starts
     const s = this.sand, out = s.far && !s.inside(p.x, p.z, 0.05);
     const reg = out ? new Region(s.size, Math.round(p.x / 16) * 16, Math.round(p.z / 16) * 16) : new Region(s.size);
+    reg.judge = judge;   // (x, z) -> can the picked machine work there: no paints grey
     this.stroke = { region: reg, r, last: { x: p.x, z: p.z }, len: 0, pts: [{ x: p.x, z: p.z }] };
     this.stroke.region.stamp(p.x, p.z, r, 0.3);
   }
@@ -140,11 +145,13 @@ export class PaintLayer {
     const x0 = (r.i0 - 1) * CELL - r.hx, z0 = (r.j0 - 1) * CELL - r.hz;
     const nx = Math.ceil(((r.i1 - r.i0 + 3) * CELL) / h) + 1, nz = Math.ceil(((r.j1 - r.j0 + 3) * CELL) / h) + 1;
     const pos = new Float32Array(nx * nz * 3), col = new Float32Array(nx * nz * 4), uv = new Float32Array(nx * nz * 2);
+    const grey = r.bad && r.nBad;
     for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
       const k = j * nx + i, x = x0 + i * h, z = z0 + j * h;
       pos[k * 3] = x; pos[k * 3 + 1] = this.ground(x, z); pos[k * 3 + 2] = z;
       uv[k * 2] = x / 2.3; uv[k * 2 + 1] = z / 2.3;
-      col[k * 4] = ORANGE.r; col[k * 4 + 1] = ORANGE.g; col[k * 4 + 2] = ORANGE.b;
+      const g = grey ? this.badAt(r, x, z) : 0;
+      col[k * 4] = ORANGE.r + (GREY.r - ORANGE.r) * g; col[k * 4 + 1] = ORANGE.g + (GREY.g - ORANGE.g) * g; col[k * 4 + 2] = ORANGE.b + (GREY.b - ORANGE.b) * g;
     }
     e.nx = nx; e.nz = nz; e.x0 = x0; e.z0 = z0; e.h = h;
     let g = e.mesh ? e.mesh.geometry : null;
@@ -166,6 +173,22 @@ export class PaintLayer {
     const get = (a, b) => (a < 0 || b < 0 || a >= n || b >= n ? 0 : r.cur[b * n + a]);
     const v = (get(i, j) * (1 - tx) + get(i + 1, j) * tx) * (1 - tz) + (get(i, j + 1) * (1 - tx) + get(i + 1, j + 1) * tx) * tz;
     return v <= 0 ? 0 : v >= 1 ? 1 : v * v * (3 - 2 * v);
+  }
+
+  // how much of the paint round a world point lies where the machine can't work (0 all orange .. 1 all grey)
+  badAt(r, x, z) {
+    const fx = (x + r.hx) / CELL - 0.5, fz = (z + r.hz) / CELL - 0.5;
+    const i = Math.floor(fx), j = Math.floor(fz), tx = fx - i, tz = fz - j, n = r.n, B = r.bad, O = r.on;
+    let sw = 0, sb = 0;
+    for (let b = 0; b < 2; b++) for (let a = 0; a < 2; a++) {
+      const ci = i + a, cj = j + b;
+      if (ci < 0 || cj < 0 || ci >= n || cj >= n) continue;
+      const c = cj * n + ci;
+      if (!O[c]) continue;
+      const w = (a ? tx : 1 - tx) * (b ? tz : 1 - tz) + 1e-4;
+      sw += w; if (B[c]) sb += w;
+    }
+    return sw > 0 ? sb / sw : 0;
   }
 
   recolor(r, e, reindex = false) {

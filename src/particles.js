@@ -87,7 +87,8 @@ export class Particles {
     this.peak = new Float32Array(MAX);      // full opacity for this particle
     this.spin = new Float32Array(MAX);
     this.tmp = [0, 0, 0];
-    this.next = 0;
+    this.next = 0;            // no free slot below this one
+    this.hi = -1;             // the highest slot in use
     this.alive = 0;
     this.time = 0;
     this.grains = new Grains(sand, this);
@@ -103,6 +104,7 @@ export class Particles {
     geo.setAttribute('size', this.aSize);
     geo.setAttribute('alpha', this.aAlpha);
     geo.setAttribute('aux', this.aAux);
+    this.attrs = [[this.aPos, 3], [this.aCol, 3], [this.aSize, 1], [this.aAlpha, 1], [this.aAux, 2]];
     geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 100);
     this.uniforms = {
       uScale: { value: 40 }, uMap: { value: this.dotTexture }, uPuff: { value: this.puffTexture },
@@ -146,9 +148,13 @@ export class Particles {
   // stealing a live one, so nothing ever vanishes mid-air).
   spawn(kind, x, y, z, vx, vy, vz, size, life, color, grow = 0, peak = 1, jit = 0) {
     if (this.alive >= MAX) return -1;
+    // the lowest free slot: the live particles stay packed at the start of the pool, so a frame draws and sends the
+    // GPU only that part (see updatePoints)
     let i = this.next;
-    for (let t = 0; t < MAX; t++) { if (!this.kind[i]) break; i = (i + 1) % MAX; }
-    this.next = (i + 1) % MAX;
+    while (i < MAX && this.kind[i]) i++;
+    if (i >= MAX) return -1;
+    this.next = i + 1;
+    if (i > this.hi) this.hi = i;
     this.alive++;
     this.kind[i] = kind;
     const i3 = i * 3;
@@ -178,7 +184,7 @@ export class Particles {
     const g = this.kindOf(p, mat), c = this.fineColour(p, g, false);
     this.grains.chips(p.x, p.y + 0.05, p.z, Math.max(1, Math.round(n * 0.7)), 0.2, 1.7, g);
     const fine = Math.round(n * 0.35);
-    for (let k = 0; k < fine; k++) this.spawn(GRAIN, p.x, p.y + 0.05, p.z, this.rnd(1.6), 1 + Math.random() * 1.4, this.rnd(1.6), 0.06 + Math.random() * 0.04, 1.2, c, 0, 1, 0.05);
+    for (let k = 0; k < fine; k++) this.spawn(GRAIN, p.x, p.y + 0.05, p.z, this.rnd(1.6), 1 + Math.random() * 1.4, this.rnd(1.6), 0.1 + Math.random() * 0.06, 1.2, c, 0, 1, 0.05);
   }
   trickle(p, n, mat) {
     const g = this.kindOf(p, mat);
@@ -191,7 +197,7 @@ export class Particles {
     const g = this.kindOf(p, mat), c = this.fineColour(p, g, wet > 0.4);
     this.grains.drop(p.x, p.y, p.z, 0, wet, Math.max(1, Math.round(n * 0.6)), 0.5, g);
     const fine = Math.round(n * 0.4);
-    for (let k = 0; k < fine; k++) this.spawn(GRAIN, p.x + this.rnd(0.5), p.y + this.rnd(0.15), p.z + this.rnd(0.5), this.rnd(0.3), -0.5 - Math.random(), this.rnd(0.3), 0.07 + Math.random() * 0.05, 2, c, 0, 1, 0.05);
+    for (let k = 0; k < fine; k++) this.spawn(GRAIN, p.x + this.rnd(0.5), p.y + this.rnd(0.15), p.z + this.rnd(0.5), this.rnd(0.3), -0.5 - Math.random(), this.rnd(0.3), 0.11 + Math.random() * 0.07, 2, c, 0, 1, 0.05);
     if (Math.random() < 0.4 && wet < 0.6 && g !== 2) this.dust({ x: p.x, y: groundY + 0.1, z: p.z }, 1);   // gravel makes no dust
   }
   // real sand thrown as grains: the caller has already taken vol out of the world, and it lands where the grains do
@@ -245,7 +251,7 @@ export class Particles {
     }
   }
 
-  kill(i) { this.kind[i] = DEAD; this.alpha[i] = 0; this.alive--; }
+  kill(i) { this.kind[i] = DEAD; this.alpha[i] = 0; this.alive--; if (i < this.next) this.next = i; }
 
   // everything in the air disappears at once (sand reset): grains vanish without leaving sand, since the sand is about to be smoothed anyway
   clear() {
@@ -280,17 +286,20 @@ export class Particles {
   }
 
   updatePoints(dt) {
-    if (!this.alive) return false;
+    if (!this.alive) { if (this.hi >= 0) { this.hi = -1; this.points.geometry.setDrawRange(0, 0); } return false; }
     this.time += dt;
     const P = this.pos, V = this.vel, C = this.col;
     const wx = WIND_X * (0.75 + 0.25 * Math.sin(this.time * 0.37));
     const wz = WIND_Z * (0.75 + 0.25 * Math.sin(this.time * 0.23 + 1.3));
     const lighten = Math.min(1, dt * 0.7);
-    for (let i = 0; i < MAX; i++) {
+    let hi = -1;
+    const top0 = this.hi;
+    for (let i = 0; i <= top0; i++) {
       const k = this.kind[i];
       if (!k) continue;
       this.life[i] -= dt;
       if (this.life[i] <= 0) { this.kill(i); continue; }
+      hi = i;
       const i3 = i * 3;
       const t = this.life[i] / this.max[i];   // 1 at birth, 0 at the end
       const age = this.max[i] - this.life[i];
@@ -325,7 +334,12 @@ export class Particles {
         }
       }
     }
-    this.aPos.needsUpdate = this.aCol.needsUpdate = this.aSize.needsUpdate = this.aAlpha.needsUpdate = this.aAux.needsUpdate = true;
+    // draw and send only the packed live part of the pool (a few hundred points, not all 1400)
+    // (anything spawned during the loop, a puff where a grain landed, sits above top0 and is drawn from the next frame)
+    const top = Math.max(top0, this.hi) + 1;
+    this.hi = Math.max(hi, this.hi > top0 ? this.hi : -1);
+    this.points.geometry.setDrawRange(0, top);
+    for (const [a, c] of this.attrs) { a.clearUpdateRanges(); a.addUpdateRange(0, top * c); a.needsUpdate = true; }
     return true;
   }
 }

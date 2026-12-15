@@ -15,12 +15,13 @@
 // clearMarks(), stamp(), line(), eraseCell(). Plus onShift() for the window and onChunkShown for the far terrain.
 import * as THREE from 'three';
 import { Sand, WATER_PACE } from './sim.js';
-import { Terrain } from './terrain.js';
+import { Terrain, bendField, roughFrom } from './terrain.js';
 import { CHUNK, FINE, MAP_X0, MAP_Z0 } from './chunks.js';
 
 const SLOTS = 4, V = FINE + 1, GV = V * V, SK = 4 * V, NV = GV + SK;
 const SKIRT = 3;            // how far the skirts hang down
 const REPEAT = 64;          // world units the marks canvas covers before it repeats
+const QUIET_FRAMES = 12;    // a barely changed block is rewritten at least this often (see update)
 
 // the toon ground material of terrain.js (its own copy, from a tiny Terrain), for the window and the far terrain
 export function groundMaterials(contour) {
@@ -54,6 +55,7 @@ export function grainAt(gi, gj) {
 export class WindowTerrain {
   constructor(sand, win, shown) {
     this.sand = sand; this.win = win;
+    this.bend = new Float32Array(sand.n * sand.n);   // the sand's bend, for the elevation lines' dent measure (terrain.js)
     // contour: the grown-ups' setting (main.js writes it); shown: what the shaders use (the preserve fades the lines
     // out when zoomed far out, where they would only darken the ground)
     this.contour = { value: 1 };
@@ -112,7 +114,7 @@ export class WindowTerrain {
       gmat: dyn(new Uint8Array(NV * 4), 4, true), gmat2: dyn(new Uint8Array(NV * 4), 4, true), gmat3: dyn(new Uint8Array(NV * 4), 4, true),
       uv: dyn(new Float32Array(NV * 2), 2),
       wpos: dyn(new Float32Array(GV * 3), 3), wdep: dyn(new Float32Array(GV), 1), wflow: dyn(new Float32Array(GV * 2), 2),
-      r0: V, r1: -1, w0: V, w1: -1, full: false,
+      r0: V, r1: -1, w0: V, w1: -1, full: false, rows: new Uint8Array(V), wrows: new Uint8Array(V),   // rows written since the last upload
     };
     geo.setAttribute('position', sl.pos); geo.setAttribute('normal', sl.nrm); geo.setAttribute('color', sl.col);
     geo.setAttribute('gmat', sl.gmat); geo.setAttribute('gmat2', sl.gmat2); geo.setAttribute('gmat3', sl.gmat3); geo.setAttribute('uv', sl.uv);
@@ -185,6 +187,7 @@ export class WindowTerrain {
     // cells there instead (on the near edge the new chunk's build refreshes its neighbour)
     if (d < 0) {
       const n = this.sand.n;
+      if (ax === 'x') bendField(this.sand.h, n, n - 2, n - 1, 0, n - 1, this.bend); else bendField(this.sand.h, n, 0, n - 1, n - 2, n - 1, this.bend);
       for (let t = 0; t < n; t++) { if (ax === 'x') this.writeCell(n - 1, t); else this.writeCell(t, n - 1); }
     }
   }
@@ -265,12 +268,13 @@ export class WindowTerrain {
       if (sf >= 0 && sf <= hk) { wy = sf; wdv = sf - hk; wetv = true; }
     }
     const fx = s.vx ? s.vx[k] * WATER_PACE : 0, fz = s.vz ? s.vz[k] * WATER_PACE : 0;
-    let nx = 0, ny = 1, nz = 0, mo = 0, fl = 0, q = 0, pk = 128;
+    let nx = 0, ny = 1, nz = 0, mo = 0, fl = 0, q = 0, pk = 128, rough = 0;
     if (!waterOnly) {
       const hl = h[i > 0 ? k - 1 : k], hr = h[i < n - 1 ? k + 1 : k], hd = h[j > 0 ? k - n : k], hu = h[j < n - 1 ? k + n : k];
       nx = hl - hr; ny = 2 * s.dx; nz = hd - hu;
       const l = Math.sqrt(nx * nx + ny * ny + nz * nz); nx /= l; ny /= l; nz /= l;
       mo = s.m[k]; fl = hk < 0.06 ? 1 - hk / 0.06 : 0; q = s.mat[k]; pk = s.pack ? s.pack[k] : 128;
+      rough = roughFrom(this.bend, n, i, j);
     }
     const X1 = i >> 7, A1 = i & 127, X2 = A1 === 0 && i > 0 ? X1 - 1 : i === n - 1 ? X1 : -1;
     const Z1 = j >> 7, B1 = j & 127, Z2 = B1 === 0 && j > 0 ? Z1 - 1 : j === n - 1 ? Z1 : -1;
@@ -293,13 +297,52 @@ export class WindowTerrain {
           const v4 = v * 4;
           ga[v4] = q === 1 ? 255 : 0; ga[v4 + 1] = q === 2 ? 255 : 0; ga[v4 + 2] = q === 3 ? 255 : 0; ga[v4 + 3] = pk;
           g2[v4] = q === 4 ? 255 : 0; g2[v4 + 1] = q === 5 ? 255 : 0; g2[v4 + 2] = q === 6 ? 255 : 0; g2[v4 + 3] = q === 7 ? 255 : 0;
-          sl.gmat3.array[v4] = q === 8 ? 255 : 0;
-          if (b < sl.r0) sl.r0 = b; if (b > sl.r1) sl.r1 = b;
+          sl.gmat3.array[v4] = q === 8 ? 255 : 0; sl.gmat3.array[v4 + 1] = rough;
+          if (b < sl.r0) sl.r0 = b; if (b > sl.r1) sl.r1 = b; sl.rows[b] = 1;
         }
         sl.wpos.array[v * 3 + 1] = wy; sl.wdep.array[v] = wdv;
         if (wetv) sl.wet = true;   // this chunk has water to draw (it stays drawn until the chunk is built again)
         sl.wflow.array[v * 2] = fx; sl.wflow.array[v * 2 + 1] = fz;
-        if (b < sl.w0) sl.w0 = b; if (b > sl.w1) sl.w1 = b;
+        if (b < sl.w0) sl.w0 = b; if (b > sl.w1) sl.w1 = b; sl.wrows[b] = 1;
+      }
+    }
+  }
+
+  // what of block (bi, bj) of the window has changed enough to show since its vertices were written: 1 the sand,
+  // 2 the water, 3 both (see update)
+  moved(bi, bj, B, sandToo) {
+    const s = this.sand, n = s.n, i0 = bi * B, j0 = bj * B;
+    const sl = this.grid[(j0 >> 7) * SLOTS + (i0 >> 7)];   // a block lies inside one chunk
+    if (!sl || !sl.built) return 3;
+    let mv = sandToo ? 0 : 1;
+    const h = s.h, w = s.w, m = s.m, vx = s.vx, vz = s.vz;
+    const pos = sl.pos.array, col = sl.col.array, wdep = sl.wdep.array, wfl = sl.wflow.array;
+    for (let j = j0; j < j0 + B; j++) {
+      for (let i = i0, k = j * n + i0, v = (j & 127) * V + (i0 & 127); i < i0 + B; i++, k++, v++) {
+        if (!(mv & 1) && (Math.abs(h[k] - pos[v * 3 + 1]) > 0.004 || Math.abs(m[k] - col[v * 3]) > 0.04)) { mv |= 1; if (mv === 3) return 3; }
+        if (mv & 2) continue;
+        const wk = w[k], wv = wdep[v];
+        if (((wk > 0.004 || wv > 0.004) && Math.abs(wk - wv) > 0.005) ||
+          (vx && (Math.abs(vx[k] * WATER_PACE - wfl[v * 2]) > 0.06 || Math.abs(vz[k] * WATER_PACE - wfl[v * 2 + 1]) > 0.06))) { mv |= 2; if (mv === 3) return 3; }
+      }
+    }
+    return sandToo ? mv : mv & 2;
+  }
+
+  // just the dent measure (gmat3.y) of window cell (i, j), into every vertex that shows it (see writeCell)
+  writeRough(i, j) {
+    const n = this.sand.n, r = roughFrom(this.bend, n, i, j);
+    const X1 = i >> 7, A1 = i & 127, X2 = A1 === 0 && i > 0 ? X1 - 1 : i === n - 1 ? X1 : -1;
+    const Z1 = j >> 7, B1 = j & 127, Z2 = B1 === 0 && j > 0 ? Z1 - 1 : j === n - 1 ? Z1 : -1;
+    for (let zz = 0; zz < 2; zz++) {
+      const Z = zz ? Z2 : Z1; if (Z < 0) continue;
+      const b = zz ? FINE : B1;
+      for (let xx = 0; xx < 2; xx++) {
+        const X = xx ? X2 : X1; if (X < 0) continue;
+        const sl = this.grid[Z * SLOTS + X], v = b * V + (xx ? FINE : A1);
+        if (!sl || sl.gmat3.array[v * 4 + 1] === r) continue;
+        sl.gmat3.array[v * 4 + 1] = r;
+        if (b < sl.r0) sl.r0 = b; if (b > sl.r1) sl.r1 = b; sl.rows[b] = 1;
       }
     }
   }
@@ -325,6 +368,7 @@ export class WindowTerrain {
     if (!sl.placed) this.place(sl);
     const i0 = sx * FINE, j0 = sz * FINE;
     sl.wet = false;
+    bendField(this.sand.h, n, i0 - 2, i0 + FINE + 2, j0 - 2, j0 + FINE + 2, this.bend);
     for (let j = j0; j <= j0 + FINE; j++) for (let i = i0; i <= i0 + FINE; i++) this.writeCell(Math.min(i, n - 1), Math.min(j, n - 1));
     sl.full = true; sl.built = true;
     sl.mesh.visible = true;
@@ -348,45 +392,87 @@ export class WindowTerrain {
       if (!force) break;
     }
     const d = s.dirty, wd = s.wdirty;
+    const age = this.blockAge && this.blockAge.length === nb * nb ? this.blockAge : (this.blockAge = new Uint8Array(nb * nb));
     for (let bj = 0; bj < nb; bj++) for (let bi = 0; bi < nb; bi++) {
       const bk = bj * nb + bi;
       const sandToo = d[bk] || force;
       if (!sandToo && !(wd && wd[bk])) continue;
-      d[bk] = 0; if (wd) wd[bk] = 0;
-      changed = true;
+      // a block that has barely changed since it was drawn (a river's slow wear on its bed, its steady flow, ground
+      // drying) waits, its flags left up, until the change shows or QUIET_FRAMES frames have gone by: a scan of its
+      // cells instead of rewriting them every frame
       const j0 = Math.max(0, bj * B - 1), j1 = Math.min(n - 1, (bj + 1) * B);
       const i0 = Math.max(0, bi * B - 1), i1 = Math.min(n - 1, (bi + 1) * B);
+      if (!force && age[bk] < QUIET_FRAMES) {
+        const mv = this.moved(bi, bj, B, sandToo);
+        if (!(mv & 1)) {
+          // the sand waits (its flag left up); moving water alone is written now
+          age[bk]++;
+          if (mv & 2) { if (wd) wd[bk] = 0; changed = true; for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) this.writeCell(i, j, true); }
+          continue;
+        }
+      }
+      age[bk] = 0;
+      d[bk] = 0; if (wd) wd[bk] = 0;
+      changed = true;
+      if (sandToo) bendField(s.h, n, bi * B - 4, (bi + 1) * B + 3, bj * B - 4, (bj + 1) * B + 3, this.bend);
       for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) this.writeCell(i, j, !sandToo);
+      // the dent measure for the elevation lines (terrain.js roughFrom) reaches three cells round the block
+      if (sandToo) {
+        const J0 = Math.max(0, bj * B - 3), J1 = Math.min(n - 1, (bj + 1) * B + 2), I0 = Math.max(0, bi * B - 3), I1 = Math.min(n - 1, (bi + 1) * B + 2);
+        for (let j = J0; j <= J1; j++) for (let i = I0; i <= I1; i++) if (j < j0 || j > j1 || i < i0 || i > i1) this.writeRough(i, j);
+      }
     }
     this.holdBuild = false;
     // send the GPU only the rows that changed, per chunk mesh
     const wet = s.waterOn || s.waterTotal > 0;
     for (const sl of this.slots) {
-      if (!sl.built) { sl.r0 = sl.w0 = V; sl.r1 = sl.w1 = -1; sl.water.visible = false; continue; }   // its build sends it all
+      if (!sl.built) { sl.r0 = sl.w0 = V; sl.r1 = sl.w1 = -1; sl.water.visible = false; sl.rows.fill(0); sl.wrows.fill(0); continue; }   // its build sends it all
       // water rows skipped while the whole window was dry are sent in full when water comes back
       if (wet && sl.waterStale) { sl.waterStale = false; sl.w0 = 0; sl.w1 = V - 1; sl.wfull = true; }
       if (sl.full) { sl.r0 = 0; sl.r1 = V - 1; sl.w0 = 0; sl.w1 = V - 1; }
       if (sl.r1 >= sl.r0) {
+        // only the runs of rows written (scattered blocks of a slowly wearing river would otherwise send the whole chunk)
+        const runs = sl.full ? null : rowRuns(sl.rows, sl.r0, sl.r1, 3);
         this.skirts(sl);
         for (const [a, c] of [[sl.pos, 3], [sl.nrm, 3], [sl.col, 3], [sl.gmat, 4], [sl.gmat2, 4], [sl.gmat3, 4]]) {
           if (sl.full) { a.clearUpdateRanges(); queueRange(a, 0, NV * c); }
-          else { queueRange(a, sl.r0 * V * c, (sl.r1 - sl.r0 + 1) * V * c); queueRange(a, GV * c, SK * c); }
+          else { for (let q = 0; q < runs.length; q += 2) queueRange(a, runs[q] * V * c, (runs[q + 1] - runs[q] + 1) * V * c); queueRange(a, GV * c, SK * c); }
         }
         if (sl.full) { sl.uv.clearUpdateRanges(); sl.uv.needsUpdate = true; }
       }
       if (sl.w1 >= sl.w0 && !(wet || sl.full || sl.water.visible)) sl.waterStale = true;
       else if (sl.w1 >= sl.w0) {
+        const wruns = sl.full || sl.wfull ? null : rowRuns(sl.wrows, sl.w0, sl.w1, 3);
         for (const [a, c] of [[sl.wpos, 3], [sl.wdep, 1], [sl.wflow, 2]]) {
           if (a.updateRanges.length > 8 || sl.full || sl.wfull) { a.clearUpdateRanges(); a.addUpdateRange(0, a.array.length); }
-          else a.addUpdateRange(sl.w0 * V * c, (sl.w1 - sl.w0 + 1) * V * c);
+          else for (let q = 0; q < wruns.length; q += 2) a.addUpdateRange(wruns[q] * V * c, (wruns[q + 1] - wruns[q] + 1) * V * c);
           a.needsUpdate = true;
         }
       }
-      sl.r0 = sl.w0 = V; sl.r1 = sl.w1 = -1; sl.full = false; sl.wfull = false;
+      sl.r0 = sl.w0 = V; sl.r1 = sl.w1 = -1; sl.full = false; sl.wfull = false; sl.rows.fill(0); sl.wrows.fill(0);
       sl.water.visible = sl.built && wet && sl.wet;
     }
     return changed;
   }
+}
+
+// the runs of marked rows between r0 and r1 as [first, last, first, last, ...], gaps of up to `gap` rows bridged and at
+// most 3 runs (the closest ones merged), so a few calls send what changed
+const RUNS = [];
+function rowRuns(mask, r0, r1, gap) {
+  RUNS.length = 0;
+  for (let r = r0; r <= r1; r++) {
+    if (!mask[r]) continue;
+    const L = RUNS.length;
+    if (L && r - RUNS[L - 1] <= gap + 1) RUNS[L - 1] = r; else RUNS.push(r, r);
+  }
+  while (RUNS.length > 6) {
+    let best = 1, bg = Infinity;
+    for (let q = 1; q + 1 < RUNS.length; q += 2) { const g = RUNS[q + 1] - RUNS[q]; if (g < bg) { bg = g; best = q; } }
+    RUNS.splice(best, 2);
+  }
+  if (!RUNS.length) RUNS.push(r0, r1);
+  return RUNS;
 }
 
 // grid vertex t along edge side (0: low z row, 1: high z row, 2: low x column, 3: high x column)

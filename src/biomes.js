@@ -43,7 +43,7 @@ const lerp = (a, b, t) => a + (b - a) * t;
 // x, z: the middle, r: how far it reaches (it is all this area well inside, blending into its neighbours at the rim)
 export const BIOMES = [
   { name: 'meadow' },                                   // whatever is left, round the yard
-  { name: 'forest', x: -68, z: 2, r: 34 },
+  { name: 'forest', x: -62, z: 2, r: 44 },               // big enough to spill east of the river towards the yard
   { name: 'jungle', x: -62, z: 66, r: 32 },
   { name: 'mountain', x: -6, z: -63, r: 44 },
   { name: 'canyon', x: 62, z: -54, r: 34 },

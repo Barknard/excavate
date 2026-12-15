@@ -11,6 +11,10 @@
 //   assign(items)                 gives each spot or pass (items with .to) the cells nearest to it, as item.cells
 //   doneCells(cells), finishAll() the paint fades from worked cells / from all of it
 //   tick(dt)                      eases the shown strength toward the wanted one; true while it changes
+//   judge(x, z) -> bool           optional (set before painting): a machine that only works some ground (the feller
+//                                 buncher: trees, the rock breaker: rock) says yes or no for each cell as it is painted;
+//                                 bad[c] = 1 where it said no (paint.js draws those cells grey)
+//   splitBad()                    takes the no cells out into a region of their own (to fade), or null if none
 // Region.from(polygonOrRegion, size) turns an old outline polygon [{x, z}] into a Region.
 export const CELL = 0.5;
 
@@ -38,6 +42,9 @@ export class Region {
     this.easing = false;
     this.finished = false;
     this._info = null; this._infoV = -1;
+    this.judge = null;                  // optional: (x, z) -> can the machine work there
+    this.bad = null;                    // Uint8Array, 1 where the judge said no (made when first needed)
+    this.nBad = 0;
   }
 
   get count() { return this.list.length; }
@@ -58,6 +65,7 @@ export class Region {
     if (this.on[c]) { if (w > this.want[c]) { this.want[c] = w; this.easing = true; } return false; }
     this.on[c] = 1; this.want[c] = w; this.easing = true;
     this.list.push(c);
+    if (this.judge && !this.judge(this.cx(c), this.cz(c))) { (this.bad || (this.bad = new Uint8Array(this.n * this.n)))[c] = 1; this.nBad++; }
     const i = c % this.n, j = (c / this.n) | 0;
     if (i < this.i0) this.i0 = i; if (i > this.i1) this.i1 = i;
     if (j < this.j0) this.j0 = j; if (j > this.j1) this.j1 = j;
@@ -252,6 +260,28 @@ export class Region {
       }
       best.cells.push(c);
     }
+  }
+
+  // the cells the judge said no to, taken out of this region into one of their own (the paint fades it, grey), or
+  // null when there are none. This region keeps only the cells the machine can work (it may be left empty).
+  splitBad() {
+    if (!this.bad || !this.nBad) return null;
+    const out = new Region(this.size, this.ox, this.oz), bad = this.bad;
+    out.bad = new Uint8Array(this.n * this.n);
+    const keep = [];
+    for (const c of this.list) {
+      if (bad[c]) { out.add(c, this.want[c]); out.cur[c] = this.cur[c]; out.bad[c] = 1; out.nBad++; }
+      else keep.push(c);
+    }
+    out.version++;
+    // this region again, with only the cells it keeps
+    const want = keep.map((c) => this.want[c]), cur = keep.map((c) => this.cur[c]);
+    for (const c of this.list) { this.on[c] = 0; this.want[c] = 0; this.cur[c] = 0; }
+    this.list = []; this.i0 = this.n; this.i1 = -1; this.j0 = this.n; this.j1 = -1;
+    this.judge = null; this.bad = null; this.nBad = 0;
+    keep.forEach((c, k) => { this.add(c, want[k]); this.cur[c] = cur[k]; });
+    this.version++;
+    return out;
   }
 
   // the paint fades where the machine has done its work

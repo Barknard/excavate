@@ -31,6 +31,9 @@
 //  m.stackLog(toy) -> bool                put that one log on the deck
 //  m.callTruck() -> the log truck or null calls a free log truck to haul the deck away (done by itself when m.autoHaul)
 //  m.treesIn(Region | polygon) -> [{ kind, i, x, z, s }]   the standing trees it would fell there
+//  m.canWorkAt(x, z) -> bool              a standing tree (or wood lying) near (x, z): the brush paints orange there,
+//                                         grey elsewhere (input.js, paint.js); a patch with nothing to cut or gather is
+//                                         no job at all (workArea false: the paint fades and it stays put)
 //  m.deckLogs() -> [toy]                  the logs lying on its deck now
 //  m.busy (read only)                     true while it has trees or logs to do, holds a log, or its truck is hauling
 //  m.autoHaul = true                      false: the foreman calls callTruck itself
@@ -71,6 +74,7 @@ const STAND_DECK = 2.9;       // to a slot on the deck (back far enough that the
 const DECK_DEEP = 4, DECK_STEP = 0.55;
 const DECK_ROWS = [0, 3.1, -3.1, 6.2, -6.2];
 const WOOD = ['log', 'stick', 'branch'];
+const WORK_R = 1.25;          // the brush paints orange this near a standing tree (or wood lying), grey further off
 // the trees it fells (fell.js TREES): how tall (for picking a clear way to fall) and how thick
 const TREES = { pine: { top: 3.1, trunk: 0.17 }, snowpine: { top: 3.0, trunk: 0.17 }, leafy: { top: 2.6, trunk: 0.19 }, bigtree: { top: 3.8, trunk: 0.36 }, palm: { top: 2.9, trunk: 0.14 } };
 const KINDS = Object.keys(TREES);
@@ -556,7 +560,58 @@ export class Feller extends Machine {
   // the job ring: Cut (the natural job: fell, then stack) and Stack (gather the logs lying here)
   ringTap(job, w) { return job === 'stack' ? this.command(w, 'stack') : this.command(w); }
   ringArea(job, reg) { return job === 'stack' ? this.stackArea(reg) : this.fellArea(reg); }
+  // which painted spot next (vehicles.js nextOrder adds this to the distance): a tree inside a digging excavator's
+  // reach (the foreman's swing zones: it may be standing where the feller would) or over water from here waits till
+  // the easy ones are done, by when the digger has often moved on
+  orderCost(o) {
+    let c = 0;
+    const F = this.fleet.foreman;
+    if (F && F.zones) for (const Z of F.zones) if (Z.owner !== this && Math.hypot(o.x - Z.x, o.z - Z.z) < Z.r + STAND_TREE) c += 14;
+    const p = this.root.position;
+    for (let k = 1; k < 6; k++) { const f = k / 6; if (this.water(p.x + (o.x - p.x) * f, p.z + (o.z - p.z) * f) > 0.05) { c += 8; break; } }
+    return c;
+  }
   fellArea(shape) { return this.areaAs('fell', shape); }
+  // only a patch with something in it to cut (or, for Stack, to gather) is taken; anything else is no job
+  workArea(shape) {
+    const reg = shape instanceof Region ? shape : Region.from(shape, this.sand.size);
+    if (!reg || !reg.count || !this.hasWorkIn(reg)) return false;
+    return super.workArea(reg);
+  }
+  hasWorkIn(reg) {
+    if ((this.areaMode || 'fell') === 'fell' && this.treesIn(reg).length) return true;
+    const P = propsOf(this);
+    if (!P) return false;
+    const on = this.deck ? this.deck.logs : null;
+    for (const t of P.toys) if (t.st === 'out' && WOOD.includes(t.k) && !(on && on.includes(t)) && inArea(reg, t.x, t.z, 0.3)) return true;
+    return false;
+  }
+  // can the brush hand it this spot: a standing tree within reach of it, or wood lying there (cheap: one look at the
+  // flora's chunk lists, no arrays made; it runs for every cell the brush paints and under the mouse)
+  canWorkAt(x, z, job = 'fell') {
+    const F = job === 'stack' ? null : this.flora(), r = WORK_R;   // (Stack: only wood lying counts)
+    if (F) {
+      const cx0 = Math.max(0, Math.floor((x - r - MAP_X0) / CHUNK)), cx1 = Math.min(NCX - 1, Math.floor((x + r - MAP_X0) / CHUNK));
+      const cz0 = Math.max(0, Math.floor((z - r - MAP_Z0) / CHUNK)), cz1 = Math.min(NCZ - 1, Math.floor((z + r - MAP_Z0) / CHUNK));
+      for (let cz = cz0; cz <= cz1; cz++) for (let cx = cx0; cx <= cx1; cx++) {
+        const ch = cz * NCX + cx;
+        for (const kind of KINDS) {
+          const k = F.kinds[kind];
+          if (!k || !k.start) continue;
+          const it = k.items;
+          for (let i = k.start[ch]; i < k.start[ch + 1]; i++) {
+            if (!it.alive[i]) continue;
+            const dx = it.x[i] - x, dz = it.z[i] - z;
+            if (dx * dx + dz * dz < r * r) return true;
+          }
+        }
+      }
+    }
+    const P = propsOf(this);
+    const on = this.deck ? this.deck.logs : null;   // (what lies on its own deck is done already)
+    if (P) for (const t of P.toys) if (t.st === 'out' && WOOD.includes(t.k) && Math.abs(t.x - x) < r && Math.abs(t.z - z) < r && Math.hypot(t.x - x, t.z - z) < r && !(on && on.includes(t))) return true;
+    return false;
+  }
   stackArea(shape) { return this.areaAs('stack', shape); }
   areaAs(mode, shape) { this.areaMode = mode; try { return this.workArea(shape); } finally { this.areaMode = null; } }
   fellTree(target) {
@@ -638,8 +693,8 @@ export class Feller extends Machine {
     return [K.poseStep(0.6, () => this.rest()), ...this.approachFront(o, 0.2)];
   }
   // area orders nearest to where it stands first (the fleet's usual), so it works in from the edge it reached
-  onJobDone() {
-    if (this.orders.length) return;
+  onJobDone(move) {
+    if (move || this.orders.length) return;   // (a move, a tap on the ground, is not a job: nothing to haul for it)
     if (this.onAreaDone) this.onAreaDone();
     if (this.autoHaul && this.deckLogs().length) this.callTruck();
   }

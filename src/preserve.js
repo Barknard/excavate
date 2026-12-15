@@ -372,7 +372,8 @@ export class Preserve {
       if (a < 0) a = k;
       b = k;
     }
-    s.setRiver(a < 0 || a === b ? null : { sx: P[a][0], sz: P[a][1], ex: P[b][0], ez: P[b][1] });
+    // (pts: its whole course, for the current drawn along it)
+    s.setRiver(a < 0 || a === b ? null : { sx: P[a][0], sz: P[a][1], ex: P[b][0], ez: P[b][1], pts: P });
   }
 
   // every frame, before the terrain updates (main.js). Returns true while something is still changing.

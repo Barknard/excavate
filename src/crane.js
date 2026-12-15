@@ -465,7 +465,21 @@ export class TowerCrane {
     else if (this.state === 'ready') this.nextOrder();
     return true;
   }
-  workArea() { return false; }   // a painted stroke ends as a tap where the finger lifts (input.js)
+  workArea() { return false; }   // a painted stroke is its job where the finger lifts (input.js: command there)
+  // a tap with the crane picked (input.js): just swing the hook over there, nothing picked up or set down
+  goTo(world) {
+    if (this.parked) return false;
+    const lim = this.sand.size / 2 - 0.4;
+    const x = clamp(world.x, -lim, lim), z = clamp(world.z, -lim, lim);
+    const p = new THREE.Vector3(x, this.sand.heightAt(x, z), z);
+    p.order = true; p.go = true;
+    this.orders = this.orders.filter((o) => !o.go);
+    this.orders.push(p);
+    this.idle = 0; this.litFor = 0; this.quiet = false;
+    if (this.state === 'asleep' || this.state === 'sleeping') this.wake();
+    else if (this.state === 'ready') this.nextOrder();
+    return true;
+  }
   cancelOrders() { this.orders.length = 0; }
   stopNow() {
     this.cancelOrders(); this.parkWanted = false;
@@ -539,8 +553,8 @@ export class TowerCrane {
     if (p.onto && !this.holding()) { this.target = null; this.jobDone(); return; }   // nothing came up to load
     this.target = p;
     this.state = 'working'; this.t = 0; this.idle = 0;
-    const T = this.task = { x: p.x, z: p.z, drop: !!this.holding(), prop: null, tries: 0, onto: null, forTruck: p.forTruck || null };
-    if (!T.drop && this.props) {
+    const T = this.task = { x: p.x, z: p.z, drop: !p.go && !!this.holding(), prop: null, tries: 0, onto: null, forTruck: p.forTruck || null, go: !!p.go };
+    if (!T.drop && !T.go && this.props) {
       const t = p.pick && p.pick.st === 'out' ? p.pick : this.props.hookable(p.x, p.z, HOOK_R);
       if (t && Math.hypot(t.x - this.root.position.x, t.z - this.root.position.z) < R_MAX + 0.8) T.prop = t;
     }
@@ -620,6 +634,7 @@ export class TowerCrane {
           const [gx, gz] = this.trolleyXZ(this.slew.goal, this.reach.goal, _dir), ax = gx, az = gz;
           const [cx, cz] = this.trolleyXZ();
           if (Math.hypot(ax - cx, az - cz) < 1.4 || this.t > 40) {
+            if (T.go) { if (this.settled(this.slew, 0.02) || this.t > 40) this.jobDone(); break; }   // a move: the hook is there
             if (T.drop) {
               // a machine may have parked on the spot meanwhile: set down beside it instead
               const ox = T.dx, oz = T.dz;

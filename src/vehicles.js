@@ -73,6 +73,7 @@ import * as FD from './fleetdetail.js';
 import { mergeRig } from './merge.js';
 import { routeSearch } from './nav.js';
 import { areaFeel } from './travel.js';
+import { CHUNK, NCX, NCZ, MAP_X0, MAP_Z0 } from './chunks.js';
 import { settle, settled, takenBy, overlapAt, blocked, traffic, bump, backOff, standOff, sideStep, clearOf, askAside, takeGiveWay, passGiveWay, standoff, moved as movedNow } from './contact.js';
 import { Ride, Heft, rut, wade, trackSag, sagAt, SAG_N } from './ride.js';
 import { Region, inArea } from './region.js';
@@ -89,6 +90,7 @@ const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const wrapAngle = (a) => { while (a > Math.PI) a -= TAU; while (a < -Math.PI) a += TAU; return a; };
 const lerpAngle = (a, b, t) => a + wrapAngle(b - a) * t;
 const SLEEP_AFTER = 25;
+const NAP_AFTER = 2.5;            // woken only to make way: back to sleep this long after it got clear
 const MAX_TAPS = 8;
 
 // ------------------------------------------------------------------ geometry helpers
@@ -646,6 +648,36 @@ export class Machine {
     return true;
   }
 
+  // a tap on the ground with the machine picked (input.js): just drive there, no job. Jobs come only from painting a
+  // patch with the brush (workArea, or the job ring's choice for it). One move waits at a time (a newer tap replaces
+  // it), and a move under way turns to the newer spot at once.
+  goTo(world) {
+    if (this.parked) return false;
+    const T = this.fleet.travel;
+    if (T && T.driving && T.driving(this)) T.stop(this);   // the preserve: a long drive under way ends here
+    if (this.helping) letGo(this);   // the child's own order wins over helping a friend
+    if (this.job && this.endJob) this.endJob();
+    const [x, z] = this.clampXZ(world.x, world.z, 0.5);
+    const p = new THREE.Vector3(x, this.ground(x, z), z);
+    p.order = true; p.go = true;
+    for (let i = this.orders.length - 1; i >= 0; i--) if (this.orders[i].go) this.orders.splice(i, 1);
+    this.idle = 0; this.napAfter = null;
+    if (this.state === 'asleep' || this.state === 'sleeping') { this.orders.push(p); this.wake(); return true; }
+    if (this.state === 'ready' || this.state === 'waking') { this.orders.push(p); if (this.state === 'ready') this.nextOrder(); return true; }
+    if ((this.target && this.target.go) || (!this.target && this.steps[0] && (this.steps[0].aside || this.steps.some((q) => q.trip)))) {
+      // on a move already (or only moving aside, or on a long drive): head for the new spot now
+      this.steps.length = 0; this.drive = null; this.v = 0; this.reversing = false; this.kt = 0; this.kb = 0; this.kf = 0; this.esc = null;
+      if (this.state === 'parking') this.state = 'driving';
+      this.target = null;
+      this.startOrder(p);
+      return true;
+    }
+    this.orders.push(p);   // busy with a job: it goes there once this part of the job is done
+    return true;
+  }
+  // the steps of a move: drive to the spot (the tools stay as they are; every job ends with them tucked in)
+  goPlan(p) { return [{ k: 'drive', x: p.x, z: p.z, tol: 0.5 }]; }
+
   // a painted Region (or an old outline polygon): plan the machine's job over exactly the painted cells.
   // Paint added while it is still working there joins the area, and only the new (or already worked) part is planned.
   workArea(shape) {
@@ -754,7 +786,7 @@ export class Machine {
       for (let i = 0; i < this.orders.length; i++) {
         const o = this.orders[i];
         if (!o.area) break;
-        const d = Math.hypot(o.x - pos.x, o.z - pos.z);
+        const d = Math.hypot(o.x - pos.x, o.z - pos.z) + (this.orderCost ? this.orderCost(o) : 0);   // (feller.js: awkward spots later)
         if (d < bd) { bd = d; bi = i; }
       }
     }
@@ -764,8 +796,9 @@ export class Machine {
   }
 
   startOrder(p) {
+    this.napAfter = null;   // a real order: it stays awake for it
     this.target = p;
-    this.steps = this.plan(p) || [];
+    this.steps = (p.go ? this.goPlan(p) : this.plan(p)) || [];
     this.state = 'driving';
     this.t = 0;
   }
@@ -789,12 +822,12 @@ export class Machine {
   onStop() {}
 
   park() {
-    this.parkWanted = true;
+    this.parkWanted = true; this.napAfter = null;
     this.cancelOrders();
     if (this.state === 'asleep') { this.parked = true; return; }
     if (this.state === 'ready' || this.state === 'waking' || (this.state === 'driving' && !this.target)) this.startPark();
   }
-  unpark() { this.parked = false; this.parkWanted = false; }
+  unpark() { this.parked = false; this.parkWanted = false; this.napAfter = null; }
 
   startPark() {
     this.dropLoad();
@@ -807,11 +840,11 @@ export class Machine {
   jobDone() {
     const T = this.target;
     if (T && T.cells && this.area) this.area.doneCells(T.cells);   // the paint fades where this part is done
-    if (T) this.orderDone(T);
+    if (T && !T.go) this.orderDone(T);
     this.target = null; this.drive = null; this.v = 0; this.idle = 0;
     this.reversing = false;
     if (this.state === 'parking') { this.sleep(); return; }
-    this.onJobDone();
+    this.onJobDone(!!(T && T.go));
     if (this.parkWanted) { this.startPark(); return; }
     if (this.orders.length) { this.nextOrder(); return; }
     this.state = 'ready';
@@ -897,8 +930,13 @@ export class Machine {
       this.blockT = 0;
       // nosing up to something on purpose (a loader to a truck's side) or backing off to give way: as far as it goes
       if (s.touch || s.giveWay) { s.arrived = true; this.kb = 0; return 0; }
-      // a machine standing about with nothing to do: it moves aside, and this one waits for it (a while)
-      if ((s.asks = (s.asks || 0) + 1) < 14 && askAside(this, this.blocker)) return 0;
+      // a machine standing about with nothing to do (awake, asleep or parked): it is radioed, moves aside, and this
+      // one waits for it (while it wakes and drives clear, that wait is not counted as another try)
+      if ((s.asks || 0) < 14) {
+        const a = askAside(this, this.blocker);
+        if (a) { if (a !== 2) s.asks = (s.asks || 0) + 1; s.maxT += 0.5; return 0; }
+        s.asks = (s.asks || 0) + 1;
+      }
       // nose to nose with a machine on its way somewhere: the lesser claim pulls aside, the other waits a little for it
       const so = (s.standoffs = (s.standoffs || 0) + 1) < 10 ? standoff(this, this.blocker) : 0;
       if (so > 0) { if (this.pullAside(this.blocker, s)) return 0; passGiveWay(this.blocker, this); return 0; }
@@ -1091,15 +1129,36 @@ export class Machine {
     this.kt = 0; this.kf = 0;
     return true;
   }
-  // standing about with nothing to do and in o's way: move aside for it (contact.js askAside)
+  // standing about with nothing to do and in o's way: move aside for it (contact.js askAside, o radios first). Asleep
+  // (or parked) it wakes up for it, drives clear and dozes off again there a moment later, unless an order comes first
+  // (this.napAfter remembers it was asleep, and whether it was parked).
   makeWay(o) {
-    if (this.state !== 'ready' || this.parked || this.parkWanted || this.target || this.steps.length || this.orders.length
-      || this.job || this.helping || this.atHelper) return false;
-    const q = sideStep(this, o);
+    const dozing = this.state === 'asleep' || this.state === 'sleeping';
+    if (this.target || this.steps.length || this.orders.length || this.job || this.helping || this.atHelper || this.pendingArea) return false;
+    if (!dozing && this.state !== 'ready') return false;
+    if (!dozing && this.parkWanted && !this.napAfter) return false;   // on its way home to park
+    if (this.fleet.travel && this.fleet.travel.driving && this.fleet.travel.driving(this)) return false;
+    const q = sideStep(this, o, true);
     if (!q) return false;
-    this.steps = [{ k: 'drive', x: q[0], z: q[1], tol: 0.5, maxT: 10, giveWay: true, aside: true }];
-    this.state = 'driving'; this.idle = 0; this.t = 0;
+    this.steps = [{ k: 'drive', x: q[0], z: q[1], rev: !!q[4], tol: 0.5, maxT: 12, giveWay: true, aside: true }];
+    this._asideFrom = o;   // contact.js blocked: it may graze o a little while it gets out of o's way
+    this.idle = 0; this.t = 0;
+    if (dozing) {
+      if (!this.napAfter) this.napAfter = { parked: this.parked, parkWanted: this.parkWanted };
+      this.parked = false; this.parkWanted = false;
+      this.wake();
+    } else this.state = 'driving';
     return true;
+  }
+  // still getting out of the way (waking for it, or driving aside): contact.js lets the one that asked wait for it
+  makingWay() { return !!(this.steps[0] && this.steps[0].aside) && (this.state === 'waking' || this.state === 'driving'); }
+  // back to sleep where it moved aside to (parked again if it was parked)
+  napAgain() {
+    const n = this.napAfter;
+    this.napAfter = null;
+    if (!n) return;
+    this.parkWanted = n.parkWanted;
+    this.sleep();
   }
 
   // footprint test against every other machine, the crane's footing and the big props (contact.js): a move may not
@@ -1347,7 +1406,8 @@ export class Machine {
         load = 0.3;
         if (this.t > 1.9) {
           this.state = 'ready'; this.idle = 0;
-          if (this.parkWanted) this.startPark();
+          if (this.steps[0] && this.steps[0].aside) { this.state = 'driving'; this.t = 0; }   // woken to make way
+          else if (this.parkWanted) this.startPark();
           else if (this.orders.length) this.nextOrder();
         }
         break;
@@ -1355,6 +1415,11 @@ export class Machine {
         this.idle += dt;
         load = 0.15;
         if (this.orders.length) this.nextOrder();
+        else if (this.napAfter) {
+          // made way while asleep: dozes off again where it got to, unless something gave it work meanwhile
+          if (this.job || this.helping || this.target || this.steps.length) this.napAfter = null;
+          else if (this.idle > NAP_AFTER) this.napAgain();
+        }
         else {
           this.readyTick(dt);
           if (this.state === 'ready' && this.idle > SLEEP_AFTER) this.sleep();
@@ -4565,6 +4630,7 @@ export class LogTruck extends TruckBase {
 // sand: it hammers that spot a while, loosening it, then tamps it firm. Nothing flies far and nothing is loud.
 const RK = { TX: 0.6, A: 0.72, R: 0.2, UY: 0.52, P0: [-0.16, 0.42, 0.5], L1: 1.45, L2: 1.0, HL: 1.06, TAP: 0.34, MAX: 12 };
 const RK_REACH = RK.P0[2] + 1.7;
+const RK_WORK = 1.0;          // the brush paints orange this near a rock (or on bare rock ground), grey elsewhere
 // what each rock breaks into (a pebble breaks into gravel ground)
 const BREAKS = { boulder: ['rock', 'rock2', 'pebble'], boulder2: ['rock', 'rock', 'pebble'], rock2: ['rock', 'pebble'], rock: ['pebble', 'pebble'], pebble: [] };
 const RBRK = {
@@ -4813,10 +4879,103 @@ export class RockBreaker extends Machine {
     return best;
   }
 
+  // ---- what it works: rock only. A painted patch is taken only where there is rock in it (boulders and rocks lying
+  // there, or bare rock ground, kind 6 or 7); the brush paints orange there and grey elsewhere (input.js, paint.js).
+  // the kind of ground at (x, z): the sim window's own, else the preserve's map
+  kindAt(x, z) {
+    const s = this.sand;
+    if (s.inside(x, z) && typeof s.materialAt === 'function') return s.materialAt(x, z);
+    const st = s.far && s.far.store;
+    return st && st.kindAt ? st.kindAt(x, z) : 0;
+  }
+  rockGround(x, z) { const k = this.kindAt(x, z); return k === 6 || k === 7; }
+  // a standing boulder (the preserve's flora, not yet a prop) within r of (x, z)
+  boulderNear(x, z, r) {
+    const P = propsOf(this), F = P && P.fell ? P.fell.flora : null, k = F && F.kinds ? F.kinds.boulder : null;
+    if (!k || !k.start) return false;
+    const it = k.items;
+    const cx0 = Math.max(0, Math.floor((x - r - 1 - MAP_X0) / CHUNK)), cx1 = Math.min(NCX - 1, Math.floor((x + r + 1 - MAP_X0) / CHUNK));
+    const cz0 = Math.max(0, Math.floor((z - r - 1 - MAP_Z0) / CHUNK)), cz1 = Math.min(NCZ - 1, Math.floor((z + r + 1 - MAP_Z0) / CHUNK));
+    for (let cz = cz0; cz <= cz1; cz++) for (let cx = cx0; cx <= cx1; cx++) {
+      const ch = cz * NCX + cx;
+      for (let i = k.start[ch]; i < k.start[ch + 1]; i++) {
+        if (!it.alive[i]) continue;
+        const rr = r + 0.45 * it.s[i], dx = it.x[i] - x, dz = it.z[i] - z;
+        if (dx * dx + dz * dz < rr * rr) return true;
+      }
+    }
+    return false;
+  }
+  // can the brush hand it this spot: a rock lying near (or a standing boulder), or bare rock ground under it
+  canWorkAt(x, z) {
+    const r = RK_WORK, P = propsOf(this);
+    if (P) for (const t of P.toys) {
+      if (t.st !== 'out' || !BREAKS[t.k] || Math.abs(t.x - x) > r + 1 || Math.abs(t.z - z) > r + 1) continue;
+      if (Math.hypot(t.x - x, t.z - z) < r + t.spec.r * 0.4) return true;
+    }
+    return this.rockGround(x, z) || this.boulderNear(x, z, r);
+  }
+  // only a patch with rock in it is taken; anything else is no job (the paint fades, it stays where it is)
+  workArea(shape) {
+    const reg = Region.from(shape, this.sand.size);
+    if (!reg || !reg.count) return false;
+    if (!this.areaRock(reg).length) return false;
+    return super.workArea(reg);
+  }
+  // the work in a patch: each rock lying in it (standing boulders there become props first, fell.js), then spots on
+  // the bare rock ground in it (o.ground: broken up into gravel)
+  areaRock(reg) {
+    const out = [], P = propsOf(this), I = reg.info();
+    const rad = Math.max(I.amax - I.amin, I.bmax - I.bmin) / 2 + 1;
+    if (P && P.fell && P.fell.promoteNear && this.boulderNear(I.cx, I.cz, rad)) P.fell.promoteNear(I.cx, I.cz, rad);
+    if (P) for (const t of P.toys) {
+      if (out.length >= 8) break;
+      if (t.st === 'out' && BREAKS[t.k] && inArea(reg, t.x, t.z, 0.4 + t.spec.r * 0.4)) out.push({ x: t.x, z: t.z });
+    }
+    let n = 0;
+    for (const sp of reg.cover(1.5, 24)) {
+      if (n >= 8) break;
+      if (!this.rockGround(sp.x, sp.z) || out.some((q) => Math.hypot(q.x - sp.x, q.z - sp.z) < 1.2)) continue;
+      out.push({ x: sp.x, z: sp.z, ground: true }); n++;
+    }
+    return out;
+  }
+  planArea(reg) {
+    const list = this.areaRock(reg);
+    reg.assign(list);
+    return list;
+  }
+  // bare rock ground: a few blows on two spots side by side; each bites a little of the rock loose, and the broken
+  // bits lie there as gravel (sim.js cutBelow gives the preserve's rock back as gravel; poured rock is laid as gravel)
+  rockSteps(x, z) {
+    const [rx, rz] = [Math.cos(this.heading), -Math.sin(this.heading)];
+    const out = [];
+    for (const [sx, sz] of [[x, z], [x + rx * 0.34, z + rz * 0.34]]) {
+      const at = () => ({ x: sx, y: this.ground(sx, sz), z: sz });
+      out.push(poseStep(0.7, () => this.aimAt(sx, this.ground(sx, sz) + 0.25, sz) || {}));
+      out.push(poseStep(0.3, () => this.aimAt(sx, this.ground(sx, sz), sz) || {}));
+      out.push(this.blows(5, at, (p) => this.chip(p.x, p.z)));
+    }
+    out.push(poseStep(0.4, () => ({ y: this.pose.y + 0.3 })), poseStep(0.8, () => this.rest()));
+    return out;
+  }
+  // one blow on rock: a chip of it broken loose, lying as gravel round the chisel
+  chip(x, z) {
+    const sand = this.sand, mo = this.mo;
+    if (!sand.inside(x, z, 0.3)) return;
+    const g = sand.heightAt(x, z);
+    const got = sand.cutBelow(x, z, 0.3, g - 0.05, 3, mo);
+    if (got > 0) sand.addMound(x, z, 0.55, got, mo.v, 2);
+    this.particles.spray({ x, y: g, z }, 4, 2);
+    if (this.terrain) this.terrain.stamp(x, z, this.heading + Math.random(), 0.16, 0.16, 0.2);
+  }
+
   plan(o) {
     const rock = o.drop ? null : this.rockAt(o.x, o.z, 1.0);
     const y = () => (rock ? this.rockTop(rock) : this.ground(o.x, o.z));
-    const work = rock ? () => this.breakSteps(rock) : () => this.tampSteps(o.x, o.z);
+    const onRock = !rock && (o.ground || o.area) && this.rockGround(o.x, o.z);
+    if (o.area && !rock && !onRock) return [];   // a painted rock already cracked (it broke up with the one before)
+    const work = rock ? () => this.breakSteps(rock) : onRock ? () => this.rockSteps(o.x, o.z) : () => this.tampSteps(o.x, o.z);
     const steps = [];
     if (!this.aimAt(o.x, y(), o.z)) {
       const T = rock ? { x: rock.x, z: rock.z } : o;

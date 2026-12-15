@@ -606,13 +606,13 @@ export class Excavator {
     this.audio.horn(0.82, 0.6);
   }
 
-  wake() {
+  wake(nudged = false) {
     this.state = 'waking';
     this.t = 0;
     this.idle = 0;
     this.fromPose = { ...this.pose };
     this.audio.engineStart();
-    this.haptic(30);
+    if (!nudged) this.haptic(30);   // (woken by a friend's radio call to make way: no buzz in the child's hand)
   }
 
   sleep() {
@@ -703,6 +703,23 @@ export class Excavator {
     this.wake();
     return true;
   }
+  // a tap on the ground with the digger picked (input.js): just drive there, no digging. Digging comes only from a
+  // painted patch (workArea). One move waits at a time; a move under way turns to the newer spot at once.
+  goTo(world) {
+    if (this.parked) return false;
+    const TR = this.fleet && this.fleet.travel;
+    if (TR && TR.driving && TR.driving(this)) TR.stop(this);   // the preserve: a long drive under way ends here
+    if (this.helping) letGo(this);
+    const p = this.clampInside(world);
+    p.order = true; p.go = true;
+    for (let i = this.orders.length - 1; i >= 0; i--) if (this.orders[i].go) this.orders.splice(i, 1);
+    if (this.queued && this.queued.go) this.queued = null;
+    this.idle = 0; this.napAfter = null; this.asideGoal = null;
+    if (!this.isAwake()) { this.orders.push(p); this.wake(); return true; }
+    if (this.state === 'ready' || (this.state === 'driving' && this.drive && (this.drive.aside || this.drive.go))) this.startTarget(p);
+    else this.orders.push(p);   // digging: it goes there once this scoop is done
+    return true;
+  }
   // a painted Region (or an old outline polygon): dig out exactly the painted cells. Paint added while it is still
   // digging joins the area and only the new (or already dug) part gets new spots. With nobody to carry the sand away,
   // a free empty dump truck is called over.
@@ -737,13 +754,13 @@ export class Excavator {
   }
 
   park() {
-    this.parkWanted = true;
+    this.parkWanted = true; this.napAfter = null; this.asideGoal = null;
     this.cancelOrders();
     if (this.state === 'asleep') { this.parked = true; return; }
     if (this.state === 'ready' || this.state === 'driving' || this.state === 'waking') this.startPark();
   }
 
-  unpark() { this.parked = false; this.parkWanted = false; }
+  unpark() { this.parked = false; this.parkWanted = false; this.napAfter = null; }
 
   startPark() {
     this.state = 'parking';
@@ -754,6 +771,16 @@ export class Excavator {
   }
 
   startTarget(p) {
+    this.napAfter = null; this.asideGoal = null;   // a real order: it stays awake for it
+    if (p.go) {
+      // a move: drive right to the spot and stop there (nothing to dig, no arm swung toward it)
+      this.target = null; this.queued = null;
+      const lim = (this.sand.bound ?? this.sand.size / 2) - 1.75;
+      const spot = { x: Math.max(-lim, Math.min(lim, p.x)), z: Math.max(-lim, Math.min(lim, p.z)), go: true };
+      clearOfFixed(this.fleet, this, spot, 2.1);   // never onto the crane's footing
+      this.drive = spot; this.state = 'driving'; this.t = 0;
+      return;
+    }
     this.target = p;
     this.queued = null;
     // where to stand: a comfortable reach from the target, staying inside the box
@@ -802,7 +829,11 @@ export class Excavator {
         this.shake = Math.max(0, 1 - this.t / 1.1) * (this.t > 0.15 ? 1 : 0);
         if (this.t > 0.3 && !this.puffed) { this.puffed = true; this.puff(10, 0.35); }
         this.lights = Math.min(1, Math.max(0, (this.t - 0.4) * 3));
-        if (this.t > 1.9) { this.puffed = false; this.state = 'ready'; this.idle = 0; if (this.parkWanted) this.startPark(); }
+        if (this.t > 1.9) {
+          this.puffed = false; this.state = 'ready'; this.idle = 0;
+          if (this.asideGoal) { this.drive = this.asideGoal; this.asideGoal = null; this.state = 'driving'; this.t = 0; }   // woken to make way
+          else if (this.parkWanted) this.startPark();
+        }
         break;
       }
       case 'stowing': {
@@ -817,6 +848,7 @@ export class Excavator {
         this.idle += dt;
         if (this.queued) this.startTarget(this.queued);
         else if (this.orders.length) this.nextOrder();
+        else if (this.napAfter) { if (this.helping || this.target) this.napAfter = null; else if (this.idle > 2.5) this.napAgain(); }   // made way while asleep
         else if (this.idle > 25) this.sleep();
         break;
       case 'sleeping': {
@@ -840,7 +872,7 @@ export class Excavator {
         p.r += (ready.r - p.r) * Math.min(1, dt * 3); p.y += (ready.y - p.y) * Math.min(1, dt * 3); p.th += (ready.th - p.th) * Math.min(1, dt * 3);
         if (r.arrived) {
           if (this.state === 'parking') this.sleep();
-          else if (this.drive && this.drive.aside) { this.drive = null; this.state = 'ready'; this.idle = 0; }   // moved aside
+          else if (this.drive && (this.drive.aside || this.drive.go)) { this.drive = null; this.state = 'ready'; this.idle = 0; }   // moved aside, or a move done
           else this.arriveDig();
         }
         break;
@@ -929,9 +961,13 @@ export class Excavator {
       this.blockT = 0;
       const b = this.blocker;
       if (goal.aside) return { moving: 0, arrived: true };   // moving aside for someone: as far as it goes
-      if (goal.detour && goal.detour.gw) goal.detour.t = 99;     // pulling over: as far as it goes, then wait there
-      // a machine standing about with nothing to do: it moves aside, and this one waits for it (a while)
-      else if ((goal.asks = (goal.asks || 0) + 1) < 14 && askAside(this, b)) { /* wait for it */ }
+      const pulling = goal.detour && goal.detour.gw;
+      // a machine standing about with nothing to do (awake, asleep or parked): it is radioed and moves aside, and this
+      // one waits for it (while it wakes and drives clear, that wait is not counted as another try)
+      const ask = !pulling && (goal.asks || 0) < 14 ? askAside(this, b) : false;
+      if (!pulling && ask !== 2) goal.asks = (goal.asks || 0) + 1;
+      if (pulling) goal.detour.t = 99;     // pulling over: as far as it goes, then wait there
+      else if (ask) { /* wait for it */ }
       // nose to nose with a machine on its way somewhere: the lesser claim pulls aside, the other waits a little for it
       else if ((goal.standoffs = (goal.standoffs || 0) + 1) < 10 && standoff(this, b)) {
         if (standoff(this, b) > 0) pull = b;
@@ -1055,14 +1091,38 @@ export class Excavator {
     this.state = 'stowing'; this.t = 0; this.idle = 0;
     return { moving: 0, arrived: false };
   }
-  // standing about with nothing to do and in o's way: move aside for it (contact.js askAside)
+  // standing about with nothing to do and in o's way: move aside for it (contact.js askAside, o radios first). Asleep
+  // (or parked) it wakes up for it, drives clear and dozes off again there a moment later, unless an order comes first.
   makeWay(o) {
-    if (this.state !== 'ready' || this.parked || this.parkWanted || this.target || this.queued || this.orders.length || this.helping) return false;
-    const q = sideStep(this, o);
+    const dozing = this.state === 'asleep' || this.state === 'sleeping';
+    if (this.target || this.queued || this.orders.length || this.helping || this.asideGoal) return false;
+    if (!dozing && this.state !== 'ready') return false;
+    if (!dozing && this.parkWanted && !this.napAfter) return false;   // on its way home to park
+    if (this.fleet && this.fleet.travel && this.fleet.travel.driving && this.fleet.travel.driving(this)) return false;
+    const q = sideStep(this, o, true);   // straight ahead or back first: no swing into o
     if (!q) return false;
+    this.idle = 0;
+    this._asideFrom = o;   // contact.js blocked: it may graze o a little while it gets out of o's way
+    if (dozing) {
+      if (!this.napAfter) this.napAfter = { parked: this.parked, parkWanted: this.parkWanted };
+      this.parked = false; this.parkWanted = false;
+      this.asideGoal = { x: q[0], z: q[1], aside: true, giveWay: true };
+      this.wake(true);
+      return true;
+    }
     this.drive = { x: q[0], z: q[1], aside: true, giveWay: true };
-    this.state = 'driving'; this.t = 0; this.idle = 0;
+    this.state = 'driving'; this.t = 0;
     return true;
+  }
+  // still getting out of the way (waking for it, or driving aside): contact.js lets the one that asked wait for it
+  makingWay() { return (this.state === 'waking' && !!this.asideGoal) || (this.state === 'driving' && !!(this.drive && this.drive.aside)); }
+  // back to sleep where it moved aside to (parked again if it was parked)
+  napAgain() {
+    const n = this.napAfter;
+    this.napAfter = null;
+    if (!n) return;
+    this.parkWanted = n.parkWanted;
+    this.sleep();
   }
   // a waypoint beside what is in the way, round the side nearer the goal
   detourAround(o, g) {

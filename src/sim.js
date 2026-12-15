@@ -153,7 +153,16 @@ export const WATER_PACE = 0.45;
 
 // water (world units and seconds)
 const W_G = 100;            // toy gravity: how hard a sloping water surface pushes
-const W_LIN = 0.7;         // gentle damping, so sloshing dies away and the water can sleep
+// damping, like real water: a thin sheet is held back hard by the ground under it (viscous drag grows as the water
+// thins, W_VISC / depth), while a deep pond keeps only a little (W_LIN), so its waves travel and slosh a while
+const W_LIN = 0.22;
+const W_VISC = 0.012;
+// ...and a last ripple dies quickly: motion slower than about W_REST_U is damped hard, so a pond comes to rest (and the
+// water can sleep) soon after its waves have run out, without slowing the streams and the waves themselves
+const W_REST = 2.0, W_REST_IU2 = 1 / (0.12 * 0.12);
+// momentum: running water carries its own speed along with it, so it keeps going round a bend and runs up the outside
+// bank, shoots on out of a trench mouth and fans out over flat ground (water slower than W_ADV_MIN carries none worth moving)
+const W_ADV = 1, W_ADV_MIN = 0.15;
 const W_FRIC = 0.012;      // bed friction: thin sheets crawl, deep trench water runs
 const W_FILM = 0.0025;     // water thinner than this over an edge stays put
 const W_DCAP = 0.25;       // deep pools push like water this deep (keeps the step cheap and steady)
@@ -183,8 +192,13 @@ const RIVER_EVERY = 15;    // frames between looks at which of the river's water
 const RIVER_SEED = 2.5;    // the river's water this close to where it comes in and where it goes out
 const RIVER_WET = 0.003;   // water at least this deep joins the river's water to its neighbours'
 const POOL_TOL = 0.04;     // water standing this far above the river's level is backed up (not just a ripple)
-const PUSH_RATE = 0.03;    // how fast the river water behind a dam rises (depth per paced second, while it is all river)...
-const PUSH_MAX = 140;      // ...but the river brings in no more than this (cells x depth per paced second, a few hoses)
+const PUSH_RATE = 0.0375;  // how fast the river water behind a dam rises (depth per paced second, while it is all river)...
+const PUSH_MAX = 175;      // ...but the river brings in no more than this (cells x depth per paced second, a few hoses)
+const RIVER_RATE = 0.075;  // the preserve's river, lake and pond refill a trench dug off them this fast (cf. SEA_RATE)
+// the current drawn along the river (see riverCurrent): its flow (cubic units per paced second) through every stretch,
+// no faster than RIVER_UMAX anywhere (a shallow ford runs quick and a little white), looked for this far from its middle
+// line, and fading out over RIVER_FADE into the pond it starts from and the lake it runs into
+const RIVER_Q = 0.9, RIVER_UMAX = 1.8, RIVER_REACH = 3.4, RIVER_FADE = 5, RIVER_BIN = 0.5;
 const POOL_MAX = 1.0;      // the highest the river backs up above its level
 const BEACH_DROP = 0.25;   // the sea's surface sits this far below a fresh sandbox's sand
 const BEACH_W = 4.2;       // the cove reaches this far out from the wall at its middle...
@@ -200,8 +214,9 @@ const W_WAKE = 40;         // frames a block keeps simulating after its water st
 const W_ERODE_CAP = 0.22;  // how much sand fast water can carry
 const W_ERODE_V0 = 0.32;   // speed below which water carries nothing
 const W_ERODE_MAX = 0.09;  // most sand height a cell can lose per second
-// the ground's small lumps (rough, up to this tall) steer water shallower than W_MICRO_D, so a stream wanders
-const W_MICRO = 0.22 / 255, W_MICRO_D = 0.25;
+// the ground's small lumps (rough, up to this tall) steer water shallower than W_MICRO_D, so a stream wanders (only
+// shallow water: deeper than that it lies flat over them, so a pond is level right out to its shallows)
+const W_MICRO = 0.22 / 255, W_MICRO_D = 0.12, W_MICRO_I = W_MICRO / W_MICRO_D;
 const W_BANK = 2.2;        // how hard running water cuts into the dry banks beside it
 // The sand is BED units deeper than the old 0.9: the sandbox floor sits at y = 0 and the wooden frame and grass are
 // raised by BED (see scenery.js), so holes can go much deeper and there is far more sand to heap into tall dunes.
@@ -263,6 +278,7 @@ export class Sand {
     this.seaIn = 0; this.seaOut = 0;   // water the sea has topped up and taken back (bookkeeping, for tests)
     // the preserve's river (see setRiver): its ends in the window, which cells are backed up behind a dam (riverMark 2)
     this.river = null; this.riverMark = null; this.riverQ = null; this.pushN = 0;
+    this.riverU = null; this.riverV = null; this.riverFlow = false;   // the river's drawn current (see riverCurrent)
     this.seepShow = false; this.seepFrame = -1e9;   // a resting puddle soaked back a little: worth one redraw
     this._gs = new Float64Array(GROUND.length);
     const NB = this.nb * this.nb;
@@ -271,6 +287,12 @@ export class Sand {
     this.prevR = new Uint8Array(NB);
     this.rlist = new Int32Array(NB);
     this.act = new Float32Array(NB);     // water moved in each block this frame
+    // the once-a-frame pass (soaking, erosion, the drawn flow) visits half the blocks each frame (see stepWater), so it
+    // keeps what it found for each block until its next visit: too slow to see (bCalm), still soaking or being topped up
+    // (bKeep), and the deepest water and fastest flow of each half (maxDp, maxUp)
+    this.bCalm = new Uint8Array(NB); this.bKeep = new Float32Array(NB);
+    this.maxDp = [0, 0]; this.maxUp = [0, 0];
+    this.advK = new Int32Array(2 * BLOCK * BLOCK); this.advV = new Float32Array(2 * BLOCK * BLOCK);
     this.wetBlock = new Uint8Array(NB);  // blocks holding any water
     this.blockW = new Float64Array(NB);  // water held by each block
     this.wdirty = new Uint8Array(NB);    // blocks whose water changed but not their sand (for the renderer)
@@ -1103,6 +1125,10 @@ export class Sand {
   // crosses an edge is that velocity times the depth on the upstream side, scaled down so a cell
   // never gives away more than it holds. So water runs down trenches, races round corners, fills
   // holes and levels out, and the total is kept exactly apart from soaking and thin-film drying.
+  // Like real water it keeps its momentum (the flow carries its own speed along, so it swings out
+  // round a bend, runs up the far bank and shoots on out of a trench mouth), is held back hardest
+  // where it is thin (a trickle creeps, a deep channel runs, steeper runs faster), lets a pond's
+  // waves travel and slosh a while, and then damps the last ripples so the pond lies flat and sleeps.
   //
   // Only 16x16 blocks where water is moving (plus a ring of neighbours) are simulated. A block
   // goes quiet when its water stops moving; when no block is moving the water sleeps
@@ -1129,7 +1155,7 @@ export class Sand {
     for (let b = 0; b < NB; b++) {
       if (inR[b]) {
         any = true;
-        if (!prevR[b]) maxD = Math.max(maxD, this.blockMaxDepth(b));
+        if (!prevR[b]) { maxD = Math.max(maxD, this.blockMaxDepth(b)); this.bCalm[b] = 0; this.bKeep[b] = 0; }
         const bi = b % nb;
         if (wetB[b] || (bi > 0 && wetB[b - 1]) || (bi < nb - 1 && wetB[b + 1]) || (b >= nb && wetB[b - nb]) || (b + nb < NB && wetB[b + nb])) list[L++] = b;
       } else if (prevR[b]) this.releaseBlock(b);
@@ -1143,7 +1169,7 @@ export class Sand {
     const nsub = Math.max(1, Math.min(4, Math.ceil(speed * dt / (dx * 0.6))));
     const dts = dt / nsub;
     const gdt = W_G * dts / dx, cf = dts / dx, umax = 0.5 * dx / dts;
-    const lin = W_LIN * dts, fric = W_FRIC * dts, thin = W_THIN * dts / W_STICK_D;
+    const lin = W_LIN * dts, visc = W_VISC * dts, rest = W_REST * dts, fric = W_FRIC * dts, thin = W_THIN * dts / W_STICK_D;
     for (let s = 0; s < nsub; s++) {
       // 2a. accelerate each edge by the surface slope, damp it, and find the water it wants to carry.
       // Blocks run in ascending order, so when a cell is reached its left and lower edges are already
@@ -1155,20 +1181,23 @@ export class Sand {
         const iLast = bi < nb - 1 && inR[b + 1] ? iE : iE - 1;
         const jLast = bj < nb - 1 && inR[b + nb] ? jE : jE - 1;
         for (let j = jS; j < jE; j++) {
+          let mkc = -1;   // the lumps under the next cell, worked out already for the edge to it
           for (let i = iS, k = j * n + iS; i < iE; i++, k++) {
             const wk = w[k], hk = h[k], sk = hk + wk;
             // the small lumps act on shallow water as a little extra height under it, fading out as it deepens. It is
             // each cell's own (not shared by an edge), so still water can come to rest against it instead of
             // circling for ever (a pool behind a dam stays calm, and stays put)
             // (not in the sea, the lake or the river, which hold their own level: there it would only pump water round)
-            const mk = wk < W_MICRO_D && shore[k] !== 255 ? rough[k] * W_MICRO * (1 - wk / W_MICRO_D) : 0;
+            const mk = mkc >= 0 ? mkc : wk < W_MICRO_D && shore[k] !== 255 ? rough[k] * (W_MICRO - wk * W_MICRO_I) : 0;
+            mkc = -1;
             if (i < iLast) {
               const k2 = k + 1, w2 = w[k2];
               if (wk < W_DRY && w2 < W_DRY) { ux[k] = 0; fx[k] = 0; }
               else {
                 const h2 = h[k2], s2 = h2 + w2, bed = hk > h2 ? hk : h2;
                 let ds = sk - s2, u = ux[k];
-                if (w2 < W_MICRO_D && shore[k2] !== 255) ds += mk - rough[k2] * W_MICRO * (1 - w2 / W_MICRO_D); else ds += mk;   // the ground's small lumps steer shallow water
+                mkc = w2 < W_MICRO_D && shore[k2] !== 255 ? rough[k2] * (W_MICRO - w2 * W_MICRO_I) : 0;
+                ds += mk - mkc;   // the ground's small lumps steer shallow water
                 const dg = (ds > 0 ? sk : s2) - bed;
                 if (dg < W_STICK_D) {
                   const thr = W_STICK * (1 - dg / W_STICK_D) * (0.35 + rough[k] * 0.0051);   // uneven ground: the wet edge creeps out in fingers
@@ -1178,7 +1207,7 @@ export class Sand {
                 const d = (u > 0 ? sk : s2) - bed;
                 if (d <= W_FILM) { u = 0; fx[k] = 0; }
                 else {
-                  u /= 1 + lin + fric * (u < 0 ? -u : u) / (d + 0.004) + (d < W_STICK_D ? thin * (W_STICK_D - d) : 0);
+                  u /= 1 + lin + rest / (1 + u * u * W_REST_IU2) + (fric * (u < 0 ? -u : u) + visc) / (d + 0.004) + (d < W_STICK_D ? thin * (W_STICK_D - d) : 0);
                   if (u > umax) u = umax; else if (u < -umax) u = -umax;
                   fx[k] = u * (d < W_DCAP ? d : W_DCAP) * cf;
                 }
@@ -1191,7 +1220,7 @@ export class Sand {
               else {
                 const h2 = h[k2], s2 = h2 + w2, bed = hk > h2 ? hk : h2;
                 let ds = sk - s2, u = uz[k];
-                if (w2 < W_MICRO_D && shore[k2] !== 255) ds += mk - rough[k2] * W_MICRO * (1 - w2 / W_MICRO_D); else ds += mk;
+                ds += mk - (w2 < W_MICRO_D && shore[k2] !== 255 ? rough[k2] * (W_MICRO - w2 * W_MICRO_I) : 0);
                 const dg = (ds > 0 ? sk : s2) - bed;
                 if (dg < W_STICK_D) {
                   const thr = W_STICK * (1 - dg / W_STICK_D) * (0.35 + rough[k] * 0.0051);   // uneven ground: the wet edge creeps out in fingers
@@ -1201,7 +1230,7 @@ export class Sand {
                 const d = (u > 0 ? sk : s2) - bed;
                 if (d <= W_FILM) { u = 0; fz[k] = 0; }
                 else {
-                  u /= 1 + lin + fric * (u < 0 ? -u : u) / (d + 0.004) + (d < W_STICK_D ? thin * (W_STICK_D - d) : 0);
+                  u /= 1 + lin + rest / (1 + u * u * W_REST_IU2) + (fric * (u < 0 ? -u : u) + visc) / (d + 0.004) + (d < W_STICK_D ? thin * (W_STICK_D - d) : 0);
                   if (u > umax) u = umax; else if (u < -umax) u = -umax;
                   fz[k] = u * (d < W_DCAP ? d : W_DCAP) * cf;
                 }
@@ -1254,23 +1283,32 @@ export class Sand {
           }
         }
         act[b] += moved;
+        if (moved > 0) this.wdirty[b] = 1;   // the surface is redrawn every frame it moves
       }
     }
 
-    // 3. once a frame: soak into dry sand, dry thin films, flow velocity for the renderer, a little erosion
+    // 3. soak into dry sand, dry thin films, flow velocity for the renderer, a little erosion, and the flow carrying
+    // its momentum along. Nothing here needs every frame, so each frame does half the blocks (a checkerboard, so no
+    // two side by side) with twice the time step: the same water for about half the cost.
+    const par = this.frame & 1, advK = this.advK, advV = this.advV, bCalm = this.bCalm, bKeep = this.bKeep;
+    dt *= 2;
+    const ca = W_ADV * dt / dx;
     const film = 0.0004 * dt;
     const smooth = 1 - Math.exp(-dt * 8); // the drawn flow eases, so nothing flickers
     const eroMax = W_ERODE_MAX * dt;
     const sea = this.seaLevel, pack = this.pack, packK = PACK_SOAK / 255;
-    const seaUp = this.waterTotal < SEA_CAP ? SEA_RATE * dt : 0, seaDown = SEA_RATE * dt;
+    const seaRate = this.rock !== null ? RIVER_RATE : SEA_RATE;
+    const seaUp = this.waterTotal < SEA_CAP ? seaRate * dt : 0, seaDown = SEA_RATE * dt;
+    const rU = this.riverFlow ? this.riverU : null, rV = this.riverV;
     // the river backed up behind a dam: each of its cells gets an even share of what the river brings in
     const pushMark = this.pushN > 0 ? this.riverMark : null, pushTop = sea + POOL_MAX;
     const pushA = this.pushN > 0 ? Math.min(PUSH_RATE, PUSH_MAX / this.pushN) * dt : 0;
     let newMaxD = 0, newMaxU = 0;
     for (let q = 0; q < L; q++) {
       const b = list[q], bi = b % nb, bj = (b / nb) | 0;
+      if (((bi + bj) & 1) !== par) continue;
       const iS = bi * B, iE = Math.min(n, iS + B), jS = bj * B, jE = Math.min(n, jS + B);
-      let bw = 0, wet = 0, moving = 0, soaked = false, eroded = 0, bu = 0, soakSum = 0, topped = 0;
+      let bw = 0, wet = 0, moving = 0, soaked = false, eroded = 0, bu = 0, soakSum = 0, topped = 0, an = 0;
       for (let j = jS; j < jE; j++) {
         for (let i = iS, k = j * n + iS; i < iE; i++, k++) {
           let wk = w[k];
@@ -1323,10 +1361,40 @@ export class Sand {
           // flow at the cell centre, eased over a few frames
           const cu = 0.5 * (ux[k] + (i > 0 ? ux[k - 1] : 0));
           const cv = 0.5 * (uz[k] + (j > 0 ? uz[k - n] : 0));
-          let a = vx[k] + (cu - vx[k]) * smooth, c = vz[k] + (cv - vz[k]) * smooth;
-          if (a < 1e-3 && a > -1e-3 && c < 1e-3 && c > -1e-3) { a = 0; c = 0; }
+          // (the river's own water also carries its drawn current, bx bz, which is set aside for the erosion below)
+          let bx = 0, bz = 0;
+          if (rU !== null && (pushMark === null || pushMark[k] !== 2)) { bx = rU[k]; bz = rV[k]; }
+          let a = vx[k] + (cu + bx - vx[k]) * smooth, c = vz[k] + (cv + bz - vz[k]) * smooth;
+          let fa = a - bx, fc = c - bz;
+          if (fa < 1e-3 && fa > -1e-3 && fc < 1e-3 && fc > -1e-3) { a = bx; c = bz; fa = 0; fc = 0; }
           vx[k] = a; vz[k] = c;
-          const sp = Math.sqrt(a * a + c * c);
+          // momentum carried along (first-order upwind, u . grad u): each of this cell's two edges takes on some of the
+          // speed of the edge upstream of it, along the flow and across it. Worked out from this frame's speeds and
+          // applied once the block is done, so the order of the cells doesn't matter.
+          let u0 = ux[k];
+          const sa = (cu < 0 ? -cu : cu) + (cv < 0 ? -cv : cv);
+          if (sa > W_ADV_MIN && i < n - 1) {
+            const v0 = j > 0 ? 0.25 * (uz[k] + uz[k + 1] + uz[k - n] + uz[k - n + 1]) : 0.5 * (uz[k] + uz[k + 1]);
+            let cx = u0 * ca, cz = v0 * ca;
+            if (cx > 0.45) cx = 0.45; else if (cx < -0.45) cx = -0.45;
+            if (cz > 0.45) cz = 0.45; else if (cz < -0.45) cz = -0.45;
+            const gx = u0 > 0 ? (i > 0 ? u0 - ux[k - 1] : 0) : ux[k + 1] - u0;
+            const gz = v0 > 0 ? (j > 0 ? u0 - ux[k - n] : 0) : (j < n - 1 ? ux[k + n] - u0 : 0);
+            const du = cx * gx + cz * gz;
+            if (du !== 0) { advK[an] = k; advV[an++] = -du; }
+          }
+          u0 = uz[k];
+          if (sa > W_ADV_MIN && j < n - 1) {
+            const v0 = i > 0 ? 0.25 * (ux[k] + ux[k + n] + ux[k - 1] + ux[k + n - 1]) : 0.5 * (ux[k] + ux[k + n]);
+            let cz = u0 * ca, cx = v0 * ca;
+            if (cx > 0.45) cx = 0.45; else if (cx < -0.45) cx = -0.45;
+            if (cz > 0.45) cz = 0.45; else if (cz < -0.45) cz = -0.45;
+            const gz = u0 > 0 ? (j > 0 ? u0 - uz[k - n] : 0) : uz[k + n] - u0;
+            const gx = v0 > 0 ? (i > 0 ? u0 - uz[k - 1] : 0) : (i < n - 1 ? uz[k + 1] - u0 : 0);
+            const du = cz * gz + cx * gx;
+            if (du !== 0) { advK[an] = -1 - k; advV[an++] = -du; }
+          }
+          const sp = Math.sqrt(fa * fa + fc * fc);
           if (sp > 0) moving = 1;
           // erosion: running water lifts sand and drops it again where it slows. How much it can carry grows with how
           // fast and deep it runs, and softer patches (rough) give way first, so the channel finds its own wandering line.
@@ -1358,35 +1426,38 @@ export class Sand {
           // the banks: the water undercuts the dry sides of its channel, most where it runs at them (the outside of
           // a bend), so a channel widens unevenly and swings from side to side as it goes. What falls in is carried
           // on and dropped where the water slows, building little bars that push the flow over again.
-          if (sp > W_ERODE_V0 && wk > 0.004) eroded += this.cutBanks(k, i, j, a / sp, c / sp, (sp - W_ERODE_V0) * eroMax * W_BANK);
+          if (sp > W_ERODE_V0 && wk > 0.004) eroded += this.cutBanks(k, i, j, fa / sp, fc / sp, (sp - W_ERODE_V0) * eroMax * W_BANK);
           bw += wk; wet++;
           if (wk > newMaxD) newMaxD = wk;
           const um = Math.max(ux[k] < 0 ? -ux[k] : ux[k], uz[k] < 0 ? -uz[k] : uz[k]);
           if (um > bu) bu = um;
         }
       }
+      // the momentum carried along this block's edges
+      for (let q2 = 0; q2 < an; q2++) { const e = advK[q2]; if (e >= 0) ux[e] += advV[q2]; else uz[-1 - e] += advV[q2]; }
       if (bu > newMaxU) newMaxU = bu;
-      if (bu < W_CALM_U) act[b] = 0; // creeping too slowly to see: let the block rest
+      bCalm[b] = bu < W_CALM_U ? 1 : 0;   // creeping too slowly to see: let the block rest
       // water still soaking in fast enough to watch (a puddle on loose sand, anything on gravel): keep the block going
-      // until it has gone. A slow soak (clay, packed ground, a pool on soaked sand) lets it rest, puddle and all.
-      if (wet && soakSum > W_SOAK_KEEP * wet) act[b] += W_ACT * 2;
-      act[b] += topped;   // the sea topping up: keep going while it refills
+      // until it has gone. A slow soak (clay, packed ground, a pool on soaked sand) lets it rest, puddle and all. The
+      // sea topping up keeps it going while it refills. (Per frame: this pass covers two.)
+      bKeep[b] = (wet && soakSum > W_SOAK_KEEP * 2 * wet ? W_ACT * 2 : 0) + topped * 0.5;
       this.blockW[b] = bw;
       if (!wet && wetB[b]) this.clearEdges(b); // just ran dry: no stale flow left on its edges
       wetB[b] = wet > 0 ? 1 : 0;
-      const busy = act[b] > W_ACT;
+      const busy = (bCalm[b] ? 0 : act[b]) + bKeep[b] > W_ACT;
       if (wet || moving) this.wdirty[b] = 1;
-      if ((soaked && (this.frame & 7) === 0) || eroded > 1e-4) this.dirty[b] = 1;
+      if ((soaked && ((this.frame >> 1) & 3) === 0) || eroded > 1e-4) this.dirty[b] = 1;
       // water changes how steep the sand may stand, so let moving wet blocks settle
-      if ((busy && (this.frame & 3) === 0) || eroded > 1e-4) this.awake[b] = 1;
+      if ((busy && ((this.frame >> 1) & 1) === 0) || eroded > 1e-4) this.awake[b] = 1;
     }
-    this.maxD = newMaxD;
-    this.maxU = newMaxU;
+    this.maxDp[par] = newMaxD; this.maxUp[par] = newMaxU;
+    this.maxD = Math.max(newMaxD, this.maxDp[par ^ 1]);
+    this.maxU = Math.max(newMaxU, this.maxUp[par ^ 1]);
 
     let total = 0, anyWake = false;
     for (let b = 0; b < NB; b++) {
       total += this.blockW[b];
-      if (inR[b]) { if (act[b] > W_ACT) wake[b] = W_WAKE; else if (wake[b]) wake[b]--; act[b] = 0; }
+      if (inR[b]) { if ((this.bCalm[b] ? 0 : act[b]) + this.bKeep[b] > W_ACT) wake[b] = W_WAKE; else if (wake[b]) wake[b]--; act[b] = 0; }
       if (wake[b]) anyWake = true;
     }
     this.waterTotal = total;
@@ -1399,6 +1470,78 @@ export class Sand {
     this.river = r;
     this.pushN = 0;
     if (this.riverMark) this.riverMark.fill(0);
+    this.riverCurrent(r && r.pts ? r.pts : null);
+  }
+
+  // The current drawn along the river (r.pts: its whole course in world units, spring first). The sim holds the
+  // river's water at the lake's level rather than running it down the valley, so this is only drawn: vx, vz of its own
+  // water cells (shore 255) carry it, the water's surface and foam flecks show it, and it moves no water and cuts
+  // nothing. It runs along the course with the river's whole flow RIVER_Q through every stretch, faster in the deep
+  // middle than by the banks (as depth^(2/3), as in a real stream) and quicker over a shallow ford, and fades out into
+  // the pond it starts from and the lake it ends in. Worked out again whenever the window moves (a few milliseconds).
+  riverCurrent(P) {
+    const n = this.n, N = n * n, dx = this.dx, sh = this.shore, w = this.w, vx = this.vx, vz = this.vz;
+    if (this.riverU === null) {
+      if (P === null) return;
+      this.riverU = new Float32Array(N); this.riverV = new Float32Array(N);
+      this.riverD = new Float32Array(N).fill(1e9); this.riverS = new Float32Array(N);
+      this.riverCells = new Int32Array(N); this.riverCN = 0;
+    }
+    const U = this.riverU, V = this.riverV, D = this.riverD, S = this.riverS, nb = this.nb, B = BLOCK, list = this.riverCells;
+    // take the old current off (only drawn, so the water's own flow is kept)
+    for (let q = 0; q < this.riverCN; q++) {
+      const k = list[q];
+      vx[k] -= U[k]; vz[k] -= V[k]; U[k] = 0; V[k] = 0; D[k] = 1e9;
+      this.wdirty[((k / n / B) | 0) * nb + ((k % n) / B | 0)] = 1;
+    }
+    this.riverCN = 0; this.riverFlow = false;
+    if (P === null) return;
+    // each held water cell near the course (list): how far from it (D), how far along it (S), which way it runs (U, V)
+    let cn = 0;
+    const R = RIVER_REACH, H = this.size / 2, x0 = this.ox - H, z0 = this.oz - H;
+    let len = 0;
+    for (let q = 0; q + 1 < P.length; q++) {
+      const ax = P[q][0], az = P[q][1], ex = P[q + 1][0] - ax, ez = P[q + 1][1] - az, l = Math.hypot(ex, ez);
+      const s0 = len; len += l;
+      if (l <= 0) continue;
+      const i0 = Math.max(0, Math.floor((Math.min(ax, ax + ex) - R - x0) / dx)), i1 = Math.min(n - 1, Math.ceil((Math.max(ax, ax + ex) + R - x0) / dx));
+      const j0 = Math.max(0, Math.floor((Math.min(az, az + ez) - R - z0) / dx)), j1 = Math.min(n - 1, Math.ceil((Math.max(az, az + ez) + R - z0) / dx));
+      const tx = ex / l, tz = ez / l;
+      for (let j = j0; j <= j1; j++) for (let i = i0, k = j * n + i0; i <= i1; i++, k++) {
+        if (sh[k] !== 255 || w[k] <= 0) continue;
+        const px = x0 + (i + 0.5) * dx - ax, pz = z0 + (j + 0.5) * dx - az;
+        let t = (px * tx + pz * tz);
+        t = t < 0 ? 0 : t > l ? l : t;
+        const qx = px - tx * t, qz = pz - tz * t, d = Math.sqrt(qx * qx + qz * qz);
+        if (d < R && d < D[k]) { if (D[k] === 1e9) list[cn++] = k; D[k] = d; S[k] = s0 + t; U[k] = tx; V[k] = tz; }
+      }
+    }
+    // the flow through each stretch: how much water each RIVER_BIN of the course carries at a speed of depth^(2/3)
+    // (a stretch the window's edge cuts through is only partly here, so it takes the nearest whole stretch's)
+    const nbin = Math.ceil(len / RIVER_BIN) + 2, K = new Float64Array(nbin), K2 = new Float64Array(nbin), cut = new Uint8Array(nbin);
+    for (let q = 0; q < cn; q++) {
+      const k = list[q], c = Math.cbrt(w[k]), bn = (S[k] / RIVER_BIN) | 0, i = k % n, j = (k / n) | 0;
+      K[bn] += w[k] * c * c * dx * dx / RIVER_BIN;
+      if (i < 2 || j < 2 || i > n - 3 || j > n - 3) cut[bn] = 1;
+    }
+    for (let b = 0; b < nbin; b++) {
+      if (!cut[b]) continue;
+      for (let e = 1; e < 12; e++) {
+        if (b - e >= 0 && !cut[b - e] && K[b - e] > 0) { K[b] = K[b - e]; break; }
+        if (b + e < nbin && !cut[b + e] && K[b + e] > 0) { K[b] = K[b + e]; break; }
+      }
+    }
+    for (let b = 0; b < nbin; b++) K2[b] = (K[Math.max(0, b - 1)] + 2 * K[b] + K[Math.min(nbin - 1, b + 1)]) / 4;
+    this.riverCN = cn;
+    for (let q = 0; q < cn; q++) {
+      const k = list[q], kb = K2[(S[k] / RIVER_BIN) | 0];
+      const c = Math.cbrt(w[k]);
+      let sp = kb > 1e-6 ? RIVER_Q * c * c / kb : 0;
+      if (sp > RIVER_UMAX) sp = RIVER_UMAX;
+      sp *= Math.max(0, Math.min(1, S[k] / RIVER_FADE, (len - S[k]) / RIVER_FADE));
+      U[k] *= sp; V[k] *= sp;
+      if (sp > 0) { vx[k] += U[k]; vz[k] += V[k]; this.riverFlow = true; this.wdirty[((k / n / B) | 0) * nb + ((k % n) / B | 0)] = 1; }
+    }
   }
 
   // Which of the river's water is backed up behind a dam, every RIVER_EVERY frames while the water is awake: two floods
@@ -1509,10 +1652,12 @@ export class Sand {
     const n = this.n, nb = this.nb, B = BLOCK;
     const iS = (b % nb) * B, jS = ((b / nb) | 0) * B, iE = Math.min(n, iS + B), jE = Math.min(n, jS + B);
     const { ux, uz, fx, fz, vx, vz, sed, h } = this;
+    const rU = this.riverFlow ? this.riverU : null, rV = this.riverV;
     let changed = false, sand = false;
     for (let j = jS; j < jE; j++) for (let k = j * n + iS, ke = j * n + iE; k < ke; k++) {
       ux[k] = 0; uz[k] = 0; fx[k] = 0; fz[k] = 0;
-      if (vx[k] !== 0 || vz[k] !== 0) { vx[k] = 0; vz[k] = 0; changed = true; }
+      const has = rU !== null && this.w[k] > 0, bx = has ? rU[k] : 0, bz = has ? rV[k] : 0;
+      if (vx[k] !== bx || vz[k] !== bz) { vx[k] = bx; vz[k] = bz; changed = true; }
       if (sed[k] > 0) { h[k] += sed[k]; this.cover(k, this.sedMat[k], sed[k]); sed[k] = 0; sand = true; }
     }
     if (changed) this.wdirty[b] = 1;
@@ -1525,7 +1670,7 @@ export class Sand {
     prevR.fill(0);
     this.wake.fill(0);
     this.act.fill(0);
-    this.maxU = 0;
+    this.maxU = 0; this.maxUp[0] = this.maxUp[1] = 0;
     this.waterOn = false;
   }
 
@@ -1633,6 +1778,7 @@ export class Sand {
   resetWaterState() {
     const n = this.n, nb = this.nb, B = BLOCK, NB = nb * nb, w = this.w;
     for (const a of [this.ux, this.uz, this.fx, this.fz, this.vx, this.vz]) a.fill(0);
+    if (this.riverFlow) { this.vx.set(this.riverU); this.vz.set(this.riverV); }   // the river's drawn current stays
     this.wake.fill(0); this.prevR.fill(0); this.inR.fill(0); this.act.fill(0);
     this.blockW.fill(0); this.wetBlock.fill(0);
     this.pushN = 0;   // which river water is backed up is looked at again (stepRiver)
@@ -1648,6 +1794,8 @@ export class Sand {
     this.waterOn = t > 0;
     this.maxD = 0; this.maxU = 0;
     for (let k = 0; k < w.length; k++) if (w[k] > this.maxD) this.maxD = w[k];
+    this.maxDp[0] = this.maxDp[1] = this.maxD; this.maxUp[0] = this.maxUp[1] = 0;
+    this.bCalm.fill(0); this.bKeep.fill(0);
   }
 
   totalSand() { let s = 0; for (let k = 0; k < this.h.length; k++) s += this.h[k] + this.sed[k]; return s; }

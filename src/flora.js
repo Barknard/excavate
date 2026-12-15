@@ -235,7 +235,7 @@ export const FLORA_KINDS = Object.keys(KINDS);
 // spot's mix of areas, so the plants thin out and blend across the borders as the ground does.
 const GROW = [];
 GROW[B.MEADOW] = [['flowers', 0.11], ['pebbles', 0.025], ['bush', 0.025], ['leafy', 0.015]];
-GROW[B.FOREST] = [['pine', 0.4], ['leafy', 0.17], ['bush', 0.06], ['flowers', 0.015], ['pebbles', 0.015]];
+GROW[B.FOREST] = [['pine', 0.46], ['leafy', 0.2], ['bush', 0.06], ['flowers', 0.015], ['pebbles', 0.015]];
 GROW[B.JUNGLE] = [['bigtree', 0.26], ['leafy', 0.12], ['bush', 0.2], ['flowers', 0.03]];
 GROW[B.MOUNTAIN] = [['snowpine', 0.16], ['boulder', 0.05], ['pebbles', 0.04]];
 GROW[B.CANYON] = [['boulder', 0.07], ['pebbles', 0.04], ['cactus', 0.012]];
