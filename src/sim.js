@@ -28,6 +28,10 @@ export const BLOCK = 16;
 
 // The four kinds of ground. firm/grip are for the machines (see groundFeel); wetFirm/wetGrip when soaked.
 // Angles are resting angles in degrees: dry, at the dampest (mPeak moisture), fully soaked, and under standing water.
+// Those are for packed, undisturbed ground (trench walls, rolled roads, sandcastles), which holds steep faces.
+// loose: [dry, dampest, soaked] for freshly dumped or poured stuff, the real angle of repose of a heap: dry sand
+// about 34, damp sand about 44, soaked sand loses its grip and slumps flatter. A cell between loose and packed
+// (pack[]) holds an angle in between, so a dumped load slumps into a cone instead of standing as a tall dome.
 // Water soaking in (Eddie: "water penetration should vary based on compaction and material type"), per paced second
 // and slower where the ground is packed (PACK_SOAK): soak: how fast dry loose ground drinks a puddle (less and less as
 // it gets wet); hold: how much water (depth) it drinks before it is soaked through; drain: what still seeps on down
@@ -37,19 +41,19 @@ export const BLOCK = 16;
 // grain: size of its loose grains; col: terrain colours dry, damp, soaked; gcol: the same for loose grains and loads.
 export const GROUND = [
   { name: 'sand', firm: 0.35, grip: 0.7, wetFirm: 0.45, wetGrip: 0.75,
-    angDry: 38, angDamp: 68, mPeak: 0.55, angSoaked: 68, angSlurry: 14,
+    angDry: 38, angDamp: 68, mPeak: 0.55, angSoaked: 68, angSlurry: 14, loose: [34, 44, 30],
     soak: 0.012, hold: 0.05, drain: 0.003, dryRate: 1, erode: 1, grain: 1,
     col: ['#efd59c', '#c29c62', '#a17c4a'], gcol: ['#e3c487', '#b48f58', '#94703f'] },
   { name: 'soil', firm: 0.55, grip: 0.85, wetFirm: 0.45, wetGrip: 0.68,
-    angDry: 40, angDamp: 62, mPeak: 0.5, angSoaked: 55, angSlurry: 18,
+    angDry: 40, angDamp: 62, mPeak: 0.5, angSoaked: 55, angSlurry: 18, loose: [37, 45, 30],
     soak: 0.005, hold: 0.06, drain: 0.0008, dryRate: 0.55, erode: 0.75, grain: 1.05,
     col: ['#9a7150', '#76543a', '#5c412c'], gcol: ['#8c6546', '#6b4b33', '#533a27'] },
   { name: 'gravel', firm: 0.85, grip: 0.8, wetFirm: 0.85, wetGrip: 0.8,
-    angDry: 39, angDamp: 40, mPeak: 0.5, angSoaked: 40, angSlurry: 35,
+    angDry: 39, angDamp: 40, mPeak: 0.5, angSoaked: 40, angSlurry: 35, loose: [37, 39, 37],
     soak: 0.04, hold: 0.025, drain: 0.045, dryRate: 3, erode: 0.12, grain: 1.35,
     col: ['#b3aea4', '#94908a', '#7d7a75'], gcol: ['#a7a298', '#8a867f', '#75716b'] },
   { name: 'clay', firm: 0.6, grip: 0.9, wetFirm: 0.35, wetGrip: 0.45,
-    angDry: 44, angDamp: 77, mPeak: 0.5, angSoaked: 52, angSlurry: 30,
+    angDry: 44, angDamp: 77, mPeak: 0.5, angSoaked: 52, angSlurry: 30, loose: [40, 50, 28],
     soak: 0.0004, hold: 0.04, drain: 0, dryRate: 0.22, erode: 0.3, grain: 1.1,
     col: ['#dc9566', '#bf7346', '#a35e38'], gcol: ['#d08a5a', '#b26a40', '#97552f'] },
 ];
@@ -60,6 +64,9 @@ const G_TD = Float32Array.from(GROUND, (g) => rad(g.angDry));
 const G_TK = Float32Array.from(GROUND, (g) => rad(g.angDamp));
 const G_TS = Float32Array.from(GROUND, (g) => rad(g.angSoaked));
 const G_TL = Float32Array.from(GROUND, (g) => rad(g.angSlurry));
+const G_LD = Float32Array.from(GROUND, (g) => rad(g.loose[0]));
+const G_LK = Float32Array.from(GROUND, (g) => rad(g.loose[1]));
+const G_LS = Float32Array.from(GROUND, (g) => rad(g.loose[2]));
 const G_MP = Float32Array.from(GROUND, (g) => g.mPeak);
 const G_IMP = Float32Array.from(GROUND, (g) => 1 / g.mPeak);
 const G_IMQ = Float32Array.from(GROUND, (g) => 1 / (1 - g.mPeak));
@@ -114,6 +121,7 @@ const W_ERODE_MAX = 0.05;  // most sand height a cell can lose per second
 export const BED = 2.6;
 
 const TAN_DRY = Math.tan(38 * Math.PI / 180);   // dry sand: the steep end of real sand (30 to 40 degrees), so heaps stand tall
+const TAN_LOOSE = Math.tan(28 * Math.PI / 180) * 0.93; // the loosest any kind of ground stands with no water on it (loose soaked clay)
 const TAN_DAMP = Math.tan(68 * Math.PI / 180);  // damp sand, sandcastle walls
 const TAN_SLURRY = Math.tan(14 * Math.PI / 180); // sand under standing water
 
@@ -504,7 +512,7 @@ export class Sand {
     return got;
   }
 
-  // Add a soft mound of the given volume (cell-height units). mat (optional): the kind of ground it is made of;
+  // Add a heap of the given volume (cell-height units). mat (optional): the kind of ground it is made of;
   // it covers the cells where it lands (see cover). Without it the mound is more of the ground it lands on.
   addMound(x, z, r, vol, moist = 0, mat = -1) {
     if (vol <= 0) return;
@@ -517,7 +525,7 @@ export class Sand {
     let wsum = 0;
     for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
       const d = Math.hypot(i - ci, j - cj) / rc;
-      if (d < 1) wsum += (1 - d * d);
+      if (d < 1) wsum += (1 - d);
     }
     if (wsum <= 0) { // fall back to the nearest cell
       const k = this.idx(Math.round(Math.min(n - 1, Math.max(0, ci))), Math.round(Math.min(n - 1, Math.max(0, cj))));
@@ -529,7 +537,7 @@ export class Sand {
         const d = Math.hypot(i - ci, j - cj) / rc;
         if (d >= 1) continue;
         const k = j * n + i;
-        const a = vol * (1 - d * d) / wsum;
+        const a = vol * (1 - d) / wsum;   // a cone, the shape stuff takes as it pours down
         const h0 = this.h[k];
         this.m[k] = (this.m[k] * h0 + moist * a) / Math.max(1e-6, h0 + a);
         this.h[k] = h0 + a;
@@ -715,7 +723,7 @@ export class Sand {
 
   settle() {
     const n = this.n, B = BLOCK, nb = this.nb, h = this.h, m = this.m, w = this.w, dx = this.dx, mat = this.mat;
-    const under = this.under, fresh = this.fresh, top = this.top;
+    const under = this.under, fresh = this.fresh, top = this.top, pack = this.pack;
     const diag = dx * Math.SQRT2;
     const NI = [1, -1, 0, 0, 1, -1, 1, -1];
     const NJ = [0, 0, 1, -1, 1, 1, -1, -1];
@@ -749,12 +757,17 @@ export class Sand {
             lo = Math.min(h[k - 1], h[k + 1], h[kn], h[ks], h[kn - 1], h[kn + 1], h[ks - 1], h[ks + 1]);
             const drop = hk - lo - slack;
             if (drop < TAN_SLURRY * dx) continue;
-            if (drop < TAN_DRY * dx && w[k] < 0.03 && w[k - 1] < 0.03 && w[k + 1] < 0.03 && w[kn] < 0.03 && w[ks] < 0.03 &&
+            if (drop < TAN_LOOSE * dx && w[k] < 0.03 && w[k - 1] < 0.03 && w[k + 1] < 0.03 && w[kn] < 0.03 && w[ks] < 0.03 &&
               w[kn - 1] < 0.03 && w[kn + 1] < 0.03 && w[ks - 1] < 0.03 && w[ks + 1] < 0.03) continue;
           }
           let maxEx = 0, sumEx = 0, qMax = 0;
           // the sliding cell's kind of ground sets the resting angle (the same curve as restingTanG, inlined)
-          const g = mat[k], tD = G_TD[g], tK = G_TK[g], tS = G_TS[g], tL = G_TL[g], mP = G_MP[g], iP = G_IMP[g], iQ = G_IMQ[g];
+          // and how packed it is: loose heaps stand at their angle of repose, packed ground holds steeper faces
+          const g = mat[k], fp = pack[k] * (1 / 255), tL = G_TL[g], mP = G_MP[g], iP = G_IMP[g], iQ = G_IMQ[g];
+          // with a little randomness (real grains never all agree): it rounds what would be an eight-sided cone on this
+          // grid and roughens the flanks. Never below 0.93, so a heap still comes to rest.
+          const jit = 0.93 + Math.random() * 0.14;
+          const tD = (G_LD[g] + (G_TD[g] - G_LD[g]) * fp) * jit, tK = (G_LK[g] + (G_TK[g] - G_LK[g]) * fp) * jit, tS = (G_LS[g] + (G_TS[g] - G_LS[g]) * fp) * jit;
           for (let q = 0; q < 8; q++) {
             const i2 = i + NI[q], j2 = j + NJ[q];
             ex[q] = 0;
@@ -781,6 +794,8 @@ export class Sand {
             h[k2] = h2 + a;
             // what slides down covers what it lands on (see cover; a plain one-kind cell of the same kind needs nothing)
             if (mat[k2] !== gd) this.cover(k2, gd, a); else if (under[k2] !== gd) top[k2] += a;
+            // what slid down lies loose on top, so the heap's foot keeps spreading at the loose angle
+            const p2 = pack[k2]; if (p2) pack[k2] = a >= 0.033 ? 0 : p2 * (1 - a * 30);
           }
           h[k] = hk - amount;
           if (fresh[k] > 0) this.lose(k, amount);
