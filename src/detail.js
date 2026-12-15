@@ -124,7 +124,29 @@ function atlas() {
 export const tileRect = (name) => atlas().rect[name] || atlas().rect.white;
 
 let MAT = null;
-export function partMaterial() { return MAT || (MAT = toon(0xffffff, { vertexColors: true, map: atlas().tex })); }
+export function partMaterial() {
+  if (MAT) return MAT;
+  MAT = toon(0xffffff, { vertexColors: true, map: atlas().tex });
+  // merge.js puts pieces that take shadows and pieces that do not (receiveShadow false) into one mesh: a vertex with
+  // aNoShadow = 1 ignores the sun's shadow map. Meshes without the attribute read 0 and take shadows as before.
+  MAT.onBeforeCompile = (sh) => {
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute float aNoShadow;\nvarying float vNoShadow;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvNoShadow = aNoShadow;');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying float vNoShadow;')
+      .replace('#include <lights_fragment_begin>', ShaderChunkLights());
+  };
+  MAT.customProgramCacheKey = () => 'partNoShadow1';
+  return MAT;
+}
+let LIGHTS = null;
+function ShaderChunkLights() {
+  if (LIGHTS) return LIGHTS;
+  const src = THREE.ShaderChunk.lights_fragment_begin;
+  LIGHTS = src.split('( directLight.visible && receiveShadow )').join('( directLight.visible && receiveShadow && vNoShadow < 0.5 )');
+  return LIGHTS;
+}
 
 // glass you can see the driver through: a pale blue wash with two shine streaks
 let CLEAR = null;

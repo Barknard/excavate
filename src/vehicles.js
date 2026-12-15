@@ -45,6 +45,8 @@
 //  export SANDBOX_MACHINES, NEW_MACHINES (LogTruck, RockBreaker, Snowplow: made for the Nature Preserve)
 //  export findReceiver(fleet, x, z, reach = 1.4) -> a hauler whose bed is within reach of (x, z) and can take sand, or null
 //    (for the excavator: dump into a waiting truck instead of the sand)
+//  export mergeMachine(m): draws a machine's parts in a few draw calls (merge.js); createFleet does it for the whole
+//    fleet, the excavator and the crane included (m.merged). Parts, names and pivots stay as they were.
 //  An idle, empty dump truck drives over to wait beside a working wheel loader. It does the same for the excavator
 //  only when excavator.feedsTrucks is true (set that once the excavator's dump step uses findReceiver).
 //  command() returns false only while the machine is parked.
@@ -68,6 +70,7 @@ import { toon, addOutlineNormals, outlineMaterial, hazardTexture, grilleTexture,
 import { Beacon, mergeColored } from './beacon.js';
 import * as D from './detail.js';
 import * as FD from './fleetdetail.js';
+import { mergeRig } from './merge.js';
 import { routeSearch } from './nav.js';
 import { settle, settled, takenBy, overlapAt, blocked, traffic, bump, backOff, standOff, sideStep, clearOf, askAside, takeGiveWay, passGiveWay, standoff, moved as movedNow } from './contact.js';
 import { Ride, Heft, rut, wade, trackSag, sagAt, SAG_N } from './ride.js';
@@ -5186,5 +5189,14 @@ export function createFleet({ sand, audio, particles, terrain, fleet = [], dotTe
   for (const m of out) fleet.push(m);
   // the mixer starts with a drum of wet sand, taken thinly and evenly from the sand round its parking spot
   for (const mch of out) if (mch instanceof MixerTruck) mch.selfLoad(MIX_CAP * 0.75);
+  // every machine (the excavator and the crane too) drawn in a few draw calls (merge.js)
+  for (const m of fleet) if (m.root && !m.merged) m.merged = mergeMachine(m);
   return out;
+}
+
+// Merge a machine's parts into a few draw calls, each part still moving on its own (merge.js). Loads and the mixer's
+// pour colours change paint as they go, so they keep drawing on their own.
+export function mergeMachine(m) {
+  const M = mats(), own = new Set([m.loadMesh, m.hload, ...(m.looks || [])].filter(Boolean));
+  return mergeRig(m.root, { exclude: (o) => own.has(o) || o.material === M.sand || o.material === M.wet || (LOOKS && LOOKS.includes(o.material)) }) || true;
 }

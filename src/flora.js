@@ -9,11 +9,13 @@
 // nothing far off screen is drawn. Zoomed out, the small kinds go and the big ones swap to a plainer model with no
 // outline that shares the same instance buffer.
 //
-// Not knocked down yet (stage 3): every kind keeps its list of instances (items: x, z, y, s, yaw, chunk, alive), and
-// remove(kind, i) takes one away.
+// Stage 3 (fell.js knocks them down): every kind keeps its list of instances (items: x, z, y, y0, s, yaw, chunk,
+// alive), and remove(kind, i) takes one away. A plant whose ground is dug out from under it (or piled over a small one)
+// is reported to onGround(kind, i, how) while resit runs: 'under' (dug away) or 'over' (buried).
 //
 // API: new Flora(store, sand)   .group (add to the scene)   .update(view {x, z, r}, span) -> true when it redrew
 //      .resit()  sits the plants in the sim window back on its ground (after digging)   .stats   .remove(kind, i)
+//      .revive()  every plant back as the world made it   .kinds[name].mesh.geometry (fell.js draws a falling tree with it)
 import * as THREE from 'three';
 import { toon, OUTLINE_COLOR } from './toon.js';
 import { B, G, hash2 } from './biomes.js';
@@ -28,7 +30,7 @@ const SINK = 0.08;         // how far a plant sits into the ground (so it never 
 const VERT_PARS = 'attribute vec3 oNormal;\nattribute float aHull;\nvarying float vHull;\n';
 const FRAG_PARS = 'varying float vHull;\nuniform vec3 uInk;\n';
 let MAT = null;
-function material() {
+export function material() {
   if (MAT) return MAT;
   const m = toon(0xffffff, { vertexColors: true });
   const ink = new THREE.Color(OUTLINE_COLOR);
@@ -53,7 +55,7 @@ const cyl = (r0, r1, h, n = 6) => new THREE.CylinderGeometry(r0, r1, h, n);
 const cone = (r, h, n = 7) => new THREE.ConeGeometry(r, h, n);
 const rock = (r) => new THREE.DodecahedronGeometry(r, 0);
 
-class Kit {
+export class Kit {
   constructor() { this.pieces = []; }
   // o: { rx, ry, rz, s (number or [x, y, z]), ol (outline, default true) }
   add(geo, color, x = 0, y = 0, z = 0, o = {}) {
@@ -317,13 +319,13 @@ export class Flora {
     list.sort((a, b) => chunk(a) - chunk(b));
     const n = list.length, NC = NCX * NCZ;
     const items = {
-      n, x: new Float32Array(n), z: new Float32Array(n), y: new Float32Array(n), s: new Float32Array(n), yaw: new Float32Array(n),
+      n, x: new Float32Array(n), z: new Float32Array(n), y: new Float32Array(n), y0: new Float32Array(n), s: new Float32Array(n), yaw: new Float32Array(n),
       chunk: new Uint16Array(n), alive: new Uint8Array(n).fill(1),
     };
     const start = new Uint32Array(NC + 1);
     const mats = new Float32Array(n * 16), cols = new Float32Array(n * 3);
     list.forEach((p, i) => {
-      items.x[i] = p.x; items.z[i] = p.z; items.y[i] = p.y; items.s[i] = p.s; items.yaw[i] = p.yaw; items.chunk[i] = chunk(p);
+      items.x[i] = p.x; items.z[i] = p.z; items.y[i] = p.y; items.y0[i] = p.y; items.s[i] = p.s; items.yaw[i] = p.yaw; items.chunk[i] = chunk(p);
       start[items.chunk[i] + 1]++;
       cols.set(p.c, i * 3);
     });
@@ -374,9 +376,16 @@ export class Flora {
       for (const c of this.windowChunks()) {
         for (let i = k.start[c]; i < k.start[c + 1]; i++) {
           if (Math.abs(it.x[i] - s.ox) > half || Math.abs(it.z[i] - s.oz) > half) continue;
+          if (!it.alive[i]) continue;
           const y = s.heightAt(it.x[i], it.z[i]);
           if (Math.abs(y - it.y[i]) < 0.02) continue;
           it.y[i] = y; this.matrix(k, i); k.dirty = true; moved = true;
+          // dug out from under it, or (a small one) buried: fell.js decides what happens
+          if (this.onGround) {
+            const d = y - it.y0[i], sz = it.s[i];
+            if (d < -(k.small ? 0.12 : 0.5) * Math.max(0.7, sz)) this.onGround(name, i, 'under');
+            else if (k.small && d > 0.3) this.onGround(name, i, 'over');
+          }
         }
       }
     }
@@ -438,6 +447,15 @@ export class Flora {
     }
     this.stats.shown = shown; this.stats.drawCalls = calls; this.stats.copies++;
     return true;
+  }
+
+  // the world as new (the grown-ups' smooth button): every plant back where it grew
+  revive() {
+    for (const name of FLORA_KINDS) {
+      const k = this.kinds[name], it = k.items;
+      for (let i = 0; i < it.n; i++) { it.alive[i] = 1; if (it.y[i] !== it.y0[i]) { it.y[i] = it.y0[i]; this.matrix(k, i); } }
+      k.dirty = true;
+    }
   }
 
   // the instances by kind, for the grown-ups' numbers

@@ -15,6 +15,7 @@ import { SimWindow } from './simwindow.js';
 import { WindowTerrain, groundMaterials } from './windowterrain.js';
 import { FarTerrain } from './farterrain.js';
 import { Flora } from './flora.js';
+import { Destruction } from './fell.js';
 import { TRAY } from './tbicons.js';
 
 export const PRESERVE = typeof location !== 'undefined' && /[?&]preserve=1(&|$)/.test(location.search || '');
@@ -236,6 +237,7 @@ export class Preserve {
     busy = this.farGround(span > ICON_SPAN, slid) || busy;
     if (slid) this.floraDue = 1;
     if (this.floraDue && !slid && --this.floraDue === 0 && this.flora.resit()) busy = true;
+    if (this.fell && this.fell.update()) busy = true;   // trees tipping, logs and rocks (fell.js)
     if (!slid && this.flora.update(view, span)) busy = true;
     const ms = now() - t0;
     this.stats.frames++; this.stats.ms += ms; this.stats.maxMs = Math.max(this.stats.maxMs, ms);
@@ -309,6 +311,14 @@ export class Preserve {
     this.win.loadAll();
     this.terrain.clearMarks();
     this.floraDue = 1;
+    if (this.fell) { this.fell.reset(); this.flora.revive(); }
+  }
+
+  // stage 3 (main.js, once the extras exist): trees tip over into logs, rocks crack, and the props everyone lifts and
+  // breaks are the sandbox's toys and the preserve's logs and rocks together (fell.js)
+  addDestruction({ scene, extras, particles, audio }) {
+    this.fell = new Destruction({ sand: this.sand, store: this.store, flora: this.flora, fleet: this.fleet, extras, particles, audio, scene });
+    return this.fell;
   }
 
   // the small animals (animals.js, loaded by main.js), each kind in the heart of its own area. They wander there and

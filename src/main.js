@@ -80,6 +80,7 @@ daylight.sessionLength = store.data.minutes * 60;
 const extras = new Extras({ sand, fleet, particles, audio, daylight, view: viewInfo, asleep: () => input.asleep });
 extras.load(savedSand ? store.data.extras : null);
 crane.props = extras;   // the rocks, sticks and toys it can hook on to
+if (preserve) preserve.addDestruction({ scene, extras, particles, audio });   // the preserve: trees tip into logs, rocks crack (fell.js)
 // quick build: a picked scene (lake, road, hill, ...) is laid out in front of the camera and the fleet builds it (build.js)
 const builder = new Builder({ sand, extras, fleet, audio, depth: DEPTH, camera, canvas });
 scene.add(builder.group);

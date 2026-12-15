@@ -122,6 +122,7 @@ const W_THIN = 5;          // extra drag on thin sheets (fading out by W_STICK_D
 const W_SOAK_KEEP = 4e-5;  // water soaking in per wet cell per frame that keeps a block going until it has soaked in
 const PACK_SOAK = 0.75;    // fully packed ground drinks this much slower (1 - PACK_SOAK of the loose rate)
 const PACK_MID = 128;      // a fresh sandbox is half packed (pack[] is 0 loose .. 255 rolled hard)
+const ROCK_CUT = 0.22;     // the preserve's rock: a bite into it takes this share of what it would take of loose ground
 // the beach (see makeBeach): the sea strip holds its water level, topped up gently when water runs off along a trench
 const SEA_TOL = 0.003;     // the sea is topped up only when it has dropped more than this (so it can sleep)
 const SEA_RATE = 0.06;     // how fast a low sea cell is topped up (depth per paced second): calm, not a flood
@@ -497,6 +498,7 @@ export class Sand {
     const rc = r / this.dx;
     const i0 = Math.max(0, Math.floor(ci - rc)), i1 = Math.min(n - 1, Math.ceil(ci + rc));
     const j0 = Math.max(0, Math.floor(cj - rc)), j1 = Math.min(n - 1, Math.ceil(cj + rc));
+    const rock = this.rock;
     let want = 0;
     for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
       const d = Math.hypot(i - ci, j - cj) / rc;
@@ -516,12 +518,18 @@ export class Sand {
       const c = cutY + (1 - Math.cos(Math.min(1, d) * Math.PI / 2)) * r * 0.5;
       const k = j * n + i;
       if (this.h[k] > c) {
-        const take = (this.h[k] - Math.max(0, c)) * f;
+        let take = (this.h[k] - Math.max(0, c)) * f, hard = 0;
+        // the preserve's rock: the part of the bite below the rock's top comes away slowly, and broken loose it is gravel
+        if (rock !== null && this.h[k] - take < rock[k]) {
+          const soft = Math.max(0, this.h[k] - rock[k]);
+          hard = (take - soft) * ROCK_CUT;
+          take = soft + hard;
+        }
         this.h[k] -= take;
         got += take;
         mo += take * this.m[k];
         // what the bite takes: the top layer first, then what lies under it
-        this.biteKinds(k, take, gs);
+        if (hard > 0) { gs[2] += hard; this.biteKinds(k, take - hard, gs); } else this.biteKinds(k, take, gs);
         this.lose(k, take);
         // dug ground is loose: a bite of 0.02 or more leaves it fully loose
         const p = this.pack[k];
@@ -639,8 +647,20 @@ export class Sand {
     // pressing packs the ground too: the roller's drum (strength 0.35) rolls it hard, tracks and the dozer and
     // grader's wheels (0.05 to 0.1) pack it only a little past a fresh sandbox's middling
     const pk = this.pack, tgt = Math.min(255, (0.4 + strength * 2) * 255), rate = Math.min(1, strength * 0.8);
+    // the preserve's rock: tracks do not wear it down, so the low cells get only what the others could give
+    const rock = this.rock;
+    let give = 1;
+    if (rock !== null) {
+      let neg = 0, pos = 0;
+      for (const k of cells) {
+        const d = (mean - this.h[k]) * strength;
+        if (d > 0) pos += d; else neg -= Math.max(d, Math.min(0, rock[k] - this.h[k]));
+      }
+      if (pos > neg) give = neg / pos;
+    }
     for (const k of cells) {
-      const d = (mean - this.h[k]) * strength;
+      let d = (mean - this.h[k]) * strength;
+      if (rock !== null) d = d < 0 ? Math.max(d, Math.min(0, rock[k] - this.h[k])) : d * give;
       this.h[k] += d;
       if (d > 0) this.cover(k, this.mat[k], d); else if (d < 0) this.lose(k, -d);
       const p = pk[k];

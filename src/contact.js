@@ -57,6 +57,7 @@ const PROPS = { boulder: [[0, 0.72]], boulder2: [[0, 0.66]], log: [[-0.36, 0.3],
 
 let FRAME = 1, lastTime = NaN;
 export const hit = { who: null, depth: 0 };
+export const frameNo = () => FRAME;   // the contact frame (bumped once a frame by settle)
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 
@@ -123,17 +124,19 @@ function props(fleet) {
   propList.length = 0;
   let ex = fleet._props;
   if (ex === undefined) { const cr = fleet.find((m) => m.kind === 'crane'); ex = cr ? cr.props : undefined; if (ex) fleet._props = ex; }
+  if (fleet.obstacles) fleet.obstacles(propList);   // the Nature Preserve: standing trees and boulders near the machines
   if (!ex || !ex.toys) return propList;
   for (const t of ex.toys) {
-    const P = PROPS[t.k];
-    if (!P || t.st !== 'out') continue;
-    const o = t._ob || (t._ob = { prop: true, fixed: true, kind: t.k, root: { position: { x: 0, z: 0 } }, heading: 0, radius: 0.8, w: [] });
+    const P = t.discs || PROPS[t.k];   // a prop may carry its own discs (the preserve's boulders come in many sizes)
+    if (!P || t.st !== 'out' || t.soft) continue;
+    const o = t._ob || (t._ob = { prop: true, fixed: true, kind: t.k, toy: t, root: { position: { x: 0, z: 0 } }, heading: 0, radius: 0.8, w: [] });
     o.root.position.x = t.x; o.root.position.z = t.z;
     const cx = Math.cos(t.yaw), sx = -Math.sin(t.yaw);   // the prop's own x axis on the ground
-    let k = 0;
-    for (const [a, r] of P) { o.w[k++] = t.x + cx * a; o.w[k++] = t.z + sx * a; o.w[k++] = r; }
+    let k = 0, ext = 0;
+    for (const [a, r] of P) { o.w[k++] = t.x + cx * a; o.w[k++] = t.z + sx * a; o.w[k++] = r; ext = Math.max(ext, Math.abs(a) + r); }
     o.w.length = k;
     o.radius = P.length > 1 ? 0.7 : P[0][1];
+    o.ext = Math.max(1, ext);
     propList.push(o);
   }
   return propList;
@@ -162,7 +165,7 @@ export function overlapAt(m, x, z, h, gap = 0, toolsOf = true) {
     if (s > 0) { sum += s; if (s > best) { best = s; who = o; } }
   }
   for (const o of props(fleet)) {
-    const op = o.root.position, lim = R + 1 + gap, dx = op.x - x, dz = op.z - z;
+    const op = o.root.position, lim = R + (o.ext || 1) + gap, dx = op.x - x, dz = op.z - z;
     if (dx > lim || dx < -lim || dz > lim || dz < -lim) continue;
     let s = 0;
     for (let i = 0; i < n; i += 3) for (let j = 0; j < o.w.length; j += 3) {
@@ -183,6 +186,7 @@ export function blocked(m, nx, nz, nh) {
   const next = overlapAt(m, nx, nz, nh, GAP);
   if (next <= now + 1e-5) return false;
   const who = hit.who;
+  if (who && who.prop) { who.pressM = m; who.pressF = FRAME; }   // pressed on this frame (the preserve tips trees, cracks rocks)
   const dx = nx - p.x, dz = nz - p.z;
   if (dx * dx + dz * dz < 1e-6 && next <= TURN_TOL) return false;   // turning on the spot beside something
   m.blocker = who;
@@ -232,7 +236,7 @@ function ahead(m, dir, kap) {
     const op = o.root.position, Fo = feet(o), lim = R + o._reach;
     if (Math.abs(op.x - p.x) < lim && Math.abs(op.z - p.z) < lim) { near = true; break; }
   }
-  if (!near) for (const o of props(m.fleet)) { const op = o.root.position; if (Math.abs(op.x - p.x) < R + 1 && Math.abs(op.z - p.z) < R + 1) { near = true; break; } }
+  if (!near) for (const o of props(m.fleet)) { const op = o.root.position, e = R + (o.ext || 1); if (Math.abs(op.x - p.x) < e && Math.abs(op.z - p.z) < e) { near = true; break; } }
   if (!near) return null;
   const base = overlapAt(m, p.x, p.z, h, 0.12);
   for (const s of [0.45, 0.9, 1.5, LOOK]) {
@@ -410,7 +414,7 @@ export function bump(m, o, speed, time) {
   if (!o.prop && !o.fixed) kick(o, x, z, s * 0.7);
   const sand = m.sand, P = m.particles;
   if (P && P.dust && sand) P.dust({ x, y: (sand.inside(x, z) ? sand.heightAt(x, z) : 0) + 0.1, z }, 2 + ((s * 3) | 0));
-  if (m.audio && typeof m.audio.bonk === 'function' && now - soundAt > 0.3) { soundAt = now; m.audio.bonk(s, o.prop ? 0.75 : 1); }
+  if (m.audio && typeof m.audio.bonk === 'function' && now - soundAt > 0.3 && !o.tree) { soundAt = now; m.audio.bonk(s, o.prop ? 0.75 : 1); }
 }
 
 // ------------------------------------------------------------------ pushing apart, once a frame
@@ -442,7 +446,7 @@ export function settle(fleet, time, dt) {
           if (dx > lim || dx < -lim || dz > lim || dz < -lim || dx * dx + dz * dz > lim * lim) continue;
           nb = place(Fb, bp.x, bp.z, b.heading || 0, WB, 0, b.nBody);
         }
-        if (b.prop) { const lim = a._bodyR + 1, dx = bp.x - ap.x, dz = bp.z - ap.z; if (dx > lim || dx < -lim || dz > lim || dz < -lim) continue; }
+        if (b.prop) { const lim = a._bodyR + (b.ext || 1), dx = bp.x - ap.x, dz = bp.z - ap.z; if (dx > lim || dx < -lim || dz > lim || dz < -lim) continue; }
         const na = place(Fa, ap.x, ap.z, a.heading || 0, WA, 0, a.nBody);
         // the deepest pair says how far; all of them together say which way
         let deep = 0, vx = 0, vz = 0;

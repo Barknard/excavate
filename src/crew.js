@@ -11,7 +11,8 @@
 //    stops). When everything is still they finish their step and stand, and update() returns false, so the picture
 //    can go quiet and the battery rests. A tap still gets a wave.
 //
-// Cheap: each worker is five rigid parts (body, two legs, two arms) of one vertex-coloured mesh plus outline each, the
+// Cheap: each worker is five rigid parts (body, two legs, two arms) of one vertex-coloured mesh plus outline each, and
+// all four are then drawn as one mesh, one outline and one shadow (merge.js; each part still swings on its own). The
 // walk is the legs and arms swinging, and the thinking is a few height samples and a short loop over the machines'
 // footprint discs a frame. Off screen they are frustum-culled.
 //
@@ -21,6 +22,7 @@
 import * as THREE from 'three';
 import { toon, addOutlineNormals, outlineMaterial } from './toon.js';
 import { mergeColored } from './beacon.js';
+import { mergeRig } from './merge.js';
 
 const AZ = Math.PI / 4;
 const TO_CAM = [Math.sin(AZ), Math.cos(AZ)];      // on the ground, toward the viewer
@@ -132,6 +134,7 @@ export class Crew {
         write: 0, swing: 0, faceCam: 0,
       };
     });
+    mergeRig(this.group);   // all four drawn in one mesh and one outline, each arm and leg still swinging (merge.js)
     this.feet = new Float32Array(4 * 48); this.nFeet = 0;   // x, z, r, machine index
     this.vel = new Map();                                     // machine -> { x, z, vx, vz }
     this.velT = 0;
