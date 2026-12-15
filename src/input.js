@@ -97,7 +97,7 @@ export class Input {
     this.ray.setFromCamera(this.v2, this.camera);
     const o = this.ray.ray.origin, d = this.ray.ray.direction;
     // march down the ray from just above the tallest sand until it goes under the surface
-    const yTop = 12.0;
+    const yTop = this.sand.yTop || 12.0;   // yTop: the preserve's tallest ground (sim.js leaves it unset)
     if (d.y >= -1e-4) return null;
     let t = (o.y - yTop) / -d.y;
     const tEnd = (o.y + 0.1) / -d.y;
@@ -106,12 +106,12 @@ export class Input {
     let prevT = t;
     for (; t <= tEnd; t += step) {
       p.copy(o).addScaledVector(d, t);
-      const g = this.sand.inside(p.x, p.z) ? this.sand.heightAt(p.x, p.z) : 0;
+      const g = this.sand.inside(p.x, p.z) || this.sand.far ? this.sand.heightAt(p.x, p.z) : 0;   // far: the preserve's ground beyond the box
       if (p.y <= g) {
         let a = prevT, b = t;
         for (let k = 0; k < 6; k++) {
           const m = (a + b) / 2; p.copy(o).addScaledVector(d, m);
-          const gm = this.sand.inside(p.x, p.z) ? this.sand.heightAt(p.x, p.z) : 0;
+          const gm = this.sand.inside(p.x, p.z) || this.sand.far ? this.sand.heightAt(p.x, p.z) : 0;
           if (p.y <= gm) b = m; else a = m;
         }
         p.copy(o).addScaledVector(d, b);

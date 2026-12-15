@@ -624,7 +624,7 @@ export class Excavator {
 
   clampInside(world) {
     const p = world.clone();
-    const m = 0.3, s = this.sand.size / 2 - m;
+    const m = 0.3, s = (this.sand.bound ?? this.sand.size / 2) - m;
     p.x = Math.max(-s, Math.min(s, p.x)); p.z = Math.max(-s, Math.min(s, p.z));
     return p;
   }
@@ -682,7 +682,7 @@ export class Excavator {
     this.cancelOrders(); this.parkWanted = false;
     if (this.state === 'asleep' || this.state === 'sleeping' || this.state === 'waking') return;
     if (this.load > 1e-6) {
-      const lip = this.pointOnBucket(TEETH), lim = this.sand.size / 2 - 0.4;
+      const lip = this.pointOnBucket(TEETH), lim = (this.sand.bound ?? this.sand.size / 2) - 0.4;
       this.sand.addMound(Math.max(-lim, Math.min(lim, lip.x)), Math.max(-lim, Math.min(lim, lip.z)), 0.75, this.load, this.loadMoist, this.loadMat);
       this.load = 0;
     }
@@ -759,7 +759,7 @@ export class Excavator {
     if (d > 2.2 && d < 4.5) { this.arriveDig(); return; }
     dx /= d || 1; dz /= d || 1;
     let mx = p.x - dx * want, mz = p.z - dz * want;
-    const lim = this.sand.size / 2 - 1.75;
+    const lim = (this.sand.bound ?? this.sand.size / 2) - 1.75;
     mx = Math.max(-lim, Math.min(lim, mx)); mz = Math.max(-lim, Math.min(lim, mz));
     const spot = { x: mx, z: mz };
     clearOfFixed(this.fleet, this, spot, 2.1);   // never stand on the crane's footing
@@ -1055,7 +1055,7 @@ export class Excavator {
   }
   // a waypoint beside what is in the way, round the side nearer the goal
   detourAround(o, g) {
-    const pos = this.root.position, op = o.root.position, lim = this.sand.size / 2 - 2;
+    const pos = this.root.position, op = o.root.position, lim = (this.sand.bound ?? this.sand.size / 2) - 2;
     let ax = op.x - pos.x, az = op.z - pos.z;
     const d = Math.hypot(ax, az) || 1; ax /= d; az /= d;
     const off = (o.radius ?? 1.9) + 2.2;
@@ -1197,7 +1197,7 @@ export class Excavator {
           const lip = this.pointOnBucket(TEETH);
           const c = this.pointOnBucket(CUTTER);
           const gx = (lip.x + c.x) / 2, gz = (lip.z + c.z) / 2;
-          const lim = this.sand.size / 2 - 0.4;
+          const lim = (this.sand.bound ?? this.sand.size / 2) - 0.4;
           const tr = this.dump.truck;
           const took = tr && tr.canReceive() ? tr.receive(out, this.loadMoist, this.loadMat) : 0;
           if (out - took > 1e-6) {
@@ -1228,7 +1228,7 @@ export class Excavator {
       if (this.phase === 5) this.audio.clunk(0.35);
       if (this.phase === 6 && this.load > 0) { // whatever is left falls out now
         const lip = this.pointOnBucket(TEETH);
-        const lim = this.sand.size / 2 - 0.4;
+        const lim = (this.sand.bound ?? this.sand.size / 2) - 0.4;
         const tr = this.dump.truck;
         if (tr && tr.canReceive()) this.load -= tr.receive(this.load, this.loadMoist, this.loadMat);
         if (this.load > 1e-6) this.sand.addMound(Math.max(-lim, Math.min(lim, lip.x)), Math.max(-lim, Math.min(lim, lip.z)), 0.75, this.load, this.loadMoist, this.loadMat);

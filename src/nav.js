@@ -102,12 +102,14 @@ export function* routeSearch(m, goal, opts = {}) {
     return c;
   };
 
-  const N = Math.ceil((2 * lim + 2) / CELL), size = N * N * NH * 2;
+  // the table of tried spots covers the sandbox; on the preserve's big map (lim over 34) it covers 34 units round the start
+  const L = Math.min(lim, 34), cx = lim > 34 ? Math.round(p.x) : 0, cz = lim > 34 ? Math.round(p.z) : 0;
+  const N = Math.ceil((2 * L + 2) / CELL), size = N * N * NH * 2;
   if (!seen || seenSize < size) { seen = new Uint32Array(size); seenSize = size; stamp = 1; }
   if (++stamp > 0xfffffff0) { seen.fill(0); stamp = 1; }
   const key = (x, z, h, dir) => {
-    const i = Math.min(N - 1, Math.max(0, Math.floor((x + lim + 1) / CELL)));
-    const j = Math.min(N - 1, Math.max(0, Math.floor((z + lim + 1) / CELL)));
+    const i = Math.min(N - 1, Math.max(0, Math.floor((x - cx + L + 1) / CELL)));
+    const j = Math.min(N - 1, Math.max(0, Math.floor((z - cz + L + 1) / CELL)));
     const a = ((Math.round(h / TAU * NH) % NH) + NH) % NH;
     return (((i * N + j) * NH + a) << 1) | (dir > 0 ? 1 : 0);
   };

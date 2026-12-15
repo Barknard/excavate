@@ -12,7 +12,7 @@
 //   hook   the tower crane hooks something on, drop: it lets it down (the radio man on the ground answers when near)
 //   check  nobody has said anything for a while and two machines are busy: an ambient check-in
 //
-// Calm by design: at most one exchange every 8 to 15 s across the whole site, quieter than the machines, nothing while
+// Calm by design: at most one exchange every 4 to 8 s across the whole site, quieter than the machines, nothing while
 // the day has not started, after sunset, with the sound off, the phone upright, or when nobody is working, and only
 // when one of the two is on screen. An event that comes while the radio is busy waits a few seconds at most, then
 // lapses. Costs nothing per frame when quiet: a check a few times a second, and two small DOM bubbles moved only while
@@ -26,9 +26,10 @@ import * as THREE from 'three';
 const VOICE = {
   excavator: 1.0, crane: 0.92, bulldozer: 0.8, grader: 1.06, loader: 0.9, skidsteer: 1.38, backhoe: 1.16,
   dumptruck: 0.76, mixer: 0.86, watertruck: 1.0, roller: 1.24, worker: 1.3,
+  logtruck: 0.82, rockbreaker: 1.2, snowplow: 0.9,
 };
-const GAP = [8, 15];          // seconds of quiet after an exchange, across the whole site
-const AMBIENT = [24, 40];     // a check-in when nobody has said anything for this long
+const GAP = [4, 8];           // seconds of quiet after an exchange, across the whole site
+const AMBIENT = [9, 15];      // a check-in when nobody has said anything for this long
 const WAIT = 5;               // how long an event may wait for the radio to be free (a call for help: longer,
 const WAIT_CALL = 10;         // the friend is still on its way over)
 const HAULERS = ['dumptruck', 'mixer'];
@@ -44,9 +45,10 @@ const working = (m) => up(m) && m.kind !== 'worker' && !!m.root.userData.busy &&
 const TALK = {
   call: ['sand', 'ask', 5, 7], bye: ['wave', 'tell', 4, 5], load: ['scoop', 'tell', 3, 5], full: ['truck', 'tell', 5, 7],
   dump: ['pile', 'tell', 4, 6], hook: ['hook', 'tell', 4, 6], drop: ['down', 'tell', 4, 5], check: ['ask', 'ask', 4, 6],
+  go: ['truck', 'tell', 3, 5],
 };
 // which talk wins the waiting slot when two come close together
-const RANK = { call: 5, full: 4, hook: 3, drop: 3, dump: 3, bye: 2, load: 1, check: 0 };
+const RANK = { call: 5, full: 4, hook: 3, drop: 3, dump: 3, bye: 2, go: 2, load: 1, check: 0 };
 
 // ------------------------------------------------------------------ the bubble
 const CSS = `
@@ -171,7 +173,10 @@ export class Radio {
     for (const m of this.fleet) {
       let s = this.seen.get(m);
       const load = m.load || 0, tilt = m.tilt || 0, held = m.held || null;
-      if (!s) { s = { load, tilt, held }; this.seen.set(m, s); continue; }
+      const job = m.kind !== 'worker' && up(m) && (!!m.target || !!(m.orders && m.orders.length));
+      if (!s) { s = { load, tilt, held, job }; this.seen.set(m, s); continue; }
+      if (job && !s.job && m.root.userData.busy) { const b = this.partnerFor(m); if (b) this.event('go', m, b); }   // just got a job: "on my way"
+      s.job = job;
       if (HAULERS.includes(m.kind) && m.capacity && up(m)) {
         const cap = m.capacity, giver = this.giverFor(m);
         if (giver && load >= cap * 0.85 && s.load < cap * 0.85 && m.kind === 'dumptruck') this.event('full', m, giver);
@@ -188,18 +193,24 @@ export class Radio {
     if (!this.talk && !this.pending && this.time - this.quietSince > this.ambient && this.time >= this.next) {
       this.ambient = rnd(...AMBIENT);
       this.quietSince = this.time;
-      const busy = this.fleet.filter((m) => working(m) && this.onScreen(m));
+      // any busy machine will do, one on screen first; it checks in with the radio man or whoever is nearest
+      const busy = this.fleet.filter((m) => working(m));
+      const seen = busy.filter((m) => this.onScreen(m));
+      const pool = seen.length ? seen : busy;
       const w = this.crew && this.crew.walkie ? this.crew.walkie() : null;
-      if (w && busy.length && this.onScreen(w) && Math.random() < 0.4) this.event('check', w, busy[(Math.random() * busy.length) | 0]);
-      else if (busy.length >= 2) {
-        const a = busy[(Math.random() * busy.length) | 0];
-        let b = null, bd = Infinity;
-        for (const m of this.fleet) {
-          if (m === a || !working(m)) continue;
-          const d = a.root.position.distanceTo(m.root.position);
-          if (d < bd) { bd = d; b = m; }
+      if (pool.length) {
+        const a = pool[(Math.random() * pool.length) | 0];
+        if (w && Math.random() < 0.45) this.event('check', w, a);
+        else {
+          let b = null, bd = Infinity;
+          for (const m of this.fleet) {
+            if (m === a || !up(m) || m.kind === 'worker') continue;
+            const d = a.root.position.distanceTo(m.root.position);
+            if (d < bd) { bd = d; b = m; }
+          }
+          if (b && bd < 45) this.event('check', a, b);
+          else if (w) this.event('check', w, a);
         }
-        if (b && bd < 30) this.event('check', a, b);
       }
     }
   }

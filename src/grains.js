@@ -71,8 +71,8 @@ export class Grains {
   // put sand back softly: a wide, low patch, so a grain's worth of sand never makes a spike
   deposit(x, z, vol, moist, mat = -1) {
     if (!(vol > 0)) return;
-    const s = this.sand, lim = s.size / 2 - 0.05;
-    x = Math.max(-lim, Math.min(lim, x)); z = Math.max(-lim, Math.min(lim, z));
+    const s = this.sand, lim = s.size / 2 - 0.05, ox = s.ox || 0, oz = s.oz || 0;   // ox, oz: the box's middle (sim.js)
+    x = ox + Math.max(-lim, Math.min(lim, x - ox)); z = oz + Math.max(-lim, Math.min(lim, z - oz));
     const rc = Math.sqrt(vol / (Math.PI * 0.02));          // cells: peak height about 0.04
     s.addMound(x, z, Math.min(0.7, Math.max(1.5, rc) * s.dx), vol, moist, mat);
   }
@@ -191,7 +191,7 @@ export class Grains {
       s.slideN = 0;
     }
     if (!this.alive) { if (this.mesh.count) { this.mesh.count = 0; } return false; }
-    const P = this.p, V = this.v, lim = s.size / 2 - 0.05, e = s.dx * 1.5;
+    const P = this.p, V = this.v, lim = s.size / 2 - 0.05, e = s.dx * 1.5, ox = s.ox || 0, oz = s.oz || 0;
     let hi = -1;
     for (let i = 0; i <= this.hi; i++) {
       const st = this.st[i];
@@ -203,8 +203,8 @@ export class Grains {
         V[i3 + 1] -= GRAV * dt;
         x += V[i3] * dt; y += V[i3 + 1] * dt; z += V[i3 + 2] * dt;
         // the sandbox walls: bounce back in
-        if (x < -lim) { x = -lim; V[i3] = Math.abs(V[i3]) * 0.3; } else if (x > lim) { x = lim; V[i3] = -Math.abs(V[i3]) * 0.3; }
-        if (z < -lim) { z = -lim; V[i3 + 2] = Math.abs(V[i3 + 2]) * 0.3; } else if (z > lim) { z = lim; V[i3 + 2] = -Math.abs(V[i3 + 2]) * 0.3; }
+        if (x < ox - lim) { x = ox - lim; V[i3] = Math.abs(V[i3]) * 0.3; } else if (x > ox + lim) { x = ox + lim; V[i3] = -Math.abs(V[i3]) * 0.3; }
+        if (z < oz - lim) { z = oz - lim; V[i3 + 2] = Math.abs(V[i3 + 2]) * 0.3; } else if (z > oz + lim) { z = oz + lim; V[i3 + 2] = -Math.abs(V[i3 + 2]) * 0.3; }
         this.ang[i] += this.spin[i] * dt;
         const g = s.heightAt(x, z);
         if (y - this.r[i] * 0.6 < g) {

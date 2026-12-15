@@ -6,10 +6,10 @@
 //  fields
 //    root      THREE.Group, add it to the scene
 //    kind      'bulldozer' | 'grader' | 'loader' | 'skidsteer' | 'backhoe' | 'dumptruck' | 'mixer' | 'roller' | 'watertruck'
-//              | 'flatbed'
+//              | 'flatbed' | 'logtruck' | 'rockbreaker' | 'snowplow' (the last three: the Nature Preserve's machines)
 //    label     'Bulldozer', 'Motor Grader', 'Wheel Loader', 'Skid Steer', 'Backhoe', 'Dump Truck', 'Cement Mixer',
-//              'Road Roller', 'Water Truck', 'Flatbed Truck'
-//    action    'push' | 'grade' | 'scoop' | 'dig' | 'haul' | 'pour' | 'roll' | 'spray' | 'carry'
+//              'Road Roller', 'Water Truck', 'Flatbed Truck', 'Log Truck', 'Rock Breaker', 'Snowplow'
+//    action    'push' | 'grade' | 'scoop' | 'dig' | 'haul' | 'pour' | 'roll' | 'spray' | 'carry' | 'logs' | 'break' | 'plow'
 //    state     'asleep' | 'waking' | 'ready' | 'working' | 'driving' | 'sleeping' | 'parking'
 //    heading   radians (forward = (sin h, cos h) on x,z)
 //    target    the order being worked on (THREE.Vector3) or null
@@ -40,7 +40,9 @@
 //    cancelOrders(), park(), unpark()
 //    haulers (DumpTruck, MixerTruck): canReceive(), bedWorld() -> THREE.Vector3, receive(vol, moist, mat) -> volume taken
 //      (mat: the kind of ground poured in, 0 sand, 1 soil, 2 gravel, 3 clay; a load is the kind most of it is, in loadMat)
-//  export createFleet({ sand, audio, particles, terrain, fleet, dotTexture, around: { x, z } }) -> [nine machines]
+//  export createFleet({ sand, audio, particles, terrain, fleet, dotTexture, around: { x, z }, kinds }) -> the machines
+//    made (kinds: the classes to make; default SANDBOX_MACHINES, plus NEW_MACHINES with ?preserve=1 or ?newmachines=1)
+//  export SANDBOX_MACHINES, NEW_MACHINES (LogTruck, RockBreaker, Snowplow: made for the Nature Preserve)
 //  export findReceiver(fleet, x, z, reach = 1.4) -> a hauler whose bed is within reach of (x, z) and can take sand, or null
 //    (for the excavator: dump into a waiting truck instead of the sand)
 //  An idle, empty dump truck drives over to wait beside a working wheel loader. It does the same for the excavator
@@ -55,7 +57,8 @@
 // ======================================================================================================================
 //
 // All sand edits are mass-conserving: sand is taken with sand.cutBelow and put back with sand.addMound (or evened out
-// with flattenRect). The only thing added from nowhere is the water truck's water (sand.addWater).
+// with flattenRect). The only thing added from nowhere is the water truck's water (sand.addWater), and the gravel a
+// rock breaker leaves where it broke a rock up (the rock prop goes, a thin patch of gravel ground is what is left).
 import * as THREE from 'three';
 import { GROUND } from './sim.js';
 import { toon, addOutlineNormals, outlineMaterial, hazardTexture, grilleTexture, glassTexture } from './toon.js';
@@ -372,6 +375,9 @@ const HEFT = {
   mixer: { mass: 1.35, load: 0.7, spread: 1.15, bounce: 0.95, lean: 0.13, freq: 2.6, damp: 0.3, ruts: true },
   watertruck: { mass: 1.15, load: 0.75, spread: 1.15, bounce: 1.0, lean: 0.13, freq: 2.6, damp: 0.3, ruts: true, slosh: 1 },
   flatbed: { mass: 1.05, load: 0.6, spread: 1.15, bounce: 1.05, lean: 0.13, freq: 2.7, damp: 0.28, ruts: true },
+  logtruck: { mass: 1.15, load: 0.7, spread: 1.15, bounce: 1.05, lean: 0.13, freq: 2.7, damp: 0.28, ruts: true },
+  rockbreaker: { mass: 1.1, spread: 2.0, track: true, bounce: 0.35, lean: 0.04, freq: 2.4, damp: 0.45 },
+  snowplow: { mass: 1.2, spread: 1.15, bounce: 1.0, lean: 0.13, freq: 2.6, damp: 0.3, ruts: true },
   roller: { mass: 1.9, spread: 1.5, bounce: 0.25, lean: 0.04, freq: 2.3, damp: 0.75 },
 };
 
@@ -405,7 +411,7 @@ export class Machine {
     this.hp = [];
     this.dt = 1 / 60; this.slow = 1;
     this.mo = { v: 0 };
-    LIM = sand.size / 2 - 2;
+    LIM = (sand.bound ?? sand.size / 2) - 2;   // bound: half the sandbox (the Nature Preserve: most of its map)
 
     this.model = template(spec.kind, () => this.constructor.buildTemplate());
     this.body.add(this.model);
@@ -1409,8 +1415,8 @@ export class Machine {
         fr = H.fill; py = -0.04 * fr; pp = -0.018 * fr;
         break;
       }
-      case 'flatbed': {
-        // rocks and logs on the deck weigh the tail down a little
+      case 'flatbed': case 'logtruck': {
+        // rocks and logs on the deck (or the log truck's bunk) weigh the tail down a little
         fr = clamp(this.cargoW || 0, 0, 1); py = -0.04 * fr; pp = -0.022 * fr;
         break;
       }
@@ -3928,9 +3934,1044 @@ export class RoadRoller extends Machine {
 }
 
 // ======================================================================================================================
+//                              The Nature Preserve machines: log truck, rock breaker, snowplow
+// ======================================================================================================================
+// All three join the shared Machine API above. They spawn in the preserve (createFleet({ kinds: [...NEW_MACHINES] }));
+// the sandbox only gets them with the hidden test address ?newmachines=1.
+// The rocks, sticks and logs they work on are the props of extras.js: the preserve sets fleet.props to its own props
+// (anything with the same toys list and hold / release / crack); in the sandbox the tower crane's props are found.
+const GRN = 0x4e9b47, GRND = 0x3b7c37;
+function propsOf(m) {
+  const f = m.fleet;
+  if (f.props && f.props.toys) return f.props;
+  if (f._props && f._props.toys) return f._props;
+  const c = f.find((o) => o.props && o.props.toys);
+  return c ? c.props : null;
+}
+// a two-link arm reaching for a point dz ahead and dy up from its foot pin, elbow up: [first link angle, second link
+// absolute angle] (out of reach: as near as it goes)
+function solve2(dz, dy, L1, L2) {
+  let D = Math.hypot(dz, dy);
+  const Dmin = Math.abs(L1 - L2) + 0.08, Dmax = L1 + L2 - 0.02;
+  const k = D < Dmin ? Dmin / (D || 1) : D > Dmax ? Dmax / D : 1;
+  const tz = D > 1e-6 ? dz * k : Dmin, ty = D > 1e-6 ? dy * k : 0;
+  D = Math.hypot(tz, ty);
+  const base = Math.atan2(ty, tz);
+  const c = clamp((L1 * L1 + D * D - L2 * L2) / (2 * L1 * D), -1, 1);
+  const a1 = base + Math.acos(c);
+  return [a1, Math.atan2(ty - L1 * Math.sin(a1), tz - L1 * Math.cos(a1))];
+}
+// a pose step for the arm machines: lerp every field of this.pose named in target (angles the short way round)
+function poseStep(dur, target, during) {
+  return { k: 'anim', dur, fn(k, dt, s) {
+    if (!s.from) { s.from = { ...this.pose }; s.to = target.call(this, s) || {}; }
+    const e = ease(k), f = s.from, t = s.to, p = this.pose;
+    for (const key in t) {
+      if (t[key] === undefined || f[key] === undefined) continue;
+      p[key] = key === 'slew' || key === 'swing' || key === 'yaw' ? lerpAngle(f[key], t[key], e) : lerp(f[key], t[key], e);
+    }
+    this.work = 0.6;
+    return (during && during.call(this, k, dt, s)) || 0.55;
+  } };
+}
+
+// ------------------------------------------------------------------ log truck
+// A green truck with a log bunk (two bolsters with tall stakes) and a knuckle-boom crane behind the cab. A tap by
+// logs or sticks: it parks beside each one, its grapple picks it up and lays it on the bunk (up to five). A tap away
+// from any wood (or its job ring's Dump) with a load on: it parks beside that spot and the grapple lays the load down
+// there in a neat little fan. Its own grapple does all the lifting (no tower crane needed).
+const LT = { COLZ: 0.62, COLY: 1.06, PIVY: 0.72, L1: 1.45, L2: 1.45, HANG: 0.46, BUNK_Y: 0.95, BUNK_Z: -0.85, SIDE: 2.05, NEAR: 3.0 };
+const LT_SLOTS = [[-0.46, 0], [0, 0], [0.46, 0], [-0.23, 0.33], [0.23, 0.33]];
+const LT_BOLSTERS = [-0.3, -1.4];
+const LT_WOOD = ['log', 'stick', 'branch'];
+const LOGT = {
+  ...TRUCK_COMMON, kind: 'logtruck', label: 'Log Truck', action: 'logs', speed: 2.0, capacity: 0, helps: false,
+  halfSize: { x: 1.14, y: 3.0, z: 2.33 },
+  voice: { pitch: 0.8, gain: 0.48, kind: 'big' },
+  hits: [...TRUCK_COMMON.hits, [0, 2.2, 0.62]],
+  bed: [0, 1.1, -0.85],
+};
+const _lp = new THREE.Vector3();
+export class LogTruck extends TruckBase {
+  static SPEC = LOGT;
+  constructor(o) {
+    super(o, LOGT);
+    this.pose = this.rest();
+    this.applyCrane();
+  }
+  rest() { return { slew: Math.PI, r: 1.3, y: 0.62, yaw: Math.PI / 2, open: 0.3 }; }
+
+  static buildTemplate() {
+    const root = new THREE.Group();
+    const b = new CB();
+    const c = truckChassis(b, GRN);
+    FD.truck(b, 5);
+    // the bunk: rails along the frame, two bolsters with tall orange stakes in pockets, little chain hooks
+    for (const sx of [-1, 1]) b.add(box(0.1, 0.1, 2.5), DK, sx * 0.62, 0.77, -0.9);
+    for (const z of LT_BOLSTERS) {
+      b.add(rbox(2.02, 0.14, 0.22, 0.03), GR, 0, 0.88, z);
+      for (const sx of [-1, 1]) {
+        b.add(box(0.17, 0.24, 0.17), DK, sx * 0.95, 0.9, z, 0, 0, 0, false);
+        b.add(rbox(0.1, 1.05, 0.1, 0.03), OR, sx * 0.97, 1.48, z, 0, 0, -sx * 0.05);
+        b.add(cyl(0.07, 0.06, 10), DK, sx * 1.0, 2.01, z, 0, 0, -sx * 0.05);
+        b.add(torus(0.045, 0.012, 10, 4), CH, sx * 1.04, 0.8, z, 0, Math.PI / 2, 0, false);
+        D.stripe(b, sx * 1.025, 1.75, z, 0.1, 'x', 'z');
+      }
+      D.boltLine(b, [-0.8, 0.95, z + 0.11], [0.8, 0.95, z + 0.11], 5, 'z', 0.8);
+    }
+    // a low headboard between the crane and the bunk, and a rear bumper beam
+    for (const sx of [-1, 1]) b.add(box(0.08, 0.72, 0.08), GRN, sx * 0.85, 1.12, 0.18);
+    b.add(box(1.78, 0.08, 0.08), GRN, 0, 1.46, 0.18);
+    for (let k = -2; k <= 2; k++) b.add(box(0.03, 0.62, 0.03), DK, k * 0.3, 1.12, 0.18, 0, 0, 0, false);
+    // the crane's pedestal with folded outrigger legs
+    b.add(rbox(0.72, 0.3, 0.6, 0.05), DK, 0, 0.86, LT.COLZ);
+    b.add(cyl(0.3, 0.06, 18), BK, 0, 1.03, LT.COLZ);
+    b.add(rbox(2.1, 0.15, 0.18, 0.04), Y, 0, 0.76, LT.COLZ - 0.28);
+    for (const sx of [-1, 1]) {
+      b.add(rbox(0.13, 0.42, 0.13, 0.03), Y, sx * 1.0, 0.52, LT.COLZ - 0.28);
+      b.add(box(0.24, 0.04, 0.24), DK, sx * 1.0, 0.3, LT.COLZ - 0.28);
+      b.add(cyl(0.03, 0.3, 8), ST, sx * 0.94, 0.55, LT.COLZ - 0.2, 0, 0, 0, false);
+      D.warn(b, sx * 1.07, 0.6, LT.COLZ - 0.28, sx > 0 ? 'x' : '-x', 0.1);
+    }
+    b.build(root);
+    marker(root, 'beaconAt', -0.55, c.roofY, 1.25);
+    marker(root, 'exhaustAt', ...c.ex);
+    lampMarker(root, 0, c.l0); lampMarker(root, 1, c.l1);
+    truckWheels(root);
+
+    // the knuckle-boom crane: a turning column, the main boom and the outer boom, and the grapple on its rotator
+    const base = new THREE.Group(); base.name = 'kbase';
+    base.position.set(0, LT.COLY, LT.COLZ);
+    const slew = new THREE.Group(); slew.name = 'kslew';
+    const sl = new CB();
+    sl.add(cyl(0.24, 0.14, 16), DK, 0, 0.07, 0);
+    sl.add(cyl(0.13, LT.PIVY, 14), GRN, 0, LT.PIVY / 2, 0);
+    sl.add(rbox(0.3, 0.26, 0.34, 0.05), GRN, 0, LT.PIVY, 0);
+    sl.add(pin(0.06, 0.38), ST, 0, LT.PIVY, 0);
+    sl.add(box(0.12, 0.14, 0.12), DK, 0, LT.PIVY - 0.42, 0.14);                  // ram lug
+    for (const sx of [-1, 1]) sl.add(cyl(0.012, 0.22, 6), BK, sx * 0.08, 0.3, -0.15, 0.3, 0, 0, false);   // two little levers
+    D.hose(sl, [[0.1, 0.1, -0.1], [0.14, 0.4, -0.1], [0.1, LT.PIVY - 0.1, -0.05]], 0.018);
+    sl.build(slew);
+    base.add(slew);
+    const boom = new THREE.Group(); boom.name = 'kboom';
+    boom.position.set(0, LT.PIVY, 0);
+    const bm = new CB();
+    bm.add(rbox(0.17, 0.19, LT.L1 + 0.22, 0.04), GRN, 0, 0, LT.L1 / 2);
+    bm.add(box(0.12, 0.05, LT.L1 - 0.3), GRND, 0, 0.1, LT.L1 / 2, 0, 0, 0, false);
+    bm.add(pin(0.05, 0.26), ST, 0, 0, LT.L1);
+    bm.add(box(0.1, 0.12, 0.1), DK, 0, 0.14, 0.35);                             // outer ram lug
+    D.hose(bm, [[0.1, 0.05, 0.05], [0.11, 0.08, LT.L1 * 0.5], [0.1, 0.02, LT.L1 - 0.05]], 0.016);
+    D.hose(bm, [[-0.1, 0.05, 0.05], [-0.11, 0.08, LT.L1 * 0.5], [-0.1, 0.02, LT.L1 - 0.05]], 0.016);
+    D.number(bm, 5, 0.088, 0, LT.L1 * 0.45, 'x', 0.5);
+    bm.build(boom);
+    slew.add(boom);
+    const jib = new THREE.Group(); jib.name = 'kjib';
+    jib.position.set(0, 0, LT.L1);
+    const jb = new CB();
+    jb.add(rbox(0.14, 0.16, LT.L2 - 0.3, 0.035), GRN, 0, 0, (LT.L2 - 0.3) / 2);
+    jb.add(box(0.1, 0.11, 0.42), ST, 0, 0, LT.L2 - 0.22);                         // telescope section
+    jb.add(box(0.12, 0.13, 0.1), DK, 0, 0.12, -0.16);                            // ram lug behind the knuckle
+    jb.add(pin(0.045, 0.2), ST, 0, 0, LT.L2);
+    jb.add(rbox(0.16, 0.06, 0.16, 0.02), DK, 0, -0.06, LT.L2);
+    D.hose(jb, [[0.08, 0.04, 0.0], [0.08, 0.05, LT.L2 - 0.4]], 0.014);
+    jb.build(jib);
+    boom.add(jib);
+    // the grapple: hung on the outer boom's tip (placed each frame), a rotator, the hub and two curved jaws
+    const grab = new THREE.Group(); grab.name = 'kgrab';
+    const gb = new CB();
+    gb.add(sphere(0.05, 8, 6), DK, 0, 0, 0);
+    gb.add(box(0.05, 0.1, 0.05), DK, 0, -0.06, 0);
+    gb.add(cyl(0.07, 0.1, 12), BK, 0, -0.12, 0);
+    gb.add(rbox(0.36, 0.1, 0.16, 0.03), DK, 0, -0.21, 0);
+    for (const sz of [-1, 1]) gb.add(rod(0.03, 0.4, 8).rotateY(Math.PI / 2), ST, 0, -0.22, sz * 0.05, 0, 0, 0, false);
+    gb.build(grab);
+    for (let k = 0; k < 2; k++) {
+      const sz = k ? -1 : 1;
+      const j = new THREE.Group(); j.name = 'kjaw' + k;
+      j.position.set(0, -0.22, sz * 0.05);
+      const jw = new CB();
+      for (const tx of [-0.13, 0.13]) jw.add(tube([[tx, 0, 0], [tx, -0.13, sz * 0.17], [tx, -0.3, sz * 0.15], [tx, -0.42, sz * 0.02]], 0.026, 10), Y);
+      jw.add(box(0.3, 0.045, 0.045), YD, 0, -0.13, sz * 0.17);
+      jw.add(box(0.3, 0.035, 0.035), YD, 0, -0.3, sz * 0.15, 0, 0, 0, false);
+      jw.build(j, { thickness: 0.012 });
+      grab.add(j);
+    }
+    slew.add(grab);
+    root.add(base);
+    return root;
+  }
+
+  rigMore() {
+    this.kbase = this.part('kbase'); this.kslew = this.part('kslew'); this.kboom = this.part('kboom'); this.kjib = this.part('kjib'); this.kgrab = this.part('kgrab');
+    this.jaws = [this.part('kjaw0'), this.part('kjaw1')];
+    this.mainRam = new Ram(this.kslew, 0.055, 0.5, GRN);
+    this.jibRam = new Ram(this.kboom, 0.045, 0.45, GRN);
+    this.r1 = new THREE.Vector3(); this.r2 = new THREE.Vector3();
+    this.cargo = []; this.cargoW = 0; this.held = null;
+  }
+  // the crane's pose: slew (radians, 0 = forward over the cab), r, y (the grapple's hanging pin from the boom's foot:
+  // out and up), yaw (the grapple's turn, truck frame), open (0 shut .. 1 wide)
+  applyCrane() {
+    const p = this.pose;
+    if (!p || !this.kslew) return;
+    this.kslew.rotation.y = p.slew;
+    const [a1, s] = solve2(p.r, p.y, LT.L1, LT.L2);
+    this.kboom.rotation.x = -a1;
+    this.kjib.rotation.x = -(s - a1);
+    this.kgrab.position.set(0, LT.PIVY + LT.L1 * Math.sin(a1) + LT.L2 * Math.sin(s), LT.L1 * Math.cos(a1) + LT.L2 * Math.cos(s));
+    this.kgrab.rotation.y = wrapAngle(p.yaw - p.slew);
+    this.jaws[0].rotation.x = -0.55 * p.open;
+    this.jaws[1].rotation.x = 0.55 * p.open;
+    // the rams follow their lugs: column to main boom, main boom to the outer boom's knuckle
+    const A = this.r1, B = this.r2;
+    A.set(0, LT.PIVY - 0.42, 0.14);
+    B.set(0, -0.12, 0.62).applyAxisAngle(AX_X, -a1); B.y += LT.PIVY;
+    this.mainRam.set(A, B);
+    A.set(0, 0.14, 0.35);
+    B.set(0, 0.12, -0.16).applyAxisAngle(AX_X, -(s - a1)); B.z += LT.L1;
+    this.jibRam.set(A, B);
+  }
+  animateMore() { this.applyCrane(); }
+  update(dt, time) {
+    const r = super.update(dt, time);
+    if (r && (this.held || this.cargo.length)) this.placeCargo();
+    return r;
+  }
+
+  // ---------- reach ----------
+  // the crane pose that puts the grapple's jaws round a world point (x, y = the middle of the thing, z)
+  // (in the crane base's own frame, so a truck standing on a slope still reaches the right spot)
+  polarOf(x, y, z) {
+    this.kbase.updateWorldMatrix(true, false);
+    const q = this.kbase.worldToLocal(_lp.set(x, y, z));
+    return { slew: Math.atan2(q.x, q.z), r: Math.hypot(q.x, q.z), y: q.y + LT.HANG - LT.PIVY };
+  }
+  reaches(x, y, z) {
+    const p = this.polarOf(x, y, z);
+    return p.r > 1.0 && Math.hypot(p.r, p.y) < LT.L1 + LT.L2 - 0.08;
+  }
+  // how high a thing's middle sits over its base
+  midOf(t) { return Math.max(0.05, t.spec.h * 0.5); }
+  // which way the grapple turns to hold a thing lying at world yaw a (the nearer of the two ways round)
+  yawFor(a) {
+    const cur = this.pose.yaw, y = wrapAngle(a - this.heading);
+    return Math.abs(wrapAngle(y - cur)) <= Math.PI / 2 ? y : wrapAngle(y + Math.PI);
+  }
+  freeSlot() { const used = new Set(this.cargo.map((c) => c.slot)); for (let k = 0; k < LT_SLOTS.length; k++) if (!used.has(k)) return k; return -1; }
+  slotPoint(k, out = _lp) {
+    const [sx, sy] = LT_SLOTS[k];
+    this.root.updateMatrix();
+    return out.set(sx, LT.BUNK_Y + sy, LT.BUNK_Z).applyMatrix4(this.root.matrix);
+  }
+  // wood lying out within r of (x, z), nearest first
+  woodNear(x, z, r) {
+    const P = propsOf(this);
+    if (!P) return [];
+    return P.toys.filter((t) => t.st === 'out' && LT_WOOD.includes(t.k) && Math.hypot(t.x - x, t.z - z) < r + t.spec.r * 0.5)
+      .sort((a, b) => Math.hypot(a.x - x, a.z - z) - Math.hypot(b.x - x, b.z - z));
+  }
+
+  // ---------- standing beside a spot ----------
+  // a place to park so (x, z) is out to one side of the crane, about LT.SIDE away (the side with more room)
+  standBy(x, z) {
+    const p = this.root.position;
+    let ux = x - p.x, uz = z - p.z, d = Math.hypot(ux, uz);
+    if (d < 3) { [ux, uz] = this.fwd(); } else { ux /= d; uz /= d; }
+    let best = null, bc = Infinity;
+    for (const sd of [1, -1]) {
+      const nx = uz * sd, nz = -ux * sd;
+      const sx = x - ux * LT.COLZ - nx * LT.SIDE, sz = z - uz * LT.COLZ - nz * LT.SIDE;
+      const [cx, cz] = this.clampXZ(sx, sz, 1.0);
+      const cost = this.crowd(cx, cz) * 10 + Math.hypot(cx - sx, cz - sz) * 4 + Math.hypot(cx - p.x, cz - p.z) * 0.05;
+      if (cost < bc) { bc = cost; best = [cx, cz, Math.atan2(ux, uz)]; }
+    }
+    return best;
+  }
+  // drive beside the spot unless the crane already reaches it from here, then `then` (a step list maker)
+  goBeside(x, z, y, then, tries = 0) {
+    return { k: 'call', fn() {
+      if (this.reaches(x, y(), z) || tries >= 2) { this.steps.unshift(...then.call(this)); return; }
+      const [sx, sz, face] = this.standBy(x, z);
+      const leg = { k: 'drive', x: sx, z: sz, tol: 0.45 };
+      if (tries) leg.face = face;   // second go: come in lined up
+      this.steps.unshift(poseStep(0.6, () => this.rest()), leg, this.goBeside(x, z, y, then, tries + 1));
+    } };
+  }
+
+  // ---------- picking up and laying down ----------
+  take(t) {
+    const P = propsOf(this);
+    if (!P || t.st !== 'out') return false;
+    // the jaws have to be round it (it may have been nudged away, or be out of reach)
+    this.kgrab.updateWorldMatrix(true, false);
+    const G = this.kgrab.localToWorld(_lp.set(0, -LT.HANG, 0));
+    if (Math.hypot(G.x - t.x, G.z - t.z) > 0.5 + t.spec.r * 0.3 || Math.abs(G.y - (t.y + this.midOf(t))) > 0.45) return false;
+    if (P.hold) P.hold(t); else t.st = 'held';
+    this.held = { t, mid: this.midOf(t) };
+    this.shake = Math.max(this.shake, t.spec.heavy ? 0.3 : 0.12);
+    this.weigh();
+    return true;
+  }
+  pickSteps(t) {
+    const mid = this.midOf(t);
+    const at = (up) => () => ({ ...this.polarOf(t.x, t.y + mid + up, t.z), yaw: this.yawFor(t.yaw) });
+    return [
+      poseStep(1.5, () => ({ ...at(0.55)(), open: 1 })),
+      poseStep(0.8, at(0)),
+      poseStep(0.5, () => ({ open: 0 })),
+      { k: 'call', fn() {
+        if (!this.take(t)) { this.steps.unshift(poseStep(0.5, () => ({ y: this.pose.y + 0.5, open: 0.3 }))); return; }
+        const slot = this.freeSlot();
+        if (slot < 0) { this.steps.unshift(...this.laySteps(this.root.position.x, this.root.position.z, true)); return; }
+        const S = () => this.slotPoint(slot);
+        this.steps.unshift(
+          poseStep(0.8, () => ({ y: this.pose.y + 0.8 })),
+          poseStep(1.6, () => { const q = S(); return { ...this.polarOf(q.x, q.y + this.held.mid + 0.5, q.z), yaw: Math.PI / 2 }; }),
+          poseStep(0.7, () => { const q = S(); return this.polarOf(q.x, q.y + this.held.mid, q.z); }),
+          poseStep(0.4, () => ({ open: 1 })),
+          { k: 'call', fn() { this.stow(slot); } },
+        );
+      } },
+    ];
+  }
+  // what the grapple holds goes onto the bunk: it rides from now on
+  stow(slot) {
+    const h = this.held;
+    this.held = null;
+    if (!h || h.t.st !== 'held') return;
+    const t = h.t;
+    t.st = 'ride'; t.on = this; t.vy = 0; t.hop = 0; t.float = false;
+    this.cargo.push({ t, slot });
+    const q = this.slotPoint(slot);
+    if (this.particles) this.particles.dust({ x: q.x, y: q.y + 0.05, z: q.z }, t.spec.heavy ? 2 : 1);
+    if (this.audio && this.audio.bonk) this.audio.bonk(t.spec.heavy ? 0.5 : 0.25, t.spec.heavy ? 0.8 : 1.2);
+    this.shake = Math.max(this.shake, t.spec.heavy ? 0.3 : 0.1);
+    this.weigh();
+  }
+  // lay everything on the bunk down round (x, z), top layer first, in a little fan pointing away from the truck
+  laySteps(x, z, holding = false) {
+    const out = [];
+    const n = this.cargo.length + (holding && this.held ? 1 : 0);
+    let k = 0;
+    const spot = (i) => {
+      const C = this.local(0, LT.COLZ, new THREE.Vector3());
+      let rx = x - C.x, rz = z - C.z;
+      const d = Math.hypot(rx, rz) || 1; rx /= d; rz /= d;
+      const tx = -rz, tz = rx, off = (i - (n - 1) / 2) * 0.46, back = (i % 2) * 0.28 - 0.14;
+      return { x: x + tx * off + rx * back, z: z + tz * off + rz * back, yaw: Math.atan2(-rz, rx) };
+    };
+    const lay = (i) => [
+      poseStep(1.6, () => { const s = spot(i); return { ...this.polarOf(s.x, this.ground(s.x, s.z) + this.held.mid + 0.55, s.z), yaw: this.yawFor(s.yaw) }; }),
+      poseStep(0.7, () => { const s = spot(i); return this.polarOf(s.x, this.ground(s.x, s.z) + this.held.mid + 0.04, s.z); }),
+      poseStep(0.4, () => ({ open: 1 })),
+      { k: 'call', fn() { this.letGo(); } },
+    ];
+    if (holding && this.held) out.push(...lay(k++));
+    const order = this.cargo.slice().sort((a, b) => b.slot - a.slot);
+    for (const c of order) {
+      const i = k++;
+      out.push({ k: 'call', fn() {
+        if (!this.cargo.includes(c) || c.t.st !== 'ride' || c.t.on !== this) return;
+        const q = () => this.slotPoint(c.slot);
+        this.steps.unshift(
+          poseStep(1.4, () => { const p = q(); return { ...this.polarOf(p.x, p.y + this.midOf(c.t) + 0.5, p.z), yaw: Math.PI / 2, open: 1 }; }),
+          poseStep(0.6, () => { const p = q(); return this.polarOf(p.x, p.y + this.midOf(c.t), p.z); }),
+          poseStep(0.45, () => ({ open: 0 })),
+          { k: 'call', fn() {
+            const j = this.cargo.indexOf(c);
+            if (j < 0) return;
+            this.cargo.splice(j, 1);
+            const P = propsOf(this);
+            if (P && P.hold) P.hold(c.t); else c.t.st = 'held';
+            c.t.on = null;
+            this.held = { t: c.t, mid: this.midOf(c.t) };
+            this.weigh();
+            this.steps.unshift(poseStep(0.7, () => ({ y: this.pose.y + 0.7 })), ...lay(i));
+          } },
+        );
+      } });
+    }
+    out.push(poseStep(1.2, () => this.rest()));
+    return out;
+  }
+  // the grapple opens over the ground: what it held drops the last few centimetres onto the sand
+  letGo() {
+    const h = this.held;
+    this.held = null;
+    if (!h) return;
+    const t = h.t;
+    if (t.st !== 'held') return;
+    const P = propsOf(this);
+    if (P && P.release) P.release(t); else { t.st = 'out'; t.vy = 0; }
+    this.weigh();
+  }
+  weigh() {
+    let w = 0;
+    for (const c of this.cargo) w += c.t.spec.heavy ? 0.3 : 0.1;
+    if (this.held) w += this.held.t.spec.heavy ? 0.15 : 0.05;
+    this.cargoW = Math.min(1, w);
+  }
+  placeCargo() {
+    this.root.updateMatrix();
+    const C = this.cargo;
+    _fq.copy(this.root.quaternion).multiply(_fq2.setFromAxisAngle(AX_Y, Math.PI / 2));
+    for (let i = C.length - 1; i >= 0; i--) {
+      const t = C[i].t;
+      if (t.st !== 'ride' || t.on !== this) { C.splice(i, 1); this.weigh(); continue; }   // the sand was raked
+      const P = this.slotPoint(C[i].slot);
+      t.x = P.x; t.y = P.y; t.z = P.z; t.yaw = this.heading + Math.PI / 2;
+      t.obj.position.copy(P);
+      t.obj.quaternion.copy(_fq);
+    }
+    const h = this.held;
+    if (h) {
+      const t = h.t;
+      if (t.st !== 'held') { this.held = null; this.weigh(); return; }
+      this.kgrab.updateWorldMatrix(true, false);
+      const P = this.kgrab.localToWorld(_lp.set(0, -LT.HANG, 0));
+      t.x = P.x; t.z = P.z; t.y = P.y - h.mid; t.yaw = this.heading + this.pose.yaw;
+      t.obj.position.set(t.x, t.y, t.z);
+      t.obj.quaternion.setFromAxisAngle(AX_Y, t.yaw);
+    }
+  }
+
+  // ---------- orders ----------
+  // planned when the order starts running (the job ring's Dump marks the order just after it is queued)
+  plan(o) { return [{ k: 'call', fn() { this.steps.unshift(...this.planNow(o)); } }]; }
+  planNow(o) {
+    const steps = [];
+    const room = LT_SLOTS.length - this.cargo.length;
+    const wood = o.drop ? [] : this.woodNear(o.x, o.z, LT.NEAR).slice(0, Math.max(0, room));
+    if (wood.length) {
+      for (const t of wood) {
+        steps.push({ k: 'call', fn() {
+          if (t.st !== 'out' || this.freeSlot() < 0) return;
+          this.steps.unshift(this.goBeside(t.x, t.z, () => t.y + this.midOf(t), () => (t.st === 'out' ? this.pickSteps(t) : [])));
+        } });
+      }
+      steps.push(poseStep(1.2, () => this.rest()));
+      return steps;
+    }
+    if (this.cargo.length) {
+      steps.push(this.goBeside(o.x, o.z, () => this.ground(o.x, o.z) + 0.2, () => this.laySteps(o.x, o.z)));
+      return steps;
+    }
+    if (o.area) return [];
+    return [{ k: 'drive', x: o.x, z: o.z, tol: 0.6 }];
+  }
+  // a painted patch: every bit of wood lying in it is fetched; with nothing to fetch and a load on, it goes there
+  planArea(reg) {
+    const P = propsOf(this), I = reg.info();
+    const out = [];
+    if (P) for (const t of P.toys) if (t.st === 'out' && LT_WOOD.includes(t.k) && inArea(reg, t.x, t.z, 0.3) && out.length < 5) out.push({ x: t.x, z: t.z });
+    if (!out.length) out.push({ x: I.cx, z: I.cz });
+    return out;
+  }
+  onStop() {
+    if (this.held) {
+      const h = this.held;
+      this.steps.push(poseStep(0.6, () => ({ y: this.pose.y - 0.2 })), poseStep(0.3, () => ({ open: 1 })), { k: 'call', fn() { if (this.held === h) this.letGo(); } });
+    }
+    this.steps.push(poseStep(1.0, () => this.rest()));
+  }
+  dropLoad() { if (this.held) this.letGo(); }
+  cancelOrders() { super.cancelOrders(); }
+}
+
+// ------------------------------------------------------------------ rock breaker
+// A small tracked digger with a hydraulic hammer where the bucket would be. A tap on a rock or boulder: it drives up,
+// swings its arm over and hammers (tap, tap, tap with little puffs of dust) until the rock cracks into a few smaller
+// rocks; it goes on with the pieces in its reach, rocks to pebbles, pebbles to a patch of gravel ground. A tap on the
+// sand: it hammers that spot a while, loosening it, then tamps it firm. Nothing flies far and nothing is loud.
+const RK = { TX: 0.6, A: 0.72, R: 0.2, UY: 0.52, P0: [-0.16, 0.42, 0.5], L1: 1.45, L2: 1.0, HL: 1.06, TAP: 0.34, MAX: 12 };
+const RK_REACH = RK.P0[2] + 1.7;
+// what each rock breaks into (a pebble breaks into gravel ground)
+const BREAKS = { boulder: ['rock', 'rock2', 'pebble'], boulder2: ['rock', 'rock', 'pebble'], rock2: ['rock', 'pebble'], rock: ['pebble', 'pebble'], pebble: [] };
+const RBRK = {
+  kind: 'rockbreaker', label: 'Rock Breaker', action: 'break', steer: 'track', speed: 1.25, turnRate: 1.35,
+  radius: 1.75, halfSize: { x: 0.95, y: 2.3, z: 1.65 }, boxOffset: { x: 0, y: 0, z: 0.5 },
+  discs: [[0.42, 0.92], [-0.42, 0.92]], foot: { l: 0.85, w: 0.6 },
+  voice: { pitch: 1.12, gain: 0.45, kind: 'tracks' },
+  prints: { pitch: 0.2, at: [[0.6, 0.7], [0.6, 0], [0.6, -0.7], [-0.6, 0.7], [-0.6, 0], [-0.6, -0.7]], w: 0.34, l: 0.06, a: 0.22 },
+  press: [[0.6, 0, 0.85, 0.17, 0.06], [-0.6, 0, 0.85, 0.17, 0.06]],
+  dust: [[0.6, -1.0], [-0.6, -1.0]],
+  hits: [[0, 0.7, 0], [0.3, 1.3, 0.2], [0, 0.9, -0.8], [-0.16, 1.2, 1.4]],
+};
+export class RockBreaker extends Machine {
+  static SPEC = RBRK;
+  constructor(o) {
+    super(o, RBRK);
+    this.pose = this.rest();
+    this.bob = 0; this.kick = 0; this.breaks = 0;
+    this.applyArm();
+  }
+  rest() { return { swing: 0, r: 1.25, y: 0.38 }; }
+
+  static buildTemplate() {
+    const root = new THREE.Group();
+    const m = mats();
+    const b = new CB();
+    const { TX, A, R } = RK;
+    // the undercarriage: two track frames with rollers and front idlers, a centre body and the turntable ring
+    for (const sx of [-1, 1]) {
+      const x = sx * TX;
+      b.add(rbox(0.22, 0.22, A * 2 + 0.05, 0.05), Y, x, R, 0);
+      for (const z of [-0.45, -0.15, 0.15, 0.45]) b.add(pin(0.075, 0.28), DK, x, 0.13, z);
+      b.add(pin(0.055, 0.26), DK, x, 2 * R - 0.08, 0);
+      b.add(box(0.04, 0.1, A * 1.5), DK, x + sx * 0.13, 0.18, 0);
+      b.add(pin(0.19, 0.2), DK, x, R, A);
+      b.add(pin(0.13, 0.24), BK, x, R, A);
+      b.add(pin(0.05, 0.27), ST, x, R, A);
+      D.boltRing(b, x + sx * 0.12, R, A, sx > 0 ? 'x' : '-x', 0.1, 5, 0.8);
+    }
+    b.add(rbox(0.9, 0.24, 1.1, 0.05), DK, 0, 0.36, 0);
+    b.add(cyl(0.46, 0.08, 22), BK, 0, 0.49, 0);
+    // a little dozer blade on the front of the undercarriage
+    for (const sx of [-1, 1]) b.add(box(0.08, 0.08, 0.45), Y, sx * 0.35, 0.3, 0.72, 0.25, 0, 0);
+    b.add(profile([[1.02, 0.04], [1.1, 0.04], [1.1, 0.3], [1.06, 0.36], [0.98, 0.32]], 1.5, 0.012), Y);
+    b.add(box(1.5, 0.04, 0.05), ST, 0, 0.03, 1.1, 0, 0, 0, false);
+    D.chevrons(b, 1.1, 0.1, 0, 0.2, 1.105, 'z');
+    b.build(root);
+    // sprockets at the back turn with the tracks
+    for (let k = 0; k < 2; k++) {
+      const sx = k ? 1 : -1;
+      const spr = new THREE.Group(); spr.name = 'rspr' + k;
+      spr.position.set(sx * TX, R, -A);
+      const sp = new CB();
+      sp.add(pin(0.18, 0.2), DK);
+      sp.add(pin(0.09, 0.24), ST);
+      for (let j = 0; j < 8; j++) { const a = j / 8 * TAU; sp.add(box(0.18, 0.055, 0.055), DK, 0, Math.cos(a) * 0.19, Math.sin(a) * 0.19, -a); }
+      D.boltRing(sp, sx * 0.11, 0, 0, sx > 0 ? 'x' : '-x', 0.06, 5, 0.7);
+      sp.build(spr, { thickness: 0.012 });
+      root.add(spr);
+    }
+
+    // the upper: deck, counterweight, engine hood, cab with its operator, kingpost; it swings on the turntable
+    const up = new THREE.Group(); up.name = 'upper';
+    up.position.set(0, RK.UY, 0);
+    const u = new CB();
+    u.add(rbox(1.36, 0.16, 1.7, 0.05), Y, 0, 0.08, -0.12);
+    u.add(rbox(1.36, 0.46, 0.42, 0.12), Y, 0, 0.36, -0.82);                        // counterweight
+    u.add(box(1.2, 0.06, 0.3), YD, 0, 0.6, -0.82);
+    u.addT(box(1.1, 0.1, 0.02), m.hazard, 0, 0.32, -1.035);
+    for (const sx of [-1, 1]) u.add(box(0.1, 0.07, 0.03), LR, sx * 0.5, 0.48, -1.035, 0, 0, 0, false);
+    u.add(rbox(0.6, 0.4, 0.95, 0.06), Y, -0.33, 0.36, -0.22);                     // engine hood
+    u.add(box(0.5, 0.03, 0.85), YD, -0.33, 0.565, -0.22);
+    u.addT(box(0.02, 0.22, 0.55), m.grille, -0.635, 0.36, -0.25);
+    const ex = stack(u, -0.48, 0.56, -0.5, 0.3, 0.045);
+    precleaner(u, -0.2, 0.56, -0.45);
+    const roofY = cab(u, { x: 0.3, y: 0.16, z: 0.2, w: 0.72, h: 0.92, d: 0.88, mirror: 1, lever: true });
+    u.add(rbox(0.3, 0.34, 0.34, 0.05), Y, RK.P0[0], RK.P0[1] - 0.12, RK.P0[2] - 0.06);   // kingpost
+    u.add(pin(0.06, 0.36), ST, RK.P0[0], RK.P0[1], RK.P0[2]);
+    u.add(box(0.14, 0.12, 0.14), DK, RK.P0[0], 0.2, RK.P0[2] + 0.18);              // boom ram lug
+    const l0 = lamp(u, RK.P0[0] - 0.2, 0.55, RK.P0[2] + 0.06, 1, 0.8);
+    rails(u, [[-0.62, 0.62, -0.62], [-0.64, 0.78, -0.5], [-0.64, 0.78, 0.1], [-0.62, 0.62, 0.2]], 0.016, DK);
+    D.number(u, 3, 0.681, 0.42, -0.85, 'x', 0.55);
+    D.number(u, 3, -0.681, 0.42, -0.85, '-x', 0.55);
+    D.brand(u, 0.3, 0.12, 0.665, 'z', 0.4);
+    D.louvres(u, -0.636, 0.38, -0.65, 0.3, 0.2, '-x', 4);
+    const l1 = lamp(u, 0.3, roofY - 0.02, 0.66, 1, 0.7);
+    u.build(up);
+    marker(up, 'beaconAt', 0.48, roofY, 0.02);
+    marker(up, 'exhaustAt', ...ex);
+    lampMarker(up, 0, l0, 1, 0.8);
+    lampMarker(up, 1, l1, 1, 0.7);
+    // the boom, the stick and the hammer
+    const boom = new THREE.Group(); boom.name = 'rboom';
+    boom.position.set(...RK.P0);
+    const bm = new CB();
+    const L1 = RK.L1, L2 = RK.L2;
+    bm.add(profile([[-0.14, -0.1], [0.3, -0.08], [0.82, 0.1], [L1 - 0.1, -0.07], [L1 + 0.08, -0.04], [L1 + 0.08, 0.08], [L1 - 0.14, 0.12], [0.78, 0.34], [0.25, 0.18], [-0.14, 0.1]], 0.2), Y);
+    bm.add(pin(0.05, 0.28), ST, 0, 0, L1);
+    bm.add(box(0.1, 0.12, 0.12), DK, 0, 0.36, 0.72);                              // stick ram lug
+    for (const hx of [-0.05, 0.05]) bm.add(tube([[hx, 0.12, 0.05], [hx, 0.3, 0.55], [hx, 0.32, 0.9], [hx, 0.14, L1 - 0.1]], 0.018), BK);
+    D.stripe(bm, 0.101, 0.12, 0.55, 0.5, 'x', 'z');
+    bm.build(boom);
+    up.add(boom);
+    const stick = new THREE.Group(); stick.name = 'rstick';
+    stick.position.set(0, 0, L1);
+    const sk = new CB();
+    sk.add(profile([[-0.24, 0.05], [-0.14, 0.17], [0.4, 0.1], [L2 + 0.05, 0.05], [L2 + 0.05, -0.06], [0.4, -0.09], [-0.2, -0.07]], 0.15), Y);
+    sk.add(pin(0.045, 0.24), ST, 0, 0, L2);
+    sk.add(box(0.09, 0.1, 0.1), DK, 0, 0.15, -0.16);
+    sk.add(box(0.08, 0.08, 0.1), DK, 0, 0.12, 0.45);
+    for (const hx of [-0.05, 0.05]) sk.add(tube([[hx, 0.12, -0.1], [hx, 0.11, 0.5], [hx, 0.02, L2 - 0.1]], 0.016), BK);
+    sk.build(stick);
+    boom.add(stick);
+    const ham = new THREE.Group(); ham.name = 'rhammer';
+    ham.position.set(0, 0, L2);
+    const hm = new CB();
+    hm.add(rbox(0.26, 0.2, 0.3, 0.04), Y, 0, -0.06, 0.04);                       // mounting bracket
+    hm.add(pin(0.045, 0.3), ST, 0, 0, 0);
+    hm.add(box(0.1, 0.1, 0.1), DK, 0, 0.02, 0.17);
+    hm.add(rbox(0.24, 0.6, 0.26, 0.06), DK, 0, -0.46, 0);                         // the hammer's body
+    hm.add(box(0.25, 0.09, 0.27), RD, 0, -0.3, 0);                                // a red band
+    hm.add(cyl(0.1, 0.12, 12), BK, 0, -0.8, 0);                                   // front head
+    for (const sx of [-1, 1]) {
+      D.boltLine(hm, [sx * 0.121, -0.22, 0.08], [sx * 0.121, -0.7, 0.08], 4, sx > 0 ? 'x' : '-x', 0.8);
+      D.warn(hm, sx * 0.122, -0.55, -0.02, sx > 0 ? 'x' : '-x', 0.09);
+    }
+    D.hose(hm, [[0.06, -0.12, -0.12], [0.08, -0.06, -0.3], [0.06, 0.04, -0.45]], 0.016);
+    hm.build(ham);
+    const ch = new THREE.Group(); ch.name = 'rchisel';
+    ch.position.set(0, -0.86, 0);
+    const cc = new CB();
+    cc.add(cyl(0.05, 0.18, 10), ST, 0, -0.09, 0);
+    cc.add(cyl(0.012, 0.06, 10, 0.05), ST, 0, -0.21, 0);
+    cc.build(ch, { thickness: 0.012 });
+    ham.add(ch);
+    stick.add(ham);
+    root.add(up);
+    return root;
+  }
+
+  rig() {
+    this.upper = this.part('upper'); this.rboom = this.part('rboom'); this.rstick = this.part('rstick'); this.rham = this.part('rhammer'); this.chisel = this.part('rchisel');
+    this.spr = [this.part('rspr0'), this.part('rspr1')];
+    this.boomRam = new Ram(this.upper, 0.055, 0.5, Y);
+    this.stickRam = new Ram(this.rboom, 0.045, 0.45, Y);
+    this.hamRam = new Ram(this.rstick, 0.035, 0.32, Y);
+    this.t1 = new THREE.Vector3(); this.t2 = new THREE.Vector3();
+    let g = TEMPLATES.get('rbShoe');
+    if (!g) {
+      const shoe = new CB();
+      shoe.add(box(0.34, 0.05, 0.14), BK);
+      shoe.add(box(0.34, 0.035, 0.03), BK, 0, -0.04, 0.025);
+      shoe.add(box(0.04, 0.04, 0.08), DK, 0.08, 0.04, 0);
+      shoe.add(box(0.04, 0.04, 0.08), DK, -0.08, 0.04, 0);
+      g = new THREE.Group();
+      shoe.build(g, { thickness: 0.01, shadows: false });
+      TEMPLATES.set('rbShoe', g);
+    }
+    const { A, R } = RK;
+    this.perim = 4 * A + 2 * Math.PI * R;
+    this.shoeN = Math.round(this.perim / 0.15);
+    this.shoeMeshes = [];
+    for (const c of g.children) {
+      const im = new THREE.InstancedMesh(c.geometry, c.material, this.shoeN * 2);
+      im.castShadow = !(c.material.side === THREE.BackSide);
+      im.frustumCulled = false;
+      this.model.add(im);
+      this.shoeMeshes.push(im);
+    }
+    this.dummy = new THREE.Object3D();
+    this.trackOffset = [0, 0];
+    this.sag = [new Float32Array(SAG_N), new Float32Array(SAG_N)];
+    this.layoutShoes();
+  }
+  feelTracks(k) { if (trackSag(this, this.sag, RK.TX, RK.A, k)) this.layoutShoes(); }
+  layoutShoes() {
+    const d = this.dummy, P = this.perim, { A, R, TX } = RK;
+    for (let t = 0; t < 2; t++) {
+      const x = t ? TX : -TX, off = this.trackOffset[t];
+      for (let i = 0; i < this.shoeN; i++) {
+        let s = ((i / this.shoeN) * P - off) % P;
+        if (s < 0) s += P;
+        let y, z, ang;
+        if (s < 2 * A) { z = A - s; y = 0.025 + sagAt(this.sag[t], z, A); ang = 0; }
+        else if (s < 2 * A + Math.PI * R) { const a = (s - 2 * A) / R; z = -A - Math.sin(a) * R; y = R - Math.cos(a) * R + 0.025 * Math.cos(a); ang = -a; }
+        else if (s < 4 * A + Math.PI * R) { z = -A + (s - 2 * A - Math.PI * R); y = 2 * R - 0.025; ang = -Math.PI; }
+        else { const a = (s - 4 * A - Math.PI * R) / R; z = A + Math.sin(a) * R; y = R + Math.cos(a) * R - 0.025 * Math.cos(a); ang = -Math.PI - a; }
+        d.position.set(x, y, z); d.rotation.set(ang, 0, 0); d.updateMatrix();
+        for (const im of this.shoeMeshes) im.setMatrixAt(t * this.shoeN + i, d.matrix);
+      }
+    }
+    for (const im of this.shoeMeshes) im.instanceMatrix.needsUpdate = true;
+    this.spr[0].rotation.x = this.trackOffset[0] / RK.R;
+    this.spr[1].rotation.x = this.trackOffset[1] / RK.R;
+  }
+  trackMove(moved, dh) {
+    this.trackOffset[0] += moved + dh * RK.TX;
+    this.trackOffset[1] += moved - dh * RK.TX;
+    this.layoutShoes();
+  }
+
+  // pose: swing (the upper's turn), r, y (the hammer's pin from the boom's foot pin: out and up, in the swing plane);
+  // the hammer hangs straight down from its pin, bob lifts it for each blow and kick pushes the chisel out
+  applyArm() {
+    const p = this.pose;
+    this.upper.rotation.y = p.swing;
+    const [a1, s] = solve2(p.r, p.y + this.bob, RK.L1, RK.L2);
+    this.rboom.rotation.x = -a1;
+    this.rstick.rotation.x = -(s - a1);
+    this.rham.rotation.x = s;
+    this.chisel.position.y = -0.86 - this.kick * 0.06;
+    const A = this.t1, B = this.t2;
+    A.set(RK.P0[0], 0.2, RK.P0[2] + 0.18);
+    B.set(0, -0.1, 0.62).applyAxisAngle(AX_X, -a1).add(_lp.set(...RK.P0));
+    this.boomRam.set(A, B);
+    A.set(0, 0.36, 0.72);
+    B.set(0, 0.15, -0.16).applyAxisAngle(AX_X, -(s - a1)); B.z += RK.L1;
+    this.stickRam.set(A, B);
+    A.set(0, 0.12, 0.45);
+    B.set(0, 0.02, 0.17).applyAxisAngle(AX_X, s); B.z += RK.L2;
+    this.hamRam.set(A, B);
+  }
+  animate() { this.applyArm(); }
+
+  // the pose that puts the chisel's tip on a world point (x, y, z), or null when the arm cannot reach it from here
+  aimAt(x, y, z) {
+    this.model.updateWorldMatrix(true, false);
+    const q = this.model.worldToLocal(_lp.set(x, y, z)), lx = q.x, lz = q.z, rho = Math.hypot(lx, lz), px = RK.P0[0];
+    if (rho < Math.abs(px) + 0.6) return null;
+    const swing = Math.atan2(lx, lz) - Math.asin(px / rho);
+    const r = Math.sqrt(rho * rho - px * px) - RK.P0[2];
+    const py = q.y + RK.HL - (RK.UY + RK.P0[1]);
+    if (r < 0.75 || r > 2.25 || Math.abs(wrapAngle(swing)) > 1.7 || Math.hypot(r, py) > RK.L1 + RK.L2 - 0.06) return null;
+    return { swing, r, y: py };
+  }
+  rockTop(t) { return t.y + t.spec.h * 0.88; }
+  rockAt(x, z, r) {
+    const P = propsOf(this);
+    if (!P) return null;
+    let best = null, bd = r;
+    for (const t of P.toys) {
+      if (t.st !== 'out' || !BREAKS[t.k]) continue;
+      const d = Math.hypot(t.x - x, t.z - z) - t.spec.r * 0.4;
+      if (d < bd) { bd = d; best = t; }
+    }
+    return best;
+  }
+
+  plan(o) {
+    const rock = o.drop ? null : this.rockAt(o.x, o.z, 1.0);
+    const y = () => (rock ? this.rockTop(rock) : this.ground(o.x, o.z));
+    const work = rock ? () => this.breakSteps(rock) : () => this.tampSteps(o.x, o.z);
+    const steps = [];
+    if (!this.aimAt(o.x, y(), o.z)) {
+      const T = rock ? { x: rock.x, z: rock.z } : o;
+      steps.push(poseStep(0.5, () => this.rest()));
+      steps.push(...this.approachFront(T, RK_REACH));
+    }
+    steps.push({ k: 'call', fn() { this.breaks = 0; this.steps.unshift(...work()); } });
+    return steps;
+  }
+
+  // a run of blows on whatever is under the chisel: each one a soft tap, a puff and a few chips (`hit` does the rest)
+  blows(n, at, hit) {
+    return { k: 'anim', dur: n * RK.TAP, fn(k, dt, s) {
+      const ph = (s.t / RK.TAP) % 1, i = Math.floor(s.t / RK.TAP);
+      // the hammer lifts slowly and drops quickly; the chisel jumps out as it lands
+      this.bob = 0.07 * (ph < 0.72 ? ease(ph / 0.72) : 1 - (ph - 0.72) / 0.28);
+      this.kick = ph < 0.15 ? 1 - ph / 0.15 : 0;
+      if (i !== (s.i ?? -1) && i < n) {
+        s.i = i;
+        const p = at.call(this);
+        if (this.audio && this.audio.hammerTap) this.audio.hammerTap(0.8 + Math.random() * 0.3);
+        this.particles.tapPuff({ x: p.x, y: p.y, z: p.z });
+        this.shake = Math.max(this.shake, 0.18);
+        hit.call(this, p, i);
+      }
+      if (k >= 1) { this.bob = 0; this.kick = 0; }
+      this.work = 0.8;
+      return 0.7;
+    } };
+  }
+  breakSteps(t) {
+    const top = () => ({ x: t.x, y: this.rockTop(t), z: t.z });
+    const gone = () => t.st !== 'out';
+    return [
+      poseStep(0.9, () => { const a = this.aimAt(t.x, this.rockTop(t) + 0.3, t.z); return a || {}; }),
+      { k: 'call', fn() { if (gone() || !this.aimAt(t.x, this.rockTop(t), t.z)) { this.steps.length = 0; this.steps.push(poseStep(0.8, () => this.rest())); } } },
+      poseStep(0.35, () => this.aimAt(t.x, this.rockTop(t), t.z) || {}),
+      this.blows(t.spec.heavy ? 6 : 4, top, (p) => this.particles.spray({ x: p.x, y: p.y, z: p.z }, 3, 2)),
+      { k: 'call', fn() { this.crack(t); } },
+    ];
+  }
+  // the rock cracks: smaller pieces roll out (a pebble becomes gravel ground), then on to the next rock in reach
+  crack(t) {
+    const P = propsOf(this);
+    if (!P || t.st !== 'out') { this.steps.unshift(poseStep(0.8, () => this.rest())); return; }
+    const x = t.x, z = t.z, g = this.ground(x, z), kinds = BREAKS[t.k] || [];
+    if (P.crack) P.crack(t, kinds); else { t.st = 'gone'; if (t.obj && t.obj.parent) t.obj.parent.remove(t.obj); }
+    this.gravel(x, z, kinds.length ? 0.6 : 1.6, kinds.length ? 0.5 : 0.6);
+    this.particles.dust({ x, y: g + 0.1, z }, kinds.length ? 3 : 2);
+    this.particles.spray({ x, y: g + 0.15, z }, kinds.length ? 10 : 7, 2);
+    if (this.audio && this.audio.bonk) this.audio.bonk(0.5, 0.7);
+    this.shake = Math.max(this.shake, 0.3);
+    this.breaks++;
+    const next = this.breaks < RK.MAX ? this.nextRock(x, z) : null;
+    this.steps.unshift(...(next ? this.breakSteps(next) : [poseStep(0.4, () => ({ y: this.pose.y + 0.3 })), poseStep(0.9, () => this.rest())]));
+  }
+  // broken rock lies as gravel: the skin of the ground round (x, z) and the rock's own bits become gravel
+  gravel(x, z, vol, R) {
+    const sand = this.sand, mo = this.mo;
+    if (!sand.inside(x, z, 0.3)) return;
+    const got = sand.cutBelow(x, z, R, sand.heightAt(x, z) - 0.025, 40, mo);
+    sand.addMound(x, z, R + 0.08, got + vol, (mo.v || 0) * 0.5, 2);
+  }
+  // the biggest rock left within reach near (x, z)
+  nextRock(x, z) {
+    const P = propsOf(this);
+    if (!P) return null;
+    let best = null, bs = -Infinity;
+    for (const t of P.toys) {
+      if (t.st !== 'out' || !BREAKS[t.k]) continue;
+      const d = Math.hypot(t.x - x, t.z - z);
+      if (d > 1.8 || !this.aimAt(t.x, this.rockTop(t), t.z)) continue;
+      const sc = t.spec.r * 3 - d;
+      if (sc > bs) { bs = sc; best = t; }
+    }
+    return best;
+  }
+  // the sand: two spots side by side, a few blows each (the ground loosens), then tamped firm
+  tampSteps(x, z) {
+    const [rx, rz] = [Math.cos(this.heading), -Math.sin(this.heading)];
+    const spots = [[x, z], [x + rx * 0.32, z + rz * 0.32]];
+    const out = [];
+    for (const [sx, sz] of spots) {
+      const at = () => ({ x: sx, y: this.ground(sx, sz), z: sz });
+      out.push(poseStep(0.7, () => this.aimAt(sx, this.ground(sx, sz) + 0.25, sz) || {}));
+      out.push(poseStep(0.3, () => this.aimAt(sx, this.ground(sx, sz), sz) || {}));
+      out.push(this.blows(5, at, (p) => this.loosen(p.x, p.z)));
+    }
+    out.push({ k: 'call', fn() {
+      for (const [sx, sz] of spots) if (this.sand.inside(sx, sz, 0.3)) this.sand.packAt(sx, sz, 0.42, 0.7, 0.6);
+      const [fx, fz] = this.fwd();
+      if (this.sand.inside(x, z, 0.5)) this.sand.flattenRect(x, z, fx, fz, 0.35, 0.45, 0.2);
+    } });
+    out.push(poseStep(0.4, () => ({ y: this.pose.y + 0.3 })), poseStep(0.8, () => this.rest()));
+    return out;
+  }
+  // one blow on the sand: a thin skin of it is broken loose and lies loose round the chisel
+  loosen(x, z) {
+    const sand = this.sand, mo = this.mo;
+    if (!sand.inside(x, z, 0.3)) return;
+    const g = sand.heightAt(x, z);
+    const got = sand.cutBelow(x, z, 0.26, g - 0.012, 2.5, mo);
+    if (got > 0) sand.addMound(x, z, 0.5, got, mo.v, mo.mat);
+    this.particles.spray({ x, y: g, z }, 3, got > 0 ? mo.mat : undefined);
+    if (this.terrain) this.terrain.stamp(x, z, this.heading + Math.random(), 0.16, 0.16, 0.2);
+  }
+  onStop() { this.bob = 0; this.kick = 0; this.steps.push(poseStep(0.9, () => this.rest())); }
+  onSleep() { this.bob = 0; this.kick = 0; }
+}
+
+// ------------------------------------------------------------------ snowplow
+// An orange truck with a big angled plow blade in front and a salt spreader behind. It plows like a gentle grader: the
+// blade skims the loose top of the ground (and anything sticking up) and rolls it off the trailing end into a ridge
+// beside its path, then turns the blade the other way for the next pass. The push only moves whatever loose ground is
+// there (sand, soil, gravel, clay, or snow once the preserve has it), keeping its kind. The spinner behind throws a
+// little salt while it plows.
+const SP = { PZ: 2.8, HW: 1.38, A: 0.42, SKIM: 0.04, CAP: 50 };
+const PLOWT = {
+  ...TRUCK_COMMON, kind: 'snowplow', label: 'Snowplow', action: 'plow', speed: 1.9, capacity: 0, helps: false,
+  radius: 3.05, halfSize: { x: 1.42, y: 2.2, z: 2.76 }, boxOffset: { x: 0, y: 0, z: 0.44 },
+  discs: [[2.62, 1.25], [1.25, 1.0], [-0.95, 1.12]],
+  voice: { pitch: 0.86, gain: 0.48, kind: 'big' },
+  hits: [[0, 1.3, 1.5], [0, 1.2, 0.0], [0, 1.2, -1.3], [0, 0.55, 2.95]],
+  bed: [0, 1.4, -1.1],
+};
+const SALT = [0.96, 0.96, 0.94];
+export class Snowplow extends TruckBase {
+  static SPEC = PLOWT;
+  constructor(o) { super(o, PLOWT); this.bladeT = 1; this.plowA = SP.A; this.side = 1; this.plowing = 0; this.applyPlow(); }
+
+  static buildTemplate() {
+    const root = new THREE.Group();
+    const m = mats();
+    const b = new CB();
+    const c = truckChassis(b, OR);
+    FD.truck(b, 6);
+    // plow mount on the front of the frame, and the lift ram's base
+    for (const sx of [-1, 1]) b.add(box(0.12, 0.26, 0.3), DK, sx * 0.42, 0.55, 2.2);
+    b.add(box(0.22, 0.12, 0.16), DK, 0, 0.62, 2.3);
+    // the salt spreader: a V hopper of salt on the back of the frame, a grid on top, a chute down to the spinner
+    const hop = profile([[-0.24, 0], [0.24, 0], [0.84, 0.72], [-0.84, 0.72]], 1.6, 0.02).rotateY(Math.PI / 2);
+    b.add(hop, ST, 0, 0.78, -1.2);
+    for (const sx of [-1, 1]) b.add(box(0.07, 0.07, 1.66), DK, sx * 0.84, 1.53, -1.2);   // the hopper's rim
+    for (const sz of [-1, 1]) b.add(box(1.75, 0.07, 0.07), DK, 0, 1.53, -1.2 + sz * 0.8);
+    b.add(box(1.6, 0.04, 1.5), WH, 0, 1.47, -1.2, 0, 0, 0, false);                 // the salt, heaped a little
+    b.add(sphere(0.5, 14, 8).scale(1.4, 0.16, 1.3), WH, 0, 1.48, -1.2, 0, 0, 0, false);
+    for (const k of [-1, 1]) b.add(box(0.025, 0.025, 1.6), GR, k * 0.42, 1.57, -1.2, 0, 0, 0, false);
+    for (const sx of [-1, 1]) {
+      b.add(box(0.06, 0.42, 0.06), DK, sx * 0.3, 0.9, -0.48);
+      b.add(box(0.06, 0.42, 0.06), DK, sx * 0.3, 0.9, -1.92);
+      D.stripe(b, sx * 0.86, 1.3, -1.2, 1.3, sx > 0 ? 'x' : '-x', 'z');
+    }
+    b.add(box(0.3, 0.16, 0.42), DK, 0, 0.72, -2.1);                                 // conveyor end
+    b.add(box(0.2, 0.3, 0.18), ST, 0, 0.6, -2.3);                                   // chute
+    D.warn(b, 0, 1.15, -2.0, '-z', 0.14);
+    b.build(root);
+    marker(root, 'beaconAt', -0.55, c.roofY, 1.25);
+    marker(root, 'exhaustAt', ...c.ex);
+    lampMarker(root, 0, c.l0); lampMarker(root, 1, c.l1);
+    truckWheels(root);
+    // the spinner disc that throws the salt
+    const spin = new THREE.Group(); spin.name = 'spinner';
+    spin.position.set(0, 0.42, -2.42);
+    const sp = new CB();
+    sp.add(cyl(0.24, 0.03, 18), DK);
+    for (let k = 0; k < 4; k++) sp.add(box(0.4, 0.07, 0.025), Y, 0, 0.04, 0, 0, k * Math.PI / 4, 0);
+    sp.add(cyl(0.04, 0.1, 8), ST, 0, 0.06, 0);
+    sp.build(spin, { thickness: 0.012 });
+    root.add(spin);
+    // the plow: a push frame that lifts, with the curved blade turning on it
+    const plow = new THREE.Group(); plow.name = 'plow';
+    const pf = new CB();
+    for (const sx of [-1, 1]) pf.add(tube([[sx * 0.42, 0.5, 2.2], [sx * 0.3, 0.44, 2.42], [sx * 0.1, 0.4, SP.PZ - 0.12]], 0.045), DK);
+    pf.add(rbox(0.5, 0.12, 0.2, 0.03), DK, 0, 0.4, SP.PZ - 0.12);
+    pf.add(box(0.12, 0.55, 0.12), DK, 0, 0.72, 2.42);                              // lift mast
+    pf.add(pin(0.04, 0.2), ST, 0, 0.98, 2.42);
+    for (const sx of [-1, 1]) pf.add(box(0.1, 0.1, 0.1), DK, sx * 0.34, 0.42, 2.42, 0, 0, 0, false);
+    pf.build(plow);
+    const mold = new THREE.Group(); mold.name = 'mold';
+    mold.position.set(0, 0, SP.PZ);
+    const ml = new CB();
+    const fr = [], bk = [];
+    for (let i = 0; i <= 8; i++) {
+      const t = i / 8, y = 0.03 + t * 0.78, cv = Math.sin(t * Math.PI) * 0.13;
+      fr.push([0.18 - cv + t * t * 0.14, y]);
+      bk.push([0.08 - cv + t * t * 0.11, y]);
+    }
+    ml.add(profile([...fr, ...bk.reverse()], SP.HW * 2, 0.012), Y);
+    ml.add(box(SP.HW * 2, 0.06, 0.06), ST, 0, 0.04, 0.19);                         // cutting edge
+    for (let k = 0; k < 6; k++) ml.add(box(0.05, 0.5, 0.1), YD, -SP.HW + 0.25 + k * (SP.HW * 2 - 0.5) / 5, 0.38, -0.0);
+    ml.add(box(SP.HW * 1.8, 0.07, 0.08), YD, 0, 0.22, 0.0);
+    ml.add(box(SP.HW * 2.02, 0.05, 0.12), DK, 0, 0.83, 0.28);                      // top rubber flap rail
+    for (const sx of [-1, 1]) {
+      ml.add(profile([[0.0, 0.03], [0.22, 0.03], [0.34, 0.82], [0.06, 0.82]], 0.04), YD, sx * (SP.HW + 0.01), 0, 0);
+      ml.add(cyl(0.014, 0.75, 6), BK, sx * (SP.HW - 0.06), 1.2, 0.1, 0, 0, 0, false);   // plow markers
+      ml.add(sphere(0.045, 8, 6), OR, sx * (SP.HW - 0.06), 1.58, 0.1);
+      ml.addT(box(0.36, 0.16, 0.02), m.hazard, sx * (SP.HW - 0.3), 0.58, 0.32, -0.45, 0, 0);
+    }
+    ml.add(box(0.36, 0.2, 0.16), DK, 0, 0.36, -0.08);                               // swivel
+    D.boltLine(ml, [-SP.HW + 0.1, 0.06, 0.225], [SP.HW - 0.1, 0.06, 0.225], 9, 'z', 0.8);
+    ml.build(mold);
+    plow.add(mold);
+    root.add(plow);
+    return root;
+  }
+  rigMore() {
+    this.plow = this.part('plow'); this.mold = this.part('mold'); this.spinner = this.part('spinner');
+    this.liftRam = new Ram(this.model, 0.06, 0.32, DK);
+    this.angRams = [new Ram(this.plow, 0.04, 0.4, Y), new Ram(this.plow, 0.04, 0.4, Y)];
+    this.p1 = new THREE.Vector3(); this.p2 = new THREE.Vector3();
+  }
+  applyPlow() {
+    if (!this.plow) return;
+    const lift = (this.bladeT ?? 1) * 0.26, a = this.plowA;
+    this.plow.position.y = lift;
+    this.mold.rotation.y = a;
+    const A = this.p1, B = this.p2;
+    A.set(0, 0.64, 2.3); B.set(0, 0.98 + lift, 2.42);
+    this.liftRam.set(A, B);
+    const ca = Math.cos(a), sa = Math.sin(a);
+    for (let k = 0; k < 2; k++) {
+      const sx = k ? -1 : 1, mx = sx * 0.7, mz = -0.02;
+      A.set(sx * 0.34, 0.42, 2.42);
+      B.set(mx * ca + mz * sa, 0.36, SP.PZ - mx * sa + mz * ca);
+      this.angRams[k].set(A, B);
+    }
+  }
+  animateMore(dt) {
+    this.applyPlow();
+    this.plowing = Math.max(0, this.plowing - dt);
+    if (this.plowing > 0) {
+      this.spinner.rotation.y += dt * 16;
+      if (this.particles.spawn && Math.random() < 0.85) {
+        const p = this.spinner.getWorldPosition(_w);
+        const [fx, fz] = this.fwd();
+        for (let k = 0; k < 2; k++) {
+          const a = Math.random() * TAU;
+          this.particles.spawn(1, p.x, p.y, p.z, Math.cos(a) * 1.6 - fx * 0.8, 0.5 + Math.random() * 0.6, Math.sin(a) * 1.6 - fz * 0.8, 0.045, 1.0, SALT, 0, 1, 0.02);
+        }
+      }
+    }
+  }
+  bladeTo(target, dur) {
+    return { k: 'anim', dur, fn(k, dt, s) { if (s.from === undefined) s.from = this.bladeT; this.bladeT = lerp(s.from, target, ease(k)); this.work = 0.4; return 0.45; } };
+  }
+  angleTo(target, dur) {
+    return { k: 'anim', dur, fn(k, dt, s) { if (s.from === undefined) s.from = this.plowA; this.plowA = lerp(s.from, target, ease(k)); this.work = 0.4; return 0.45; } };
+  }
+  plan(p) {
+    const pos = this.root.position;
+    let start = null, end;
+    if (p.to) { start = p; end = p.to; }
+    else {
+      let ux = p.x - pos.x, uz = p.z - pos.z;
+      const d = Math.hypot(ux, uz);
+      if (d < 3) { [ux, uz] = this.fwd(); end = { x: pos.x + ux * 4, z: pos.z + uz * 4 }; }
+      else { ux /= d; uz /= d; end = { x: p.x, z: p.z }; if (d > 12) start = { x: p.x - ux * 10, z: p.z - uz * 10 }; }
+    }
+    this.side = -this.side;
+    const steps = [this.bladeTo(1, 0.4)];
+    if (start) {
+      let dx = end.x - start.x, dz = end.z - start.z; const d = Math.hypot(dx, dz) || 1; dx /= d; dz /= d;
+      steps.push({ k: 'drive', x: start.x, z: start.z, face: Math.atan2(dx, dz), tol: 0.5 });
+    }
+    steps.push(this.angleTo(this.side * SP.A, 0.7));
+    steps.push(this.bladeTo(0, 0.5));
+    steps.push({ k: 'drive', x: end.x, z: end.z, work: true, tool: this.plowTool, speed: 1.2, tol: 0.35 });
+    steps.push(this.bladeTo(1, 0.5));
+    return steps;
+  }
+  planArea(poly) { return this.planPasses(poly, SP.HW * 2 * Math.cos(SP.A) * 0.85, { ext0: 0.8, ext1: 0.8 }); }
+
+  // skim the loose top along the blade: a thin even skin under the level of the untouched ground just ahead (so it
+  // never digs in), hollows below that level get a little of it, and the rest rolls off the trailing end of the blade
+  // into a ridge beside the path. Whatever kind the ground is (sand, gravel, snow), the ridge is that kind.
+  plowTool(dt, v, s) {
+    if (v <= 1e-4) return 0.6;
+    const n = 7, a = this.plowA, ca = Math.cos(a), sa = Math.sin(a);
+    const xs = this._px || (this._px = new Float32Array(n)), zs = this._pz || (this._pz = new Float32Array(n)), hs = this._ph || (this._ph = new Float32Array(n));
+    let mean = 0;
+    for (let i = 0; i < n; i++) {
+      const l = -SP.HW + 0.18 + i * (2 * SP.HW - 0.36) / (n - 1);
+      const P = this.local(l * ca, SP.PZ + 0.1 - l * sa);
+      xs[i] = P.x; zs[i] = P.z; hs[i] = this.ground(P.x, P.z);
+      const Q = this.local(l * ca, SP.PZ + 0.75 - l * sa);
+      mean += this.ground(Q.x, Q.z);
+    }
+    mean /= n;
+    if (s.level === undefined) s.level = mean;
+    s.level += (mean - s.level) * Math.min(1, dt * 0.7);
+    const lvl = s.level - SP.SKIM, mo = this.mo;
+    let got = 0, mw = 0, gk = 0, km = 0;
+    for (let i = 0; i < n; i++) {
+      if (!this.sand.inside(xs[i], zs[i], 0.3)) continue;
+      const g = this.sand.cutBelow(xs[i], zs[i], 0.24, lvl, SP.CAP - got, mo);
+      got += g; mw += g * mo.v;
+      if (g > gk) { gk = g; km = mo.mat; }   // the ridge is the kind of the biggest bite (snow stays snow)
+    }
+    let avail = got;
+    const moist = got > 0 ? mw / got : 0;
+    for (let i = 0; i < n && avail > 0; i++) {
+      if (hs[i] < lvl - 0.015) {
+        const put = Math.min((lvl - hs[i]) * 8, avail * 0.4);
+        this.sand.addMound(xs[i], zs[i], 0.24, put, moist, km);
+        avail -= put;
+      }
+    }
+    if (avail > 0) {
+      const sg = a >= 0 ? 1 : -1;
+      const W = this.local(sg * (SP.HW * ca + 0.32), SP.PZ - sg * SP.HW * sa - 0.15);
+      this.sand.addMound(clamp(W.x, -LIM - 1, LIM + 1), clamp(W.z, -LIM - 1, LIM + 1), 0.34, avail, moist, km);
+      if (Math.random() < 0.3) { _w.set(W.x, this.ground(W.x, W.z) + 0.25, W.z); this.particles.trickle(_w, 1, km); }
+    }
+    this.plowing = 0.4;
+    this.work = clamp(0.3 + got / 12, 0.3, 1);
+    return 0.7 + 0.3 * clamp(got / 20, 0, 1);
+  }
+  onStop() {
+    const b0 = this.bladeT;
+    if (b0 < 0.99) this.steps.push({ k: 'anim', dur: 0.5, fn(k) { this.bladeT = lerp(b0, 1, ease(k)); return 0.4; } });
+  }
+  onJobDone() { this.plowing = 0; }
+}
+
+export const NEW_MACHINES = [LogTruck, RockBreaker, Snowplow];
+
+// ======================================================================================================================
 //                                                    The fleet
 // ======================================================================================================================
-export const MACHINE_CLASSES = { Bulldozer, MotorGrader, WheelLoader, SkidSteer, Backhoe, DumpTruck, MixerTruck, RoadRoller, WaterTruck, FlatbedTruck };
+export const MACHINE_CLASSES = { Bulldozer, MotorGrader, WheelLoader, SkidSteer, Backhoe, DumpTruck, MixerTruck, RoadRoller, WaterTruck, FlatbedTruck, LogTruck, RockBreaker, Snowplow };
+// the machines that wake up in the sandbox (the excavator and the tower crane are made in main.js)
+export const SANDBOX_MACHINES = [Bulldozer, WheelLoader, Backhoe, SkidSteer, MotorGrader, DumpTruck, FlatbedTruck, MixerTruck, WaterTruck, RoadRoller];
+// the Nature Preserve's three machines join the fleet in the preserve (?preserve=1); in the sandbox only with the
+// hidden test address index.html?newmachines=1
+const newMachinesWanted = () => typeof location !== 'undefined' && /[?&](newmachines|preserve)=1\b/.test(location.search || '');
 
 function discsOverlap(a, ah, ax, az, b, bh, bx, bz, margin) {
   for (const [za, ra] of a) for (const [zb, rb] of b) {
@@ -3940,10 +4981,10 @@ function discsOverlap(a, ah, ax, az, b, bh, bx, bz, margin) {
   return false;
 }
 
-// One of each machine, scattered round the sandbox well apart from each other and from `around` (the excavator),
-// each facing its own random way. A fresh layout every time the game loads.
-export function createFleet({ sand, audio, particles, terrain, fleet = [], dotTexture, around = { x: 0, z: 0 } }) {
-  const kinds = [Bulldozer, WheelLoader, Backhoe, SkidSteer, MotorGrader, DumpTruck, FlatbedTruck, MixerTruck, WaterTruck, RoadRoller];
+// One of each machine (of `kinds`), scattered round the sandbox well apart from each other and from `around` (the
+// excavator), each facing its own random way. A fresh layout every time the game loads.
+export function createFleet({ sand, audio, particles, terrain, fleet = [], dotTexture, around = { x: 0, z: 0 }, kinds }) {
+  if (!kinds) kinds = newMachinesWanted() ? [...SANDBOX_MACHINES, ...NEW_MACHINES] : SANDBOX_MACHINES;
   const H = sand.size / 2;
   const placed = [];
   const fits = (S, x, z, heading, gap) => {

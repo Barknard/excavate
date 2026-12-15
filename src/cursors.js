@@ -55,6 +55,21 @@ export const ICONS = {
     <path d="M5 18 Q5 10 11 10 Q17 10 17 18 Z" fill="#a3a7ab"/><path d="M8 13.5 Q9.5 12 11.5 12" fill="none" stroke="#e6e8ea" stroke-width="1.3"/>
     <circle cx="7" cy="25" r="3.2" fill="#3a3e45"/><circle cx="18" cy="25" r="3.2" fill="#3a3e45"/>
     <path d="M22.5 14 L29 14 L30 22 L22.5 22 Z" fill="#f2b705"/><path d="M4 30 L28 30" stroke="#c9a877" stroke-width="2"/>`, 3, 29),
+  // the log truck: two logs on a bunk between orange stakes, the bunk's corner is the hot spot
+  logs: svg(`<path d="M4 9 L4 25 M28 9 L28 25" stroke-width="3.4"/><path d="M4 9 L4 25 M28 9 L28 25" stroke="#ee7a22" stroke-width="1.8"/>
+    <rect x="5" y="17" width="22" height="7" rx="3.5" fill="#b07a46"/><rect x="7" y="10" width="18" height="7" rx="3.5" fill="#c08a50"/>
+    <circle cx="8.5" cy="20.5" r="2.2" fill="#e8c58a" stroke-width="1.2"/><circle cx="10.5" cy="13.5" r="2.2" fill="#e8c58a" stroke-width="1.2"/>
+    <path d="M2 26 L30 26" stroke-width="2.6"/><path d="M4 30 L28 30" stroke="#c9a877" stroke-width="2"/>`, 3, 29),
+  // the rock breaker: the black hammer's chisel tapping a cracked grey rock (the chisel's tip is the hot spot)
+  break: svg(`<rect x="11" y="1.5" width="9" height="13" rx="2" fill="#3a3e45"/><path d="M11 5 L20 5" stroke="#c8452f" stroke-width="2"/>
+    <path d="M15.5 14.5 L15.5 20" stroke-width="3.6"/><path d="M15.5 14.5 L15.5 20" stroke="#d7dce3" stroke-width="1.8"/>
+    <path d="M3 30 Q2 22 9 21 L22 21 Q30 22 29 30 Z" fill="#a3a7ab"/><path d="M15.5 21 L14 25 L17 27 L15.5 30" fill="none" stroke-width="1.4"/>
+    <path d="M9 18 L7 16 M22 18 L24 16 M12 17 L11 14.5" stroke="#c9a877" stroke-width="1.4"/>`, 15, 21),
+  // the snowplow: a big angled blade rolling a ridge of snow (or sand) off its end; the blade's edge is the hot spot
+  plow: svg(`<path d="M3 26 Q9 21 7 9 L19 4 Q21 16 15 25 Z" fill="#f2b705"/><path d="M5 26 L16 25" stroke="#d7dce3" stroke-width="2.2"/>
+    <path d="M10 12 L14 10.5" stroke="#d99a00" stroke-width="1.4"/>
+    <path d="M17 29 Q19 20 24 20 Q30 21 30 29 Z" fill="#f4f8fb"/><path d="M21 23 Q23 21.5 25 22" fill="none" stroke="#c5d6e2" stroke-width="1.2"/>
+    <path d="M3 30 L29 30" stroke="#c9a877" stroke-width="2"/>`, 5, 27),
   // over a machine: a hard hat inside the orange pick-me corners of the selection box (the hot spot is the middle)
   pick: svg(`<path d="M2 9 L2 2 L9 2 M23 2 L30 2 L30 9 M30 23 L30 30 L23 30 M9 30 L2 30 L2 23" fill="none" stroke-width="4.4"/>
     <path d="M2 9 L2 2 L9 2 M23 2 L30 2 L30 9 M30 23 L30 30 L23 30 M9 30 L2 30 L2 23" fill="none" stroke="#ff9a1f" stroke-width="2.4"/>
@@ -80,5 +95,5 @@ export function cursorFor(id) {
 
 // which cursor a machine's job uses
 export function machineCursorId(action) {
-  return { dig: 'dig', push: 'push2', grade: 'grade', scoop: 'scoop', haul: 'haul', pour: 'pour', roll: 'roll', spray: 'spray', lift: 'lift', carry: 'carry' }[action] || 'dig';
+  return { dig: 'dig', push: 'push2', grade: 'grade', scoop: 'scoop', haul: 'haul', pour: 'pour', roll: 'roll', spray: 'spray', lift: 'lift', carry: 'carry', logs: 'logs', break: 'break', plow: 'plow' }[action] || 'dig';
 }

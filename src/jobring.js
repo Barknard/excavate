@@ -22,6 +22,7 @@ const JOBS = {
   loader: ['dig', 'fill', 'load'],
   skidsteer: ['dig', 'fill', 'load'],
   dumptruck: ['fill', 'dump', 'dig'],
+  logtruck: ['load', 'dump'],   // Load: fetch the logs and sticks here onto the bunk; Dump: lay the load down here
 };
 export function jobsFor(m) { return (m && JOBS[m.kind]) || []; }
 

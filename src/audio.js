@@ -287,6 +287,15 @@ export class Audio {
     this.burst(t, 0.07, 'bandpass', 700, 0.1 * v, 2.5, 0);
   }
 
+  // the rock breaker's hammer (vehicles.js): a soft, muffled tap, a low knock with a short gritty tick on top
+  hammerTap(v = 1) {
+    if (!this.ready) return;
+    const t = this.ctx.currentTime;
+    this.thump(t, 0.13 * v, 110);
+    this.burst(t, 0.05, 'bandpass', 1500, 0.05 * v, 1.8, 0);
+    this.metal(t, 0.025 * v, 1.4, 0.12);
+  }
+
   // a struck steel plate: a few inharmonic partials that ring and die away
   metal(t, v, pitch = 1, dur = 0.25) {
     const c = this.ctx;
@@ -417,6 +426,28 @@ export class Audio {
     o.frequency.setValueAtTime(1050, t); o.frequency.linearRampToValueAtTime(1450, t + 0.07); o.frequency.linearRampToValueAtTime(1150, t + 0.16);
     const g = c.createGain(); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.03, t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.18);
     o.connect(g).connect(this.master); o.start(t); o.stop(t + 0.2);
+  }
+
+  // a small animal tapped (animals.js): one quiet, soft call. shape 0 a rising peep, 1 a two-note chirp, 2 a low
+  // wobbly bleat or croak, 3 a soft quack, 4 a hawk's far-off "kee-ah"; pitch 1 is middle, small animals higher
+  animal(pitch = 1, shape = 0) {
+    if (!this.ready || this.muted) return;
+    const c = this.ctx, t = c.currentTime, f = 620 * pitch, fr = (o, at, v) => o.frequency.setValueAtTime(v, at);
+    const dur = [0.16, 0.2, 0.32, 0.15, 0.55][shape] || 0.16, peak = shape === 2 || shape === 3 ? 0.022 : 0.028;
+    const o = c.createOscillator(), g = c.createGain(), lp = c.createBiquadFilter();
+    o.type = shape === 3 ? 'sawtooth' : shape === 0 || shape === 4 ? 'sine' : 'triangle';
+    lp.type = 'lowpass'; lp.frequency.value = shape === 3 ? f * 1.8 : Math.min(6000, f * 4); lp.Q.value = shape === 3 ? 4 : 0.7;
+    if (shape === 0) { fr(o, t, f * 0.9); o.frequency.exponentialRampToValueAtTime(f * 1.3, t + 0.12); }
+    else if (shape === 1) { fr(o, t, f * 1.2); fr(o, t + 0.09, f * 1.4); }
+    else if (shape === 2 || shape === 3) {
+      fr(o, t, f * 0.5); o.frequency.linearRampToValueAtTime(f * 0.42, t + dur);
+      const lfo = c.createOscillator(), lg = c.createGain(); lfo.frequency.value = shape === 2 ? 17 : 30; lg.gain.value = f * 0.03;
+      lfo.connect(lg).connect(o.frequency); lfo.start(t); lfo.stop(t + dur + 0.05);
+    } else { fr(o, t, f * 1.5); o.frequency.exponentialRampToValueAtTime(f * 0.95, t + dur); }
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(peak, t + 0.025);
+    if (shape === 1) { g.gain.exponentialRampToValueAtTime(0.002, t + 0.08); g.gain.exponentialRampToValueAtTime(peak, t + 0.11); }
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(lp).connect(g).connect(this.master); o.start(t); o.stop(t + dur + 0.05);
   }
 
   // ---------- walkie-talkie ----------

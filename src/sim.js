@@ -130,6 +130,9 @@ export class Sand {
     this.n = n;
     this.size = size;
     this.dx = size / n;
+    // world position of the middle of the box (0, 0 in the sandbox; the Nature Preserve slides it, see simwindow.js),
+    // how far from the world's middle machines may go (bound), and the ground outside the box (far: null in the sandbox)
+    this.ox = 0; this.oz = 0; this.bound = size / 2; this.far = null;
     const N = n * n;
     this.h = new Float32Array(N);
     this.m = new Float32Array(N);
@@ -187,11 +190,12 @@ export class Sand {
   idx(i, j) { return j * this.n + i; }
 
   // world (x,z) to continuous cell coords
-  toCell(x, z) { return [(x + this.size / 2) / this.dx - 0.5, (z + this.size / 2) / this.dx - 0.5]; }
-  toWorld(i, j) { return [(i + 0.5) * this.dx - this.size / 2, (j + 0.5) * this.dx - this.size / 2]; }
+  toCell(x, z) { return [(x - this.ox + this.size / 2) / this.dx - 0.5, (z - this.oz + this.size / 2) / this.dx - 0.5]; }
+  toWorld(i, j) { return [(i + 0.5) * this.dx - this.size / 2 + this.ox, (j + 0.5) * this.dx - this.size / 2 + this.oz]; }
 
   inside(x, z, margin = 0) {
     const s = this.size / 2 - margin;
+    x -= this.ox; z -= this.oz;
     return x > -s && x < s && z > -s && z < s;
   }
 
@@ -200,6 +204,7 @@ export class Sand {
   surfaceAt(x, z) { return this.sample(this.h, x, z) + this.sample(this.w, x, z); }
   sample(arr, x, z) {
     const n = this.n;
+    if (this.far !== null && !this.inside(x, z)) return this.far.sample(arr, x, z);   // the preserve's ground outside the box
     let [fi, fj] = this.toCell(x, z);
     fi = Math.min(n - 1.001, Math.max(0, fi));
     fj = Math.min(n - 1.001, Math.max(0, fj));
@@ -365,7 +370,7 @@ export class Sand {
   cellAt(x, z) {
     if (!this.inside(x, z)) return -1;
     const n = this.n;
-    const fi = (x + this.size / 2) / this.dx - 0.5, fj = (z + this.size / 2) / this.dx - 0.5;
+    const fi = (x - this.ox + this.size / 2) / this.dx - 0.5, fj = (z - this.oz + this.size / 2) / this.dx - 0.5;
     const i = Math.min(n - 1, Math.max(0, Math.round(fi))), j = Math.min(n - 1, Math.max(0, Math.round(fj)));
     return j * n + i;
   }
@@ -668,7 +673,7 @@ export class Sand {
       this.blockW[((j / B) | 0) * nb + ((i / B) | 0)] -= t;
     }
     if (vol <= 0) return 0;
-    if (!this.inside(tx, tz, 0.1)) { tx = Math.max(-this.size / 2 + 0.2, Math.min(this.size / 2 - 0.2, tx)); tz = Math.max(-this.size / 2 + 0.2, Math.min(this.size / 2 - 0.2, tz)); }
+    if (!this.inside(tx, tz, 0.1)) { tx = this.ox + Math.max(-this.size / 2 + 0.2, Math.min(this.size / 2 - 0.2, tx - this.ox)); tz = this.oz + Math.max(-this.size / 2 + 0.2, Math.min(this.size / 2 - 0.2, tz - this.oz)); }
     const keep = [this.poured, this.waterTotal, this.pours.length];
     this.addWater(tx, tz, r, vol);
     this.poured = keep[0]; this.waterTotal = keep[1]; this.pours.length = keep[2];   // moved, not new
@@ -784,7 +789,7 @@ export class Sand {
           // a real slide (not a creep): remember a few, so loose grains can be seen tumbling down it
           if (amount > dx * 0.12 && this.slideN < 32 && Math.random() < 0.06) {
             const o = this.slideN++ * 4, L = ND[qMax];
-            this.slides[o] = (i + 0.5) * dx - this.size / 2; this.slides[o + 1] = (j + 0.5) * dx - this.size / 2;
+            this.slides[o] = (i + 0.5) * dx - this.size / 2 + this.ox; this.slides[o + 1] = (j + 0.5) * dx - this.size / 2 + this.oz;
             this.slides[o + 2] = NI[qMax] * dx / L; this.slides[o + 3] = NJ[qMax] * dx / L;
           }
         }

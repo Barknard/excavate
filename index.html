@@ -47,7 +47,7 @@
   @media (prefers-reduced-motion: reduce) { #title h1 span, #title .bar { animation: none; transform: none; } #title h1 span::after { display: none; } }
   #title:not(.go) h1 span, #title:not(.go) h1 span::after, #title:not(.go) .bar { animation-play-state: paused; }
   /* the start choice: once loaded, the letters shrink up to the top and two big picture cards pop in. Sandbox starts
-     today's game; the Nature Preserve is greyed out with a padlock and only wobbles when tapped (coming later). */
+     today's game; the Nature Preserve card opens index.html?preserve=1 (still being built, unlocked so it can be watched as it grows). */
   #title { --vh: 100vh; }
   @supports (height: 100dvh) { #title { --vh: 100dvh; } }
   #title .bar { transition: opacity .25s ease; }
@@ -144,7 +144,7 @@
   </g>
   <ellipse cx="156" cy="108" rx="10" ry="3" fill="#d9b46c"/>
 </svg></span><b>Sandbox</b></span></button>
-<button class="card locked" id="pickNature" style="--k:1" aria-label="Nature Preserve, coming soon" aria-disabled="true"><span class="in"><span class="pic"><svg viewBox="0 0 200 150" aria-hidden="true">
+<button class="card" id="pickNature" style="--k:1" aria-label="Nature Preserve"><span class="in"><span class="pic"><svg viewBox="0 0 200 150" aria-hidden="true">
   <rect width="200" height="150" fill="#bfe3f5"/>
   <g stroke="#2a2118" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round">
     <path d="M94 76 L140 14 L190 76 Z" fill="#9aa6b5"/>
@@ -173,12 +173,7 @@
     <rect x="172" y="102" width="16" height="9" rx="2" fill="#ffc21a" stroke-width="2.5"/>
     <rect x="181" y="96" width="8" height="8" rx="1.5" fill="#ffc21a" stroke-width="2.5"/>
   </g>
-</svg></span><b>Nature Preserve</b><svg class="lock" viewBox="0 0 60 64" aria-hidden="true">
-  <path d="M18 30 V20 a12 12 0 0 1 24 0 V30" fill="none" stroke="#2a2118" stroke-width="12" stroke-linecap="round"/>
-  <path d="M18 30 V20 a12 12 0 0 1 24 0 V30" fill="none" stroke="#c9ced6" stroke-width="5.5" stroke-linecap="round"/>
-  <rect x="7" y="28" width="46" height="32" rx="8" fill="#ffc21a" stroke="#2a2118" stroke-width="4"/>
-  <circle cx="30" cy="41" r="4.5" fill="#2a2118"/><rect x="28" y="42" width="4" height="10" rx="2" fill="#2a2118"/>
-</svg></span></button>
+</svg></span><b>Nature Preserve</b></span></button>
 </div></div>
 <div id="intro"><video id="introVid" src="media/intro.mp4" playsinline preload="auto"></video><button class="play" aria-label="Play"><svg viewBox="0 0 10 10"><path d="M2 1.2 Q2 .6 2.6 .9 L9 4.5 Q9.5 5 9 5.5 L2.6 9.1 Q2 9.4 2 8.8 Z" fill="#fff"/></svg></button></div>
 <div class="turnme early"><svg viewBox="0 0 320 300" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -229,7 +224,7 @@
   })();
   // the title stays for at least 3.6 s (letters land, the stripe slides in) and until the sandbox is ready. Then the letters
   // glide up small to the top and the start choice pops in: Sandbox starts today's game (the title fades off as before,
-  // and the play clock still waits for the first touch in the sandbox); the Nature Preserve is locked for now and only wobbles.
+  // and the play clock still waits for the first touch in the sandbox); the Nature Preserve card reloads into the preserve.
   (function () {
     var t = document.getElementById('title'), MIN = 3600, gone = false, started = false, menu = false, menuAt = 0, sndAc = null;
     function ready() { return document.body.classList.contains('ready'); }
@@ -237,6 +232,8 @@
     function closeSnd() { var a = sndAc; sndAc = null; if (a) { try { a.close(); } catch (e) {} } }
     function showMenu() {
       if (menu || gone) return; menu = true;
+      // the hidden address index.html?preserve=1 skips the cards: the Nature Preserve starts after the title (its card stays locked)
+      if (/[?&]preserve=1(&|$)/.test(location.search)) { window.excavateMode = 'preserve'; closeSnd(); go(); return; }
       var bar = t.querySelector('.bar'); if (bar) bar.classList.add('bye');
       setTimeout(function () {
         // measured before and after the switch, so the letters glide from where they were at any screen size
@@ -280,7 +277,10 @@
     var nat = document.getElementById('pickNature');
     nat.addEventListener('click', function (e) {
       e.preventDefault(); e.stopPropagation();
-      nat.classList.remove('wob'); void nat.offsetWidth; nat.classList.add('wob');
+      if (!menu || gone || Date.now() - menuAt < 400) return;
+      // the preserve is a different world, built when the page loads: open it fresh, skipping the studio intro this time
+      closeSnd();
+      location.href = 'index.html?preserve=1&skip=1';
     });
     nat.addEventListener('animationend', function (e) { if (e.animationName === 'tl-wob') nat.classList.remove('wob'); });
     // a tap on the title once the game is ready skips straight to the choice
@@ -382,6 +382,8 @@
       setTimeout(function () { if (!shown) finish(true); }, 5000);     // never got going: skip it
       setTimeout(function () { finish(false); }, 15000);               // stalled partway: move on
     }
+    // coming from the Nature Preserve card: no second studio intro, straight to the title
+    if (/[?&]skip=1(&|$)/.test(location.search)) { done = true; box.style.display = 'none'; window.startTitle(null); setTimeout(function () { box.remove(); }, 0); return; }
     box.addEventListener('click', function (e) { e.preventDefault(); start(); });   // click, not pointerdown: a touch only counts as a real tap (sound allowed) once the finger lifts
   })();
   // safety net: if the game fails while starting, say so in plain words instead of leaving the title up forever

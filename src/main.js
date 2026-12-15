@@ -22,6 +22,7 @@ import { TowerCrane } from './crane.js';
 import { Builder } from './build.js';
 import { Crew } from './crew.js';
 import { Radio } from './radio.js';
+import { PRESERVE, PRESERVE_SPAN, Preserve } from './preserve.js';   // the Nature Preserve (hidden address ?preserve=1)
 
 // The site is huge: 64 x 64 units of sand. At the starting zoom you have to zoom out about four times
 // before the edges come into view.
@@ -29,7 +30,7 @@ const N = 512, SIZE = 64, DEPTH = 0.9 + BED, SEED = 7;
 const H = SIZE / 2;
 const HOME = { x: -4, z: -4, heading: Math.random() * Math.PI * 2 };   // near the middle, facing a random way
 const CLOSE_SPAN = 16;     // world units across the shorter side of the screen in close-up view (zoom changes it)
-const MIN_SPAN = 6, MAX_SPAN = SIZE * 1.5;
+const MIN_SPAN = 6, MAX_SPAN = PRESERVE ? PRESERVE_SPAN : SIZE * 1.5;
 const LAYOUT = 5;          // bump when the world changes size, so old saved zoom and sand are left behind
 const AZ = Math.PI / 4;
 
@@ -57,7 +58,9 @@ if (!savedSand) sand.fill(DEPTH, SEED);
 const audio = new Audio();
 audio.setVolume(store.data.volume);
 const particles = new Particles(sand);
-const terrain = new Terrain(sand);
+// the preserve lays its big map under the sand and slides the sand over it as a window; its terrain draws both
+const preserve = PRESERVE ? new Preserve({ sand, seed: SEED }) : null;
+const terrain = preserve ? preserve.terrain : new Terrain(sand);
 const scenery = new Scenery(SIZE);
 const excavator = new Excavator({ sand, audio, particles, terrain, home: { ...HOME } });
 const fleet = [excavator];
@@ -67,6 +70,7 @@ excavator.fleet = fleet;
 const crane = new TowerCrane({ sand, audio, particles, fleet, dotTexture: particles.dotTexture, home: { x: 3, z: -3 } });
 fleet.push(crane);
 createFleet({ sand, audio, particles, terrain, fleet, dotTexture: particles.dotTexture, around: HOME });
+if (preserve) preserve.setupFleet(fleet);   // the preserve parks them all in rows in its yard
 for (const m of fleet) m.startHome = { ...m.home };
 const marker = new Marker(sand);
 fleet.onTeam = (a, b) => { marker.link(a, b); wakeRender(); };   // a soft dotted line when one machine calls another to help
@@ -226,7 +230,7 @@ function layoutCamera() {
   const aspect = w / h;
   if (cam.view === 'whole') {
     cam.elev = THREE.MathUtils.clamp(Math.asin(Math.min(1, 1 / aspect)), THREE.MathUtils.degToRad(30), THREE.MathUtils.degToRad(55));
-    const across = SIZE * Math.SQRT2 + 1.2;                   // diamond width on screen
+    const across = preserve ? preserve.across : SIZE * Math.SQRT2 + 1.2;   // diamond width on screen (the preserve: its whole map)
     const tall = across * Math.sin(cam.elev) + 2.2 * Math.cos(cam.elev) + 1.0;
     cam.ppu = Math.min(w / across, h / tall);
   } else {
@@ -241,7 +245,7 @@ function layoutCamera() {
   particles.uniforms.uScale.value = cam.ppu * renderer.getPixelRatio();
   particles.waterfx.uniforms.uScale.value = cam.ppu * renderer.getPixelRatio();
   const sc = daylight.sun.shadow.camera;
-  const r = cam.view === 'whole' ? H * 1.5 + 3 : Math.max(hw, hh) * 1.25 + 3;
+  const r = cam.view === 'whole' ? (preserve ? preserve.across * 0.55 : H * 1.5 + 3) : Math.max(hw, hh) * 1.25 + 3;
   sc.left = -r; sc.right = r; sc.top = r; sc.bottom = -r; sc.far = Math.max(sc.far, 160); sc.updateProjectionMatrix();
   // haze only far beyond what is on screen, so the far edges melt away
   const reach = Math.max(hw, hh / Math.sin(cam.elev));
@@ -253,7 +257,7 @@ function layoutCamera() {
 }
 
 function placeCamera() {
-  const t = cam.view === 'whole' ? new THREE.Vector3(0, BED + 0.5, 0) : cam.target;
+  const t = cam.view === 'whole' ? (preserve ? preserve.middle : new THREE.Vector3(0, BED + 0.5, 0)) : cam.target;
   const D = 80;
   camera.position.set(t.x + Math.sin(AZ) * Math.cos(cam.elev) * D, t.y + Math.sin(cam.elev) * D, t.z + Math.cos(AZ) * Math.cos(cam.elev) * D);
   camera.lookAt(t);
@@ -263,6 +267,7 @@ function placeCamera() {
 
 // keep the middle of the screen over the sand, with a little grass showing at most
 function clampTarget(v) {
+  if (preserve) { preserve.clampTarget(v); return; }   // the preserve: over its map
   const lim = H - 2;
   v.x = THREE.MathUtils.clamp(v.x, -lim, lim); v.z = THREE.MathUtils.clamp(v.z, -lim, lim);
 }
@@ -385,7 +390,7 @@ function resetSandbox() {
   input.carry = 0; input.carryAt = null;
   marker.cancel();
   particles.clear();
-  sand.fill(DEPTH, SEED, true);
+  if (preserve) preserve.reset(); else sand.fill(DEPTH, SEED, true);   // the preserve: its whole map as new
   extras.reset();
   builder.clear();
   terrain.clearMarks();
@@ -425,7 +430,7 @@ function zoomBy(f) {
   if (cam.view === 'whole') {
     if (f >= 1) return;
     cam.view = 'close'; cam.span = MAX_SPAN;
-  }
+  } else if (preserve && f > 1 && cam.span >= MAX_SPAN - 1e-3) { cam.view = 'whole'; cam.vel.set(0, 0, 0); layoutCamera(); return; }   // the preserve: out to its whole map
   const s = THREE.MathUtils.clamp(cam.span * f, MIN_SPAN, MAX_SPAN);
   if (Math.abs(s - cam.span) < 1e-3) return;
   // keep the middle of the screen where it is
@@ -469,7 +474,7 @@ const toolbar = new Toolbar({
   onTuck(v) { store.data.trayTucked = v; store.save(); },
   // the ground picker: the next kind for the bucket (sand, soil, gravel, clay), and the bucket in hand
   onGround() { audio.unlock(); setGround((input.bucketMat + 1) % 4, true); select('bucket'); },
-  onBuild(id) { audio.unlock(); if (!started) { started = true; daylight.start(); } builder.build(id, buildArea()); wakeRender(); },
+  onBuild(id) { audio.unlock(); if (!started) { started = true; daylight.start(); } if (!preserve || preserve.canBuild()) builder.build(id, buildArea()); wakeRender(); },
 });
 builder.onChange = (id) => { if (toolbar.markBuild) toolbar.markBuild(id); wakeRender(); };   // the card of the scene being built
 function setGround(g, save) {
@@ -529,6 +534,7 @@ function frame(now) {
   if (terrain.updateMarks(dt)) busy = true;
   if (daylight.justEnded) { daylight.justEnded = false; endOfDay(); busy = true; }
 
+  if (preserve) busy = preserve.update() || busy;   // the preserve's window slides and far ground (before terrain.update)
   terrain.update();
   scene.background = daylight.bg;
   scene.fog.color.copy(daylight.bg);
@@ -550,6 +556,7 @@ function frame(now) {
   else slowFrames = 0;
 }
 
+if (preserve) preserve.attach({ scene, camera, cam, canvas, scenery, select, wake: wakeRender, layout: layoutCamera, hideFar: [selBox, crew.group, extras.group] });   // far ground, icons, yard button
 layoutCamera();
 select(TOOLS.includes(store.data.tool) ? store.data.tool : 'shovel');
 terrain.updateAll();
@@ -563,5 +570,8 @@ try {
   }
 } catch (e) { /* fine without it */ }
 
+// hidden test address ?animals=1: the Nature Preserve's small animals, a mix of them in the sandbox (animals.js)
+if (/[?&]animals=1/.test(location.search || '')) import('./animals.js').then((m) => m.sandboxTest({ scene, camera, sand, fleet, audio, crew, input, view: viewInfo, playing: sitePlaying }));
+
 // for testing from the console
-window.excavate = { sand, excavator, fleet, select, toolbar, selBox, daylight, cam, audio, store, input, marker, terrain, particles, goodnight, extras, turnMe, fullScreen, crane, crew, radio, builder, buildArea };
+window.excavate = { sand, excavator, fleet, select, toolbar, selBox, daylight, cam, audio, store, input, marker, terrain, particles, goodnight, extras, turnMe, fullScreen, crane, crew, radio, builder, buildArea, preserve };

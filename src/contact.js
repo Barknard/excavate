@@ -47,6 +47,9 @@ const BODY = {
   watertruck: [[1.24, 1.14, 0], [0, 1.14, 0], [-1.22, 1.14, 0]],
   flatbed: [[1.22, 1.14, 0], [0.06, 1.14, 0], [-1.1, 1.14, 0]],
   roller: [[0.46, 1.1, 0], [-0.62, 1.1, 0]],
+  logtruck: [[1.22, 1.14, 0], [0.06, 1.14, 0], [-1.1, 1.14, 0]],
+  rockbreaker: [[0.42, 0.92, 0], [-0.42, 0.92, 0]],
+  snowplow: [[2.62, 1.25, 0], [1.22, 1.14, 0], [0.06, 1.14, 0], [-1.1, 1.14, 0]],
 };
 // big props the machines go round (st 'out' only: one the crane is carrying is in the air): [x, r] along the prop's
 // own x axis (the log lies along it)
@@ -308,7 +311,7 @@ export function sideStep(m, o) {
     pref = Math.abs(gl) > 0.5 ? Math.sign(gl) : (m.fleet ? m.fleet.indexOf(m) : 0) % 2 ? 1 : -1;
   }
   body(m);
-  const C = m._bodyR + halfW(o) + 0.65, L = m.sand ? m.sand.size / 2 - 1.9 : 1e9;
+  const C = m._bodyR + halfW(o) + 0.65, L = m.sand ? (m.sand.bound ?? m.sand.size / 2) - 1.9 : 1e9;
   const save = m._feet, sf = m._feetF;
   m._feet = m._body; m._feetF = FRAME; m._reach = m._bodyR; m.nBody = m._feet.length;   // a tool held up does not count
   let best = null, bc = Infinity;
@@ -467,7 +470,7 @@ export function settle(fleet, time, dt) {
   return any;
 }
 function shove(m, dx, dz) {
-  const p = m.root.position, L = m.sand ? m.sand.size / 2 - 1.75 : 1e9;
+  const p = m.root.position, L = m.sand ? (m.sand.bound ?? m.sand.size / 2) - 1.75 : 1e9;
   p.x = clamp(p.x + dx, -L, L); p.z = clamp(p.z + dz, -L, L);
   m.quiet = false; m.restful = false; m.rideT = 0; m.gcheck = 0;
   if (m.drive && m.drive.route) m.drive.offPlan = true;

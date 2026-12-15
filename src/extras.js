@@ -374,6 +374,20 @@ export class Extras {
     if (wd > 0.03) this.particles.splash({ x: t.x, y: g + wd, z: t.z }, 6);
     else this.particles.dust({ x: t.x, y: g + 0.05, z: t.z }, t.spec.heavy ? 3 : 2);
   }
+  // a rock broken up (the rock breaker, vehicles.js): it goes, and pieces of the given kinds roll out round where it
+  // lay (none for a pebble: that one becomes gravel ground). Returns the new pieces.
+  crack(t, kinds) {
+    const i = this.toys.indexOf(t);
+    if (i < 0 || t.st !== 'out') return [];
+    this.toys.splice(i, 1); this.group.remove(t.obj); t.st = 'gone';
+    const s = this.sand, d = t.spec.r * 0.45;
+    return kinds.map((k, n) => {
+      const a = t.yaw + (n + 0.5) / kinds.length * TAU, x = t.x + Math.sin(a) * d, z = t.z + Math.cos(a) * d;
+      const p = this.addToy(k, x, z, Math.max(s.heightAt(x, z), t.y) + 0.05, t.yaw + n * 2.1, 'out');
+      p.vy = 1.1;
+      return p;
+    });
+  }
   buryToys() {
     const s = this.sand, lim = s.size / 2 - 5;
     const taken = [];

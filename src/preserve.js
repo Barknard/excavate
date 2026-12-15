@@ -1,0 +1,332 @@
+// The Nature Preserve, stage 1 (the world shell): a big map of 12 x 11 chunks (chunks.js) with the sandbox's sim
+// sliding over it as a 64 x 64 window (simwindow.js), drawn in detail inside the window (windowterrain.js) and from
+// the coarse grid everywhere else (farterrain.js). The machines, hand tools and camera are the sandbox's own; this
+// file only sets the world up and does the few things the bigger world needs:
+//   - the fleet parks in two neat rows in the gravel yard, facing the camera, the tower crane between them
+//   - the window follows the followed machine, a picked machine at work, or else the middle of the screen
+//   - machines well outside the window wait (they still drive there, riding on the coarse ground, but they dig,
+//     dump and pour only in the window), so nothing ever changes ground that the sim is not holding
+//   - zoomed far out, machines show as big friendly icons; the whole view shows the whole map
+//   - a yard button brings the camera home
+// Opened only from the hidden address index.html?preserve=1. Every visit starts fresh (nothing is saved).
+import * as THREE from 'three';
+import { ChunkStore, MAP_X0, MAP_X1, MAP_Z0, MAP_Z1, BASE, NCX, NCZ } from './chunks.js';
+import { SimWindow } from './simwindow.js';
+import { WindowTerrain, groundMaterials } from './windowterrain.js';
+import { FarTerrain } from './farterrain.js';
+import { TRAY } from './tbicons.js';
+
+export const PRESERVE = typeof location !== 'undefined' && /[?&]preserve=1(&|$)/.test(location.search || '');
+export const PRESERVE_SPAN = 130;     // the widest close view (world units across the screen's short side)
+const ICON_SPAN = 100;                // wider than this, machines show as icons
+const BOUND = 78;                     // machines stay this far each way from the world's middle
+const OUT = 1.5;                      // a machine this far past the window's edge waits (unless it is driving)
+const DRIVING = new Set(['driving', 'parking']);
+const RESTING = new Set(['ready', 'asleep', 'sleeping']);
+
+export class Preserve {
+  constructor({ sand, seed = 7 }) {
+    this.sand = sand;
+    this.store = new ChunkStore(seed);
+    this.win = new SimWindow(sand, this.store);
+    sand.far = this.win; sand.bound = BOUND; sand.yTop = this.store.top + 2;
+    this.win.loadAll();
+    this.win.warm();
+    // the elevation lines as the shaders show them: the grown-ups' setting, faded out when zoomed far out
+    this.shown = { value: 1 };
+    this.terrain = new WindowTerrain(sand, this.win, this.shown);
+    this.far = new FarTerrain(this.store, groundMaterials(this.shown).material);
+    this.terrain.onChunkShown = (cx, cz, on) => this.far.setHidden(cx, cz, on);
+    for (const sl of this.terrain.slots) if (sl.built) this.far.setHidden(sl.cx, sl.cz, true);
+    this.win.onShift = (ax, d) => this.terrain.onShift(ax, d);
+    // one slide out and back before play starts, so the first real slide runs warmed-up code (no first-time hitch)
+    for (const d of [1, -1]) { this.win.slideNow('x', d); while (this.terrain.pending.length) this.terrain.update(); }
+    this.win.stats = { slides: 0, prepMs: 0, shiftMs: 0, maxPrepMs: 0, maxShiftMs: 0 };
+    this.terrain.stats = { builds: 0, buildMs: 0, maxBuildMs: 0 };
+    this.middle = new THREE.Vector3((MAP_X0 + MAP_X1) / 2, BASE, (MAP_Z0 + MAP_Z1) / 2);
+    this.yard = new THREE.Vector3(0, BASE, 0);
+    // the whole map's width on screen, seen from the camera's corner
+    this.across = ((MAP_X1 - MAP_X0) + (MAP_Z1 - MAP_Z0)) / Math.SQRT2 + 2;
+    this.fleet = null; this.icons = null; this.farView = false;
+    this.stats = { frames: 0, ms: 0, maxMs: 0 };
+  }
+
+  // ---------------- the fleet ----------------
+  // all machines park in the yard: two rows facing the camera, the excavator in the middle of the front row,
+  // the tower crane (already standing at 3, -3) between the rows
+  setupFleet(fleet) {
+    this.fleet = fleet;
+    const heading = Math.PI / 4, along = [Math.SQRT1_2, -Math.SQRT1_2];
+    const byKind = (k) => fleet.find((m) => m.kind === k);
+    const rows = [
+      { at: [7, 7], kinds: ['bulldozer', 'loader', 'excavator', 'backhoe', 'skidsteer'] },
+      { at: [-7, -7], kinds: ['grader', 'dumptruck', 'flatbed', 'mixer', 'watertruck', 'roller'] },
+    ];
+    const placed = new Set();
+    for (const row of rows) {
+      const ms = row.kinds.map(byKind).filter((m) => m && !placed.has(m));
+      ms.forEach((m, k) => {
+        const t = (k - (ms.length - 1) / 2) * 5;
+        this.park(m, row.at[0] + along[0] * t, row.at[1] + along[1] * t, heading);
+        placed.add(m);
+      });
+    }
+    // machines not in the lists (the preserve's own new kinds) make a third row behind the back row
+    const rest = fleet.filter((m) => !placed.has(m) && m.kind !== 'crane' && m.root);
+    rest.forEach((m, k) => {
+      const t = (k - (rest.length - 1) / 2) * 5;
+      this.park(m, -13.5 + along[0] * t, -13.5 + along[1] * t, heading);
+    });
+    // a machine outside the window waits where it is, unless it is driving
+    for (const m of fleet) {
+      if (m.preserveWait) continue;
+      const up = m.update.bind(m);
+      m.preserveWait = true;
+      m.update = (dt, time) => (this.mayRun(m) ? up(dt, time) : false);
+    }
+    // the ground back as the world made it (the mixer filled its drum from round its first spot)
+    this.win.loadAll();
+    this.terrain.updateAll();
+  }
+
+  park(m, x, z, heading) {
+    m.home = { x, z, heading };
+    m.heading = heading;
+    m.root.position.set(x, 0, z);
+    if (m.placeOnGround) m.placeOnGround(1);
+    if (m.applyPose) m.applyPose();
+    if (m.layoutShoes) m.layoutShoes();
+    m.root.updateMatrixWorld(true);
+  }
+
+  mayRun(m) {
+    const p = m.root.position, s = this.sand, h = s.size / 2 + OUT;
+    if (Math.abs(p.x - s.ox) < h && Math.abs(p.z - s.oz) < h) return true;
+    return DRIVING.has(m.state);
+  }
+
+  // ---------------- the camera and the screen ----------------
+  attach({ scene, camera, cam, canvas, scenery, select, wake, layout, hideFar = [] }) {
+    this.scene = scene; this.camera = camera; this.cam = cam; this.wake = wake; this.layout = layout;
+    this.hideFar = hideFar.filter(Boolean);   // too small to see in the far views (the crew, toys, the picked machine's brackets)
+    scene.add(this.far.mesh);
+    // the map is far bigger than the sandbox: the camera sees much deeper (an orthographic camera may look behind itself)
+    camera.near = -400; camera.far = 600; camera.updateProjectionMatrix();
+    // no wooden frame, grass ring or site props: the map has its own edges
+    if (scenery) { scenery.group.visible = false; scenery.coneAt = () => null; }
+    cam.target.set(1, BASE + 0.5, 1);
+    // big friendly machine icons for the far views
+    this.icons = new THREE.Group(); this.icons.name = 'machine-icons'; this.icons.visible = false;
+    const textures = new Map();
+    for (const m of this.fleet || []) {
+      if (!m.root) continue;
+      let tex = textures.get(m.kind);
+      if (!tex) { tex = iconTexture(TRAY[m.kind] || TRAY.excavator, () => { if (this.wake) this.wake(); }); textures.set(m.kind, tex); }
+      const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, depthWrite: false, fog: false, transparent: true }));
+      sp.renderOrder = 30; sp.userData.machine = m;
+      this.icons.add(sp);
+    }
+    scene.add(this.icons);
+    // in the far views a tap on an icon picks that machine and brings the camera in to it
+    if (canvas) canvas.addEventListener('pointerdown', (e) => {
+      if (!this.farView) return;
+      const m = this.iconAt(e.clientX, e.clientY, canvas);
+      if (!m) return;
+      e.stopImmediatePropagation(); e.preventDefault();
+      if (cam.view === 'whole') cam.view = 'close';
+      cam.span = Math.min(cam.span, 48);
+      select(m);
+      if (this.layout) this.layout();
+    });
+    this.homeButton(cam);
+  }
+
+  // the machine whose icon is under the screen point, or null
+  iconAt(px, py, canvas) {
+    const r = canvas.getBoundingClientRect(), v = new THREE.Vector3();
+    let best = null, bd = 44;
+    for (const sp of this.icons.children) {
+      v.copy(sp.position).project(this.camera);
+      const sx = r.left + (v.x + 1) / 2 * r.width, sy = r.top + (1 - v.y) / 2 * r.height;
+      const d = Math.hypot(sx - px, sy - py);
+      if (d < bd) { bd = d; best = sp.userData.machine; }
+    }
+    return best;
+  }
+
+  homeButton(cam) {
+    if (typeof document === 'undefined' || !document.createElement) return;
+    const st = document.createElement('style');
+    st.textContent = `#yardBtn{all:unset;position:fixed;top:calc(env(safe-area-inset-top,0px) + 12px);left:calc(env(safe-area-inset-left,0px) + 130px);z-index:6;
+  width:56px;height:56px;border-radius:18px;box-sizing:border-box;display:flex;align-items:center;justify-content:center;cursor:pointer;
+  background:rgba(255,248,236,.82);border:3px solid #2a2118;box-shadow:0 4px 0 #2a2118;touch-action:manipulation;transition:transform .12s ease, box-shadow .12s ease}
+#yardBtn:active{transform:translateY(4px);box-shadow:0 0 0 #2a2118}
+#yardBtn svg{width:36px;height:36px}
+@media (max-height:540px), (max-width:560px){#yardBtn{width:46px;height:46px;border-radius:15px;top:calc(env(safe-area-inset-top,0px) + 8px);left:calc(env(safe-area-inset-left,0px) + 86px)}#yardBtn svg{width:30px;height:30px}}`;
+    document.head.appendChild(st);
+    const b = document.createElement('button');
+    b.id = 'yardBtn'; b.setAttribute('aria-label', 'Back to the yard');
+    b.innerHTML = `<svg viewBox="0 0 32 32" stroke="#2a2118" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round">
+<path d="M4 15 L16 5 L28 15" fill="none"/><path d="M7 13 L7 27 L25 27 L25 13" fill="#f6b616"/><rect x="13" y="18" width="6" height="9" fill="#e8c58a"/></svg>`;
+    for (const t of ['pointerdown', 'touchstart', 'wheel']) b.addEventListener(t, (e) => e.stopPropagation(), { passive: true });
+    b.addEventListener('click', () => this.goHome());
+    document.body.appendChild(b);
+    this.button = b;
+  }
+
+  // the camera glides back to the yard (and stays there until someone looks around or picks a machine)
+  goHome() {
+    const cam = this.cam;
+    if (!cam) return;
+    if (cam.view === 'whole') { cam.view = 'close'; cam.span = Math.min(cam.span, 40); if (this.layout) this.layout(); }
+    cam.follow = { root: { position: new THREE.Vector3(2, BASE, 2) } };
+    if (this.wake) this.wake();
+  }
+
+  // keep the middle of the screen over the map
+  clampTarget(v) {
+    v.x = THREE.MathUtils.clamp(v.x, MAP_X0 + 8, MAP_X1 - 8);
+    v.z = THREE.MathUtils.clamp(v.z, MAP_Z0 + 8, MAP_Z1 - 8);
+  }
+
+  // what the window follows: the followed machine, else a picked machine at work, else the middle of the screen;
+  // nothing in the whole view (the window stays where it is)
+  focus() {
+    const cam = this.cam, fl = this.fleet || [];
+    if (!cam) return null;
+    const f = cam.follow;
+    if (f && fl.includes(f)) return f.root.position;
+    const sel = fl.find((m) => m.selected);
+    if (sel && sel.root && !RESTING.has(sel.state)) return sel.root.position;
+    if (cam.view === 'whole') return null;
+    return cam.target;
+  }
+
+  // every frame, before the terrain updates (main.js). Returns true while something is still changing.
+  update() {
+    const t0 = now();
+    const W = this.win, cam = this.cam;
+    W.noteChanges();
+    const f = this.focus(), slides = W.stats.slides;
+    let busy = W.update(f ? f.x : undefined, f ? f.z : undefined) || this.terrain.pending.length > 0;
+    // the frame of a slide does nothing else heavy: the new chunks' meshes and the far ground follow in the next frames
+    const slid = W.stats.slides !== slides;
+    this.terrain.holdBuild = slid;
+    // what is on screen, for the far terrain's detail
+    let view, ppu = 50;
+    if (cam && this.camera) {
+      ppu = cam.ppu;
+      const hw = (this.camera.right - this.camera.left) / 2, hh = (this.camera.top - this.camera.bottom) / 2 / Math.sin(cam.elev || 0.7);
+      const c = cam.view === 'whole' ? this.middle : cam.target;
+      view = { x: c.x, z: c.z, r: Math.hypot(hw, hh) };
+    } else view = { x: this.sand.ox, z: this.sand.oz, r: 40 };
+    if (!slid && this.far.update(view, ppu)) busy = true;
+    // elevation lines fade out past the sandbox's widest zoom, where they would only darken the ground
+    const span = cam ? (cam.view === 'whole' ? 1e3 : cam.span) : 16;
+    const fade = THREE.MathUtils.clamp((PRESERVE_SPAN - span) / (PRESERVE_SPAN - 96), 0, 1);
+    const lines = this.terrain.contour.value * fade;
+    if (lines !== this.shown.value) { this.shown.value = lines; busy = true; }
+    if (this.icons) busy = this.updateIcons(span > ICON_SPAN) || busy;
+    busy = this.farGround(span > ICON_SPAN, slid) || busy;
+    const ms = now() - t0;
+    this.stats.frames++; this.stats.ms += ms; this.stats.maxMs = Math.max(this.stats.maxMs, ms);
+    return busy;
+  }
+
+  // Far views draw the window's chunks from the coarse grid too (at that size the detail cannot be seen, and it
+  // saves drawing half a million small triangles). Played chunks bring their coarse ground up to date, one chunk a
+  // frame, when their ground differs from how it came in (or from when it was last brought up to date).
+  farGround(far, slid) {
+    const W = this.win;
+    if (!this.farSig) { this.farSig = new Float64Array(16).fill(NaN); this.rr = 0; this.groundFar = false; }
+    if (slid) this.farSig.fill(NaN);
+    let changed = false;
+    if (far !== this.groundFar) {
+      this.groundFar = far;
+      this.terrain.mesh.visible = !far;
+      this.far.setShowAll(far);
+      changed = true;
+      if (far) for (let k = 0; k < 16; k++) this.syncChunk(k);   // all at once on the way out (about 5 ms, once)
+    } else if (far) changed = this.syncChunk(this.rr = (this.rr + 1) % 16) || changed;
+    return changed;
+  }
+
+  syncChunk(k) {
+    const W = this.win, sx = k % 4, sz = (k / 4) | 0;
+    if (!W.touched[k]) return false;
+    const sig = W.signature(sx, sz), was = Number.isNaN(this.farSig[k]) ? W.sig[k] : this.farSig[k];
+    if (sig === was) return false;
+    this.farSig[k] = sig;
+    const s = this.sand;
+    this.store.coarseFrom(W.cx0 + sx, W.cz0 + sz, s, s.n, sz * 128 * s.n + sx * 128);
+    return true;
+  }
+
+  updateIcons(far) {
+    const changed = far !== this.farView;
+    this.farView = far;
+    this.icons.visible = far;
+    for (const m of this.fleet) if (m.root) m.root.visible = !far;
+    if (far) for (const o of this.hideFar) o.visible = false;
+    else if (changed) for (const o of this.hideFar) if (o.isGroup && o.matrixAutoUpdate) o.visible = true;   // the brackets show again by themselves
+    if (!far) return changed;
+    const size = 60 / this.cam.ppu;   // about 60 CSS pixels on screen
+    for (const sp of this.icons.children) {
+      const m = sp.userData.machine, p = m.root.position;
+      sp.position.set(p.x, p.y + 2.5, p.z);
+      sp.scale.set(size, size, 1);
+      sp.material.opacity = m.selected ? 1 : 0.92;
+    }
+    return changed;
+  }
+
+  // fresh ground everywhere (the grown-ups' smooth button): the world as the seed makes it
+  reset() {
+    const fresh = new ChunkStore(this.store.seed), S = this.store;
+    S.H.set(fresh.H); S.K.set(fresh.K); S.M.set(fresh.M); S.fine.clear();
+    for (let c = 0; c < NCX * NCZ; c++) S.version[c]++;
+    this.win.loadAll();
+    this.terrain.clearMarks();
+  }
+
+  // quick build lays its scenes out on the sandbox's own grid round the world's middle: only while the window is there
+  canBuild() { return this.sand.ox === 0 && this.sand.oz === 0; }
+
+  // memory the preserve keeps (bytes, CPU side), for the test report
+  memory() {
+    let fine = 0;
+    for (const s of this.store.fine.values()) for (const k of ['h', 'm', 'mat', 'under', 'pack', 'top', 'w']) if (s[k]) fine += s[k].byteLength;
+    const S = this.store, lattice = S.H.byteLength + S.K.byteLength + S.M.byteLength;
+    let slots = 0;
+    for (const sl of this.terrain.slots) for (const k of ['pos', 'nrm', 'col', 'gmat', 'uv', 'wpos', 'wdep', 'wflow']) slots += sl[k].array.byteLength;
+    const g = this.far.mesh.geometry;
+    let far = 0;
+    for (const k in g.attributes) far += g.attributes[k].array.byteLength;
+    far += g.index.array.byteLength;
+    return { lattice, fineChunks: S.fine.size, fine, windowMeshes: slots, farMesh: far, marks: 1024 * 1024 * 4 };
+  }
+}
+
+// a machine's tray picture on a round white badge, as a texture (drawn when the picture has loaded)
+function iconTexture(svg, done) {
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const g = c.getContext('2d');
+  if (!g || typeof Image === 'undefined') return tex;
+  const img = new Image();
+  img.onload = () => {
+    g.clearRect(0, 0, 128, 128);
+    g.fillStyle = 'rgba(42,33,24,0.35)'; g.beginPath(); g.arc(64, 68, 58, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#fff8ec'; g.strokeStyle = '#2a2118'; g.lineWidth = 6;
+    g.beginPath(); g.arc(64, 62, 56, 0, Math.PI * 2); g.fill(); g.stroke();
+    g.drawImage(img, 22, 20, 84, 84);
+    tex.needsUpdate = true;
+    if (done) done();
+  };
+  img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+  return tex;
+}
+
+const now = typeof process !== 'undefined' && process.hrtime ? () => Number(process.hrtime.bigint()) / 1e6 : () => performance.now();

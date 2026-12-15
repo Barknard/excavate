@@ -188,6 +188,54 @@ export const TRAY = {
     <path d="M47 42 L47 45 Q47 50 51 50 Q54 50 54 46" fill="none" stroke="${O}" stroke-width="1"/>
     <path d="M47 44.5 L53.5 46" stroke="#ffc21a" stroke-width="1.6"/>`),
 
+  // the log truck: a green cab, a little folded crane behind it and three logs on a bunk with tall orange stakes
+  logtruck: wrap(`
+    <path d="M3 21 L3 37 M24 21 L24 37" stroke-width="3.6"/><path d="M3 21 L3 37 M24 21 L24 37" stroke="#ee7a22" stroke-width="2"/>
+    <rect x="2" y="37" width="35" height="4" fill="#3a3e45"/>
+    <rect x="5" y="30" width="18" height="7" rx="3.5" fill="#b07a46"/><rect x="8" y="23" width="15" height="7" rx="3.5" fill="#c08a50"/>
+    <rect x="23" y="30" width="11" height="7" rx="3.5" fill="#a06a3c"/>
+    <circle cx="8.5" cy="33.5" r="2.2" fill="#e8c58a" stroke-width="1.3"/><circle cx="11.5" cy="26.5" r="2.2" fill="#e8c58a" stroke-width="1.3"/>
+    <path d="M33 37 L33 22" stroke-width="5"/><path d="M33 37 L33 22" stroke="#4e9b47" stroke-width="3"/>
+    <path d="M33 22 L22 12 L12 17" fill="none" stroke-width="5"/><path d="M33 22 L22 12 L12 17" fill="none" stroke="#4e9b47" stroke-width="3"/>
+    <path d="M12 17 L12 21 M9 21 Q8 25 11 26 M15 21 Q16 25 13 26" fill="none" stroke-width="2"/>
+    <path d="M39 42 L39 19 Q39 16 42 16 L52 16 Q56 16 58 22 L61 30 L61 42 Z" fill="#4e9b47"/>
+    ${glass('M43 19.5 L51.5 19.5 Q54 19.5 55 22 L57 29 L43 29 Z')}${shine(46, 21.5, 44.5, 27)}
+    ${beacon(48, 16)}
+    <rect x="57" y="35" width="5" height="3" rx="1" fill="#fff1a8"/>
+    <path d="M2 41 L62 41" stroke-width="3.2"/>
+    ${wheel(13, 48, 8)}${wheel(30, 48, 8)}${wheel(51, 48, 8)}`),
+
+  // the rock breaker: a little tracked digger with a black hammer on its arm, tapping a grey rock
+  rockbreaker: wrap(`
+    ${track(3, 35, 47, 58)}
+    <path d="M5 47 L7 41 L33 41 L35 47 Z" fill="${YD}"/>
+    <rect x="3" y="31" width="29" height="11" rx="3" fill="${Y}"/>
+    <path d="M14 31 L14 16 Q14 14 16 14 L26 14 Q29 14 30 17 L31 31 Z" fill="${Y}"/>
+    ${glass('M17 17 L26 17 Q28 17 28.4 19 L29 28 L17 28 Z')}${shine(20, 19, 18.5, 25)}
+    ${beacon(21, 14)}
+    <path d="M28 34 L41 14 L47 17 L34 37 Z" fill="${Y}"/><path d="M31 33 L42 16" stroke="${YL}" stroke-width="1.6"/>
+    <path d="M42 14 L52 25 L48.5 28 L40 19 Z" fill="${Y}"/>
+    <rect x="46" y="25" width="9" height="15" rx="2" fill="#3a3e45"/><path d="M46 29 L55 29" stroke="#c8452f" stroke-width="2.4"/>
+    <path d="M50.5 40 L50.5 46" stroke-width="4"/><path d="M50.5 40 L50.5 46" stroke="${STEEL}" stroke-width="2"/>
+    <path d="M40 58 Q39 48 46 47 L56 47 Q63 48 62 58 Z" fill="#a3a7ab"/><path d="M50.5 47 L49 51 L52 54 L50.5 58" fill="none" stroke-width="1.6"/>
+    <path d="M44 43 L42 41 M57 43 L59 41" stroke="#c9a877" stroke-width="1.8"/>`),
+
+  // the snowplow: an orange cab with a big angled yellow blade in front and a salt hopper behind
+  snowplow: wrap(`
+    <path d="M3 24 L27 24 L21 37 L9 37 Z" fill="${STEEL}"/><path d="M4 24 L26 24" stroke-width="3"/>
+    <path d="M6 22 Q15 19 24 22 L24 24 L6 24 Z" fill="#f4f8fb"/>
+    <rect x="13" y="37" width="4" height="3" fill="#3a3e45"/><ellipse cx="15" cy="42" rx="6" ry="1.6" fill="#3a3e45"/>
+    <circle cx="9" cy="45" r="1.2" fill="#ffffff" stroke-width="1"/><circle cx="21" cy="46" r="1.2" fill="#ffffff" stroke-width="1"/>
+    <path d="M30 42 L30 19 Q30 16 33 16 L43 16 Q47 16 49 22 L51 30 L51 42 Z" fill="#ee7a22"/>
+    ${glass('M34 19.5 L42.5 19.5 Q45 19.5 46 22 L48 29 L34 29 Z')}${shine(37, 21.5, 35.5, 27)}
+    ${beacon(39, 16)}
+    <path d="M51 36 L54 36" stroke-width="3"/>
+    <path d="M53 51 Q59 45 56 27 L62 25 Q64 40 60 52 Z" fill="${Y}"/><path d="M54 51 L61 52" stroke="${STEEL}" stroke-width="2.4"/>
+    <path d="M56.5 31 L60 30" stroke="${YD}" stroke-width="1.4"/>
+    <path d="M58 25 L58 13" stroke-width="1.4"/><circle cx="58" cy="12" r="1.8" fill="#ee7a22" stroke-width="1.2"/>
+    <path d="M2 41 L52 41" stroke-width="3.2"/>
+    ${wheel(13, 48, 8)}${wheel(26, 48, 8)}${wheel(44, 48, 8)}`),
+
   // ---------------------------------------------------------------- hand tools
   shovel: wrap(`
     <path d="M57 6 L29 34" stroke-width="7"/><path d="M57 6 L29 34" stroke="#c98d4f" stroke-width="4"/>

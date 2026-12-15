@@ -131,7 +131,7 @@ export class WaterFx {
           const sp = Math.hypot(s.vx[k], s.vz[k]) * WATER_PACE;
           const chance = Math.min(0.9, Math.max(0, (sp - 0.12) * 1.4)) + (w < 0.03 ? 0.06 : 0);
           if (Math.random() >= chance) continue;
-          this.addFleck((i + Math.random()) * dx - H, (j + Math.random()) * dx - H, 0, 0, 1.0 + Math.random() * 1.2);
+          this.addFleck((i + Math.random()) * dx - H + (s.ox || 0), (j + Math.random()) * dx - H + (s.oz || 0), 0, 0, 1.0 + Math.random() * 1.2);
           made++;
         }
       }
