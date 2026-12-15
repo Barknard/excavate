@@ -18,30 +18,39 @@
 // kind freshMat[i]) until it is GROUND_LAYER thick, then becomes the top layer and the old top becomes what lies
 // under. Digging takes the fresh dusting, then the top layer, then the kind underneath, and once the top layer is
 // dug through the cell shows the kind under it again. So soil poured on sand is soil, and a hole through it is sand.
+//
+// pack[i]  how packed the ground is, 0 loose .. 255 rolled hard. Digging and dumping loosen it, machines pressing it
+//          (flattenRect, packAt) pack it, the roller most. Packed ground drinks puddles slower (see GROUND soak).
+// shore[i] the beach (makeBeach): 255 is the strip of sea that holds its level at seaLevel; anything else is the least
+//          moisture that cell keeps (x 1/254), so the sand by the water stays wet.
 
 export const BLOCK = 16;
 
 // The four kinds of ground. firm/grip are for the machines (see groundFeel); wetFirm/wetGrip when soaked.
 // Angles are resting angles in degrees: dry, at the dampest (mPeak moisture), fully soaked, and under standing water.
-// soak: how fast it drinks puddles; hold: how much water it takes to soak; drain: puddle depth that seeps straight
-// through per (paced) second once wet; dryRate: how fast it dries in the air; erode: how easily running water lifts it.
+// Water soaking in (Eddie: "water penetration should vary based on compaction and material type"), per paced second
+// and slower where the ground is packed (PACK_SOAK): soak: how fast dry loose ground drinks a puddle (less and less as
+// it gets wet); hold: how much water (depth) it drinks before it is soaked through; drain: what still seeps on down
+// through soaked ground. Gravel drinks fast and drains on, sand drinks fast and drains a little, soil is slower, and
+// clay barely drinks at all, so water pools on it. dryRate: how fast it dries in the air; erode: how easily running
+// water lifts it.
 // grain: size of its loose grains; col: terrain colours dry, damp, soaked; gcol: the same for loose grains and loads.
 export const GROUND = [
   { name: 'sand', firm: 0.35, grip: 0.7, wetFirm: 0.45, wetGrip: 0.75,
     angDry: 38, angDamp: 68, mPeak: 0.55, angSoaked: 68, angSlurry: 14,
-    soak: 1, hold: 1, drain: 0, dryRate: 1, erode: 1, grain: 1,
+    soak: 0.012, hold: 0.05, drain: 0.003, dryRate: 1, erode: 1, grain: 1,
     col: ['#efd59c', '#c29c62', '#a17c4a'], gcol: ['#e3c487', '#b48f58', '#94703f'] },
   { name: 'soil', firm: 0.55, grip: 0.85, wetFirm: 0.45, wetGrip: 0.68,
     angDry: 40, angDamp: 62, mPeak: 0.5, angSoaked: 55, angSlurry: 18,
-    soak: 0.7, hold: 1.8, drain: 0, dryRate: 0.55, erode: 0.75, grain: 1.05,
+    soak: 0.005, hold: 0.06, drain: 0.0008, dryRate: 0.55, erode: 0.75, grain: 1.05,
     col: ['#9a7150', '#76543a', '#5c412c'], gcol: ['#8c6546', '#6b4b33', '#533a27'] },
   { name: 'gravel', firm: 0.85, grip: 0.8, wetFirm: 0.85, wetGrip: 0.8,
     angDry: 39, angDamp: 40, mPeak: 0.5, angSoaked: 40, angSlurry: 35,
-    soak: 3, hold: 0.5, drain: 0.045, dryRate: 3, erode: 0.12, grain: 1.35,
+    soak: 0.04, hold: 0.025, drain: 0.045, dryRate: 3, erode: 0.12, grain: 1.35,
     col: ['#b3aea4', '#94908a', '#7d7a75'], gcol: ['#a7a298', '#8a867f', '#75716b'] },
   { name: 'clay', firm: 0.6, grip: 0.9, wetFirm: 0.35, wetGrip: 0.45,
     angDry: 44, angDamp: 77, mPeak: 0.5, angSoaked: 52, angSlurry: 30,
-    soak: 0.1, hold: 1.4, drain: 0, dryRate: 0.22, erode: 0.3, grain: 1.1,
+    soak: 0.0004, hold: 0.04, drain: 0, dryRate: 0.22, erode: 0.3, grain: 1.1,
     col: ['#dc9566', '#bf7346', '#a35e38'], gcol: ['#d08a5a', '#b26a40', '#97552f'] },
 ];
 export const GROUND_LAYER = 0.004;  // this much of a new kind landed on a cell (all at once or bit by bit) covers it
@@ -79,8 +88,20 @@ const W_DCAP = 0.25;       // deep pools push like water this deep (keeps the st
 const W_STICK = 0.01;     // surface tension: a thin sheet needs this much drop per cell to move...
 const W_STICK_D = 0.02;    // ...fading away for water this deep, so trenches flow freely
 const W_THIN = 5;          // extra drag on thin sheets (fading out by W_STICK_D), so trickles die away
-const W_SOAK = 0.015;      // water it takes to soak dry sand fully
-const W_SOAK_RATE = 0.5;   // how fast dry sand under water darkens (per second)
+const W_SOAK_KEEP = 4e-5;  // water soaking in per wet cell per frame that keeps a block going until it has soaked in
+const PACK_SOAK = 0.75;    // fully packed ground drinks this much slower (1 - PACK_SOAK of the loose rate)
+const PACK_MID = 128;      // a fresh sandbox is half packed (pack[] is 0 loose .. 255 rolled hard)
+// the beach (see makeBeach): the sea strip holds its water level, topped up gently when water runs off along a trench
+const SEA_TOL = 0.003;     // the sea is topped up only when it has dropped more than this (so it can sleep)
+const SEA_RATE = 0.06;     // how fast a low sea cell is topped up (depth per paced second): calm, not a flood
+const SEA_CAP = 9000;      // the most water the box may hold before the sea stops topping up (keeps the step cheap)
+const BEACH_DROP = 0.25;   // the sea's surface sits this far below a fresh sandbox's sand
+const BEACH_W = 4.2;       // the cove reaches this far out from the wall at its middle...
+const BEACH_L = 12.5;      // ...and this far along the wall each way from the middle
+const BEACH_DEEP = 0.28;   // the sea's deepest water, out by the wall
+const BEACH_BAND = 5;      // the beach slopes up from the water over this distance
+const BEACH_WET = 0.85;    // how wet the sand is right at the waterline...
+const BEACH_WET_W = 2.2;   // ...drying off over this distance up the beach
 const W_DRY = 1e-5;
 const W_ACT = 0.002;       // water moved in a block per frame below which that block is calm...
 const W_CALM_U = 0.12;     // ...or when nothing in it flows faster than this (an invisible creep)
@@ -127,6 +148,15 @@ export class Sand {
     this.top = new Float32Array(N);   // how thick the top layer is (0 when it is one kind all the way down)
     this.fresh = new Float32Array(N); // a new kind landing bit by bit, not yet thick enough to cover the cell
     this.freshMat = new Uint8Array(N);
+    // how packed the ground is, 0 loose (freshly dug or dumped) .. 255 rolled hard (the roller). Packed ground drinks
+    // water slower, is a little firmer to drive on and looks a touch smoother and darker.
+    this.pack = new Uint8Array(N).fill(PACK_MID);
+    // the beach: 255 marks the sea strip (its water is held at seaLevel); otherwise the least moisture the cell keeps
+    // (x 1/254), so the sand by the water stays wet. seaLevel: the sea's surface (-1: no sea).
+    this.shore = new Uint8Array(N);
+    this.seaLevel = -1;
+    this.seaIn = 0; this.seaOut = 0;   // water the sea has topped up and taken back (bookkeeping, for tests)
+    this.seepShow = false; this.seepFrame = -1e9;   // a resting puddle soaked back a little: worth one redraw
     this._gs = new Float64Array(GROUND.length);
     const NB = this.nb * this.nb;
     this.wake = new Uint8Array(NB);      // frames left for a block's water to keep simulating
@@ -205,6 +235,8 @@ export class Sand {
       this.w[k] = 0;
     }
     this.paintGround(!flat);
+    this.pack.fill(PACK_MID);
+    this.makeBeach(depth);   // a fresh sandbox and a reset both get the beach and its strip of sea
     this.sed.fill(0);
     this.resetWaterState();
     this.moistBand.fill(0); this.moistTotal = 0;
@@ -244,6 +276,69 @@ export class Sand {
     this.dirty.fill(1);
   }
 
+  // The beach (Eddie: "Add a small beach area to the sandbox. If dig a trench, can make lake and such!"): a cove of
+  // shallow sea against the -x wall (top left of the starting view, away from the crane and the excavator's home),
+  // with sand sloping gently up from it, wet near the water. The sea's surface sits BEACH_DROP below the sand round
+  // it and is held there (stepWater tops it up), so it stays put until a trench from it is dug deeper than the
+  // water; then the sea runs in along the trench and fills the holes it reaches.
+  makeBeach(depth) {
+    const n = this.n, dx = this.dx, H = this.size / 2, h = this.h, m = this.m, w = this.w, shore = this.shore;
+    const sea = this.seaLevel = depth - BEACH_DROP;
+    shore.fill(0);
+    // how far the sea reaches out from the wall at z: a long cove with rounded ends and a softly wobbling shore
+    const reach = (z) => {
+      const v = z / BEACH_L, q = 1 - v * v * v * v;
+      return q > 0 ? BEACH_W * Math.sqrt(q) * (1 + 0.06 * Math.sin(z * 0.55 + 1.3)) : 0;
+    };
+    const iN = Math.min(n, Math.ceil((BEACH_W * 1.1 + BEACH_BAND + 1) / dx));
+    const j0 = Math.max(0, Math.floor((H - BEACH_L - BEACH_BAND - 1) / dx)), j1 = Math.min(n, Math.ceil((H + BEACH_L + BEACH_BAND + 1) / dx));
+    const rows = j1 - j0, d = new Float32Array(iN * rows), e = new Float32Array(iN * rows);
+    // distance to the nearest cell that is 0 (a two-pass chamfer over the beach's window)
+    const D1 = dx, D2 = dx * Math.SQRT2;
+    const chamfer = (a) => {
+      for (let r = 0; r < rows; r++) for (let i = 0; i < iN; i++) {
+        const q = r * iN + i;
+        let v = a[q];
+        if (i > 0) v = Math.min(v, a[q - 1] + D1);
+        if (r > 0) { v = Math.min(v, a[q - iN] + D1); if (i > 0) v = Math.min(v, a[q - iN - 1] + D2); if (i < iN - 1) v = Math.min(v, a[q - iN + 1] + D2); }
+        a[q] = v;
+      }
+      for (let r = rows - 1; r >= 0; r--) for (let i = iN - 1; i >= 0; i--) {
+        const q = r * iN + i;
+        let v = a[q];
+        if (i < iN - 1) v = Math.min(v, a[q + 1] + D1);
+        if (r < rows - 1) { v = Math.min(v, a[q + iN] + D1); if (i < iN - 1) v = Math.min(v, a[q + iN + 1] + D2); if (i > 0) v = Math.min(v, a[q + iN - 1] + D2); }
+        a[q] = v;
+      }
+    };
+    // which cells are sea; d: distance from the sea (the beach's slope and wet band), e: distance from land
+    for (let r = 0; r < rows; r++) {
+      const A = reach((j0 + r + 0.5) * dx - H);
+      for (let i = 0; i < iN; i++) { const q = r * iN + i, s = (i + 0.5) * dx < A; d[q] = s ? 0 : 1e9; e[q] = s ? 1e9 : 0; }
+    }
+    chamfer(d); chamfer(e);
+    // the sea: shallow at the waterline, deeper further out (gently everywhere, so its bed never slumps)
+    for (let r = 0; r < rows; r++) for (let i = 0; i < iN; i++) {
+      const q = r * iN + i;
+      if (d[q] > 0) continue;
+      const k = (j0 + r) * n + i, t = Math.min(1, e[q] / 2.5), dep = 0.02 + (BEACH_DEEP - 0.02) * t * t * (3 - 2 * t);
+      h[k] = sea - dep; w[k] = dep; m[k] = 1; shore[k] = 255;
+    }
+    // the beach: sand rising smoothly from just above the water to the sandbox's own level, wet by the water
+    for (let r = 0; r < rows; r++) for (let i = 0; i < iN; i++) {
+      const dd = d[r * iN + i];
+      if (dd >= BEACH_BAND) continue;
+      const k = (j0 + r) * n + i;
+      this.mat[k] = 0; this.under[k] = 0; this.top[k] = 0; this.fresh[k] = 0;
+      if (dd <= 0) continue;
+      const t = dd / BEACH_BAND, s = t * t * (3 - 2 * t), hi = Math.max(h[k], sea + 0.1);
+      h[k] = sea + 0.025 + (hi - sea - 0.025) * s;
+      const wt = Math.max(0, 1 - dd / BEACH_WET_W), f = BEACH_WET * wt * wt * (3 - 2 * wt);
+      m[k] = f; shore[k] = Math.round(f * 254);
+    }
+    this.dirty.fill(1);
+  }
+
   // the kind of ground at world (x, z): the nearest cell's (sand outside the box)
   materialAt(x, z) {
     const k = this.cellAt(x, z);
@@ -261,6 +356,8 @@ export class Sand {
     const t = wet <= 0.3 ? 0 : wet >= 0.8 ? 1 : (wet - 0.3) / 0.5;
     out.firm = G.firm + (G.wetFirm - G.firm) * t;
     out.grip = G.grip + (G.wetGrip - G.grip) * t;
+    // packed ground is a little firmer (machines go a touch quicker and sink less), freshly dug ground a little softer
+    if (k >= 0) out.firm = Math.min(1, Math.max(0, out.firm + 0.25 * (this.pack[k] - PACK_MID) / 255));
     return out;
   }
 
@@ -386,6 +483,9 @@ export class Sand {
         // what the bite takes: the top layer first, then what lies under it
         this.biteKinds(k, take, gs);
         this.lose(k, take);
+        // dug ground is loose: a bite of 0.02 or more leaves it fully loose
+        const p = this.pack[k];
+        if (p) this.pack[k] = take >= 0.02 ? 0 : p * (1 - take * 50);
       }
     }
     if (outMoist) {
@@ -418,6 +518,7 @@ export class Sand {
       const k = this.idx(Math.round(Math.min(n - 1, Math.max(0, ci))), Math.round(Math.min(n - 1, Math.max(0, cj))));
       this.h[k] += vol;
       this.cover(k, g >= 0 ? g : this.mat[k], vol);
+      this.pack[k] = 0;
     } else {
       for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
         const d = Math.hypot(i - ci, j - cj) / rc;
@@ -428,6 +529,9 @@ export class Sand {
         this.m[k] = (this.m[k] * h0 + moist * a) / Math.max(1e-6, h0 + a);
         this.h[k] = h0 + a;
         this.cover(k, g >= 0 ? g : this.mat[k], a);
+        // dumped or poured stuff lies loose: 0.03 of it buries packed ground under loose
+        const p = this.pack[k];
+        if (p) this.pack[k] = a >= 0.033 ? 0 : p * (1 - a * 30);
       }
     }
     this.wakeCells(i0, j0, i1, j1);
@@ -492,12 +596,32 @@ export class Sand {
     }
     if (!cnt) return;
     const mean = sum / cnt;
+    // pressing packs the ground too: the roller's drum (strength 0.35) rolls it hard, tracks and the dozer and
+    // grader's wheels (0.05 to 0.1) pack it only a little past a fresh sandbox's middling
+    const pk = this.pack, tgt = Math.min(255, (0.4 + strength * 2) * 255), rate = Math.min(1, strength * 0.8);
     for (const k of cells) {
       const d = (mean - this.h[k]) * strength;
       this.h[k] += d;
       if (d > 0) this.cover(k, this.mat[k], d); else if (d < 0) this.lose(k, -d);
+      const p = pk[k];
+      if (p < tgt) pk[k] = p + (tgt - p) * rate + 0.5;
     }
     this.wakeCells(i0, j0, i1, j1);
+  }
+
+  // a wheel rolling along packs the ground under it toward `to` (0..1), by `rate` of the way each call
+  packAt(x, z, r, to = 0.6, rate = 0.3) {
+    const n = this.n, pk = this.pack, tgt = Math.min(255, to * 255);
+    const [ci, cj] = this.toCell(x, z);
+    const rc = Math.max(1, r / this.dx), rc2 = rc * rc;
+    const i0 = Math.max(0, Math.floor(ci - rc)), i1 = Math.min(n - 1, Math.ceil(ci + rc));
+    const j0 = Math.max(0, Math.floor(cj - rc)), j1 = Math.min(n - 1, Math.ceil(cj + rc));
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      if ((i - ci) * (i - ci) + (j - cj) * (j - cj) > rc2) continue;
+      const k = j * n + i, p = pk[k];
+      if (p < tgt) pk[k] = p + (tgt - p) * rate + 0.5;
+    }
+    this.markDirtyCells(i0, j0, i1, j1);
   }
 
   addWater(x, z, r, vol) {
@@ -835,37 +959,52 @@ export class Sand {
     }
 
     // 3. once a frame: soak into dry sand, dry thin films, flow velocity for the renderer, a little erosion
-    const soakRate = W_SOAK_RATE * dt, film = 0.0004 * dt;
+    const film = 0.0004 * dt;
     const smooth = 1 - Math.exp(-dt * 8); // the drawn flow eases, so nothing flickers
     const eroMax = W_ERODE_MAX * dt;
+    const sea = this.seaLevel, shore = this.shore, pack = this.pack, packK = PACK_SOAK / 255;
+    const seaUp = this.waterTotal < SEA_CAP ? SEA_RATE * dt : 0, seaDown = SEA_RATE * dt;
     let newMaxD = 0, newMaxU = 0;
     for (let q = 0; q < L; q++) {
       const b = list[q], bi = b % nb, bj = (b / nb) | 0;
       const iS = bi * B, iE = Math.min(n, iS + B), jS = bj * B, jE = Math.min(n, jS + B);
-      let bw = 0, wet = 0, moving = 0, soaked = false, eroded = 0, bu = 0, drained = 0;
+      let bw = 0, wet = 0, moving = 0, soaked = false, eroded = 0, bu = 0, soakSum = 0, topped = 0;
       for (let j = jS; j < jE; j++) {
         for (let i = iS, k = j * n + iS; i < iE; i++, k++) {
           let wk = w[k];
+          if (shore[k] === 255) {
+            // the sea holds its level: topped up gently where water has run off along a trench, let down again where
+            // something pushed it up (a dump, a wading wheel), so it neither drains away nor floods the beach
+            const dl = sea - h[k] - wk;
+            if (dl > SEA_TOL) { const a = dl < seaUp ? dl : seaUp; wk += a; w[k] = wk; this.seaIn += a; topped += a; }
+            else if (dl < -2 * SEA_TOL && wk > 0) {
+              let a = -dl < seaDown ? -dl : seaDown;
+              if (a > wk) a = wk;
+              wk -= a; w[k] = wk; this.seaOut += a; topped += a;
+            }
+          }
           if (wk <= 0) {
             if (wk < 0) { this.lost -= wk; w[k] = 0; }
             if (sed[k] > 0) { h[k] += sed[k]; this.cover(k, sedMat[k], sed[k]); sed[k] = 0; eroded = 1; }
             if (vx[k] !== 0 || vz[k] !== 0) { vx[k] = 0; vz[k] = 0; moving = 1; }
             continue;
           }
-          // soak: dry ground drinks a little and darkens (gravel fast, clay very slowly, so water pools on clay),
-          // and wet gravel lets puddles seep straight through
+          // soak: dry ground drinks the puddle and darkens, fast at first and slower as it fills (gravel and sand
+          // fast, soil slower, clay hardly at all, so water pools on clay); packed ground drinks slower than loose.
+          // Soaked gravel (and a little soaked sand and soil) lets the water seep on down, except below the water
+          // table (the sea's level), where the ground is full already.
           const mk = m[k], gk = mat[k];
           if (h[k] > 0.01) {
+            const pf = 1 - pack[k] * packK;
             if (mk < 1) {
-              const hold = W_SOAK * G_HOLD[gk];
-              const soak = Math.min(wk, soakRate * G_SOAK[gk] * (1 - mk) * hold);
+              const soak = Math.min(wk, dt * G_SOAK[gk] * pf * (1 - mk));
               wk -= soak;
               this.soaked += soak;
-              m[k] = Math.min(1, mk + soak / hold);
-              soaked = true;
+              m[k] = Math.min(1, mk + soak / G_HOLD[gk]);
+              soaked = true; soakSum += soak;
             }
             const dr = G_DRAIN[gk];
-            if (dr > 0 && wk > 0) { const s2 = Math.min(wk, dr * dt); wk -= s2; this.soaked += s2; drained = 1; }
+            if (dr > 0 && wk > 0 && h[k] > sea) { const s2 = Math.min(wk, dr * pf * dt); wk -= s2; this.soaked += s2; soakSum += s2; }
           }
           // puddles stay; only a paper-thin film dries up, so slopes don't glisten forever
           if (wk < 0.0025) { const f = Math.min(wk, film); wk -= f; this.dried += f; }
@@ -916,7 +1055,10 @@ export class Sand {
       }
       if (bu > newMaxU) newMaxU = bu;
       if (bu < W_CALM_U) act[b] = 0; // creeping too slowly to see: let the block rest
-      if (drained) act[b] += W_ACT * 2; // water still seeping through gravel: keep the block going until it has gone
+      // water still soaking in fast enough to watch (a puddle on loose sand, anything on gravel): keep the block going
+      // until it has gone. A slow soak (clay, packed ground, a pool on soaked sand) lets it rest, puddle and all.
+      if (wet && soakSum > W_SOAK_KEEP * wet) act[b] += W_ACT * 2;
+      act[b] += topped;   // the sea topping up: keep going while it refills
       this.blockW[b] = bw;
       if (!wet && wetB[b]) this.clearEdges(b); // just ran dry: no stale flow left on its edges
       wetB[b] = wet > 0 ? 1 : 0;
@@ -991,13 +1133,22 @@ export class Sand {
     const el = dt * nb; // time since this row was last visited
     const dry = 0.0007 * el; // soaked sand stays wet for about twenty minutes, like a real sandbox
     const j0 = bj * B, j1 = Math.min(n, j0 + B);
+    this.soakResting(bj, el * WATER_PACE);
     let total = 0;
+    const shore = this.shore, SW = 1 / 254;
     for (let k = j0 * n, ke = j1 * n; k < ke; k++) {
-      const v = m[k];
-      if (v <= 0) continue;
-      // gravel dries fast, soil slowly, clay very slowly
-      if (w[k] <= 0) { const d = dry * G_DRY[mat[k]]; m[k] = v > d ? v - d : 0; }
-      else m[k] = 1; // under a puddle stays soaked
+      const v = m[k], sh = shore[k];
+      if (v <= 0 && !sh) continue;
+      // gravel dries fast, soil slowly, clay very slowly; the sand by the sea never dries past its own wetness
+      if (w[k] <= 0) {
+        const d = dry * G_DRY[mat[k]];
+        let nv = v > d ? v - d : 0;
+        if (sh) { const f = sh === 255 ? 1 : sh * SW; if (nv < f) nv = f; }
+        m[k] = nv;
+      }
+      // under a puddle it doesn't dry; it gets wet by drinking the puddle (stepWater), so clay under a pool stays
+      // thirsty and the pool stays. The sea's bed is soaked through.
+      else if (sh === 255) m[k] = 1;
       total += m[k];
     }
     if (total > 0) {
@@ -1006,7 +1157,7 @@ export class Sand {
       for (let j = Math.max(1, j0); j < Math.min(n - 1, j1); j++) {
         for (let i = 1, k = j * n + 1; i < n - 1; i++, k++) {
           const v = m[k];
-          if (v <= 0.02) continue;
+          if (v <= 0.02 || shore[k]) continue;   // the beach's wet sand keeps its water (it would wick on for ever)
           const share = v * g;
           let given = 0;
           if (m[k + 1] < v) { m[k + 1] += share; given += share; }
@@ -1021,7 +1172,10 @@ export class Sand {
         for (let bi = 0; bi < nb; bi++) {
           let any = false;
           const i0 = bi * B, i1 = Math.min(n, i0 + B);
-          for (let j = j0; j < j1 && !any; j++) for (let k = j * n + i0, ke = j * n + i1; k < ke; k++) if (m[k] > 0.01) { any = true; break; }
+          for (let j = j0; j < j1 && !any; j++) for (let k = j * n + i0, ke = j * n + i1; k < ke; k++) {
+            // beach sand no wetter than it always is has nothing left to dry (so the game can rest)
+            if (m[k] > 0.01 + (shore[k] === 255 ? 1 : shore[k] * SW)) { any = true; break; }
+          }
           if (!any) continue;
           if (visit % 4 === 0) this.dirty[bj * nb + bi] = 1;
           if (visit % 10 === 0) this.awake[bj * nb + bi] = 1;
@@ -1032,6 +1186,42 @@ export class Sand {
     let t = 0;
     for (let q = 0; q < nb; q++) t += this.moistBand[q];
     this.moistTotal = t;
+  }
+
+  // Puddles whose water has gone still (asleep) go on soaking in, one row of blocks a frame (the row stepMoisture
+  // visits; pdt: paced seconds since the last visit): packed ground and soil finish drinking what was left when the
+  // water stopped moving, clay drinks its pool over many minutes. Nothing drains on down while it rests (that only
+  // happens while the water moves), so a pool on soaked sand, a lake or a moat stays. It asks for a redraw (seepShow)
+  // only when a puddle's edge has dried back, and then at most every few seconds.
+  soakResting(bj, pdt) {
+    const n = this.n, nb = this.nb, B = BLOCK, w = this.w, m = this.m, h = this.h, mat = this.mat;
+    const shore = this.shore, pack = this.pack, packK = PACK_SOAK / 255, j0 = bj * B, j1 = Math.min(n, j0 + B);
+    for (let bi = 0; bi < nb; bi++) {
+      const b = bj * nb + bi;
+      if (!this.wetBlock[b] || this.prevR[b]) continue;   // dry, or the water step is looking after it
+      const i0 = bi * B, i1 = Math.min(n, i0 + B);
+      let took = 0, wet = 0, edge = false;
+      for (let j = j0; j < j1; j++) for (let k = j * n + i0, ke = j * n + i1; k < ke; k++) {
+        const wk = w[k];
+        if (wk <= 0) continue;
+        wet++;
+        const mk = m[k];
+        if (mk >= 1 || shore[k] === 255 || h[k] <= 0.01) continue;
+        const g = mat[k];
+        let a = pdt * G_SOAK[g] * (1 - pack[k] * packK) * (1 - mk), nw = wk - a;
+        if (nw < 1e-4) { a = wk; nw = 0; wet--; }
+        w[k] = nw; m[k] = Math.min(1, mk + a / G_HOLD[g]); took += a;
+        if (nw <= 0.004 && wk > 0.004) edge = true;
+      }
+      if (took <= 0) continue;
+      this.blockW[b] -= took; this.waterTotal -= took; this.soaked += took;
+      this.wdirty[b] = 1;
+      if (!wet) { this.wetBlock[b] = 0; this.blockW[b] = 0; }
+      if (edge) {
+        this.dirty[b] = 1;   // the wet ground it left shows too
+        if (this.frame - this.seepFrame > 240) { this.seepFrame = this.frame; this.seepShow = true; }
+      }
+    }
   }
 
   // recompute the per-block water bookkeeping from w (after loading or clearing)
@@ -1057,6 +1247,7 @@ export class Sand {
   totalSand() { let s = 0; for (let k = 0; k < this.h.length; k++) s += this.h[k] + this.sed[k]; return s; }
   busy() {
     if (this.waterOn) return true;
+    if (this.seepShow) { this.seepShow = false; return true; }
     for (let b = 0; b < this.awake.length; b++) if (this.awake[b]) return true;
     return false;
   }
@@ -1081,6 +1272,11 @@ export class Sand {
       o.u = b64(rleEncode(this.under));
       o.t = b64(new Uint8Array(tq.buffer));
     }
+    // how packed the ground is (in 16 steps, so the run-length list stays short) and the beach
+    const pq = new Uint8Array(N);
+    for (let k = 0; k < N; k++) pq[k] = this.pack[k] >> 4;
+    o.c = b64(rleEncode(pq));
+    if (this.seaLevel > 0) { o.sea = this.seaLevel; o.sh = b64(rleEncode(this.shore)); }
     return o;
   }
   deserialize(o) {
@@ -1108,6 +1304,13 @@ export class Sand {
         for (let k = 0; k < N; k++) if (u[k] !== this.mat[k] && tq[k]) { this.under[k] = u[k]; this.top[k] = tq[k] / 4000; }
       }
     }
+    // packing (an older save: a fresh sandbox's middling) and the beach (an older save has none)
+    const pq = new Uint8Array(N);
+    if (o.c && rleDecode(unb64(o.c), pq, 16)) for (let k = 0; k < N; k++) this.pack[k] = pq[k] * 17;
+    else this.pack.fill(PACK_MID);
+    this.shore.fill(0); this.seaLevel = -1;
+    if (o.sh && o.sea > 0 && rleDecode(unb64(o.sh), this.shore, 256)) this.seaLevel = +o.sea;
+    else this.shore.fill(0);
     this.sedMat.fill(0);
     this.resetWaterState();
     this.awake.fill(1);
@@ -1129,9 +1332,10 @@ function rleEncode(a) {
   return Uint8Array.from(out);
 }
 // fills dst from a run-length list; false (dst left alone) unless it is exactly the right size with valid kinds
-function rleDecode(src, dst) {
+// (values below max: by default the kinds of ground)
+function rleDecode(src, dst, max = GROUND.length) {
   let total = 0;
-  for (let q = 0; q + 1 < src.length; q += 2) { if (src[q] >= GROUND.length) return false; total += src[q + 1]; }
+  for (let q = 0; q + 1 < src.length; q += 2) { if (src[q] >= max) return false; total += src[q + 1]; }
   if (total !== dst.length || src.length % 2) return false;
   for (let q = 0, k = 0; q < src.length; q += 2) { dst.fill(src[q], k, k + src[q + 1]); k += src[q + 1]; }
   return true;

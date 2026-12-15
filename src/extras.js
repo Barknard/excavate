@@ -905,9 +905,9 @@ export class Extras {
       const lim = s.size / 2 - 1.5;
       if (Math.abs(tx) > lim || Math.abs(tz) > lim) { k.side = -k.side; tx = fx + RIGHT[0] * 6 * k.side + TO_CAM[0] * 2.5; tz = fz + RIGHT[1] * 6 * k.side + TO_CAM[1] * 2.5; }
       tx = clamp(tx, -lim, lim); tz = clamp(tz, -lim, lim);
-      if (this.clearance(tx, tz) > 2) { k.tx = tx; k.tz = tz; }
+      if (this.clearance(tx, tz) > 2 && s.sample(s.w, tx, tz) < 0.04) { k.tx = tx; k.tz = tz; }   // never aim for the sea or a pond
       // well out of sight: slip round to just past the edge of the screen and walk in from there
-      if (Math.hypot(k.x - v.x, k.z - v.z) > v.r + 10 && k.tx != null) {
+      if (Math.hypot(k.x - v.x, k.z - v.z) > v.r + 10 && k.tx != null && s.sample(s.w, v.x + RIGHT[0] * k.side * (v.r + 2), v.z + RIGHT[1] * k.side * (v.r + 2)) < 0.04) {
         k.x = clamp(v.x + RIGHT[0] * k.side * (v.r + 2), -lim, lim); k.z = clamp(v.z + RIGHT[1] * k.side * (v.r + 2), -lim, lim);
         k.y = s.heightAt(k.x, k.z);
       }

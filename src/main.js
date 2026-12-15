@@ -76,8 +76,8 @@ daylight.sessionLength = store.data.minutes * 60;
 const extras = new Extras({ sand, fleet, particles, audio, daylight, view: viewInfo, asleep: () => input.asleep });
 extras.load(savedSand ? store.data.extras : null);
 crane.props = extras;   // the rocks, sticks and toys it can hook on to
-// quick build: a picked scene (lake, road, hill, ...) grows in the sand in front of the camera (build.js)
-const builder = new Builder({ sand, extras, fleet, audio, depth: DEPTH });
+// quick build: a picked scene (lake, road, hill, ...) is laid out in front of the camera and the fleet builds it (build.js)
+const builder = new Builder({ sand, extras, fleet, audio, depth: DEPTH, camera, canvas });
 scene.add(builder.group);
 // the site crew strolling about, and the machines' walkie-talkie chatter (team.js and the radio's own watch call it)
 const sitePlaying = () => daylight.running && !daylight.over && !daylight.paused && !input.asleep;
@@ -174,6 +174,7 @@ function buildSelBox(m) {
   selBox.visible = true;
 }
 const stopSign = new StopSign({ camera, canvas, onStop(m) {
+  builder.release(m, false);   // a machine building a scene stops building it (the build goes on without it)
   m.stopNow();
   if (input.machine === m) marker.cancel();
   audio.tock();
@@ -351,7 +352,7 @@ function select(s) {
   toolbar.show(s, input.brushR);
   wakeRender();
 }
-function commanded(m) { cam.follow = m; wakeRender(); }
+function commanded(m) { builder.release(m, true); cam.follow = m; wakeRender(); }   // the child's order wins over building a scene
 
 // ---------------- session and saving ----------------
 let started = false, dirtySave = false, saveClock = 0;
@@ -470,6 +471,7 @@ const toolbar = new Toolbar({
   onGround() { audio.unlock(); setGround((input.bucketMat + 1) % 4, true); select('bucket'); },
   onBuild(id) { audio.unlock(); if (!started) { started = true; daylight.start(); } builder.build(id, buildArea()); wakeRender(); },
 });
+builder.onChange = (id) => { if (toolbar.markBuild) toolbar.markBuild(id); wakeRender(); };   // the card of the scene being built
 function setGround(g, save) {
   input.bucketMat = g >= 0 && g < 4 ? g | 0 : 0;
   if (save) { store.data.ground = input.bucketMat; store.save(); }

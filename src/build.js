@@ -1,19 +1,26 @@
-// Quick build: the sand in front of the camera gently morphs into a little scene (a lake, a road, a hill, a nature
-// corner, a sand castle or a quarry) made of the real sand: heights, kinds of ground (sim.js setGround: a top layer
-// over what lies under it), moisture and real water, so the machines can work it the moment it is done.
+// Quick build: a little scene (a lake, a road, a hill, a nature corner, a sand castle or a quarry) in front of the
+// camera. A scene card lays the plan on the sand as a soft see-through ghost and the fleet builds it for real
+// (buildplan.js, buildjob.js): diggers dig, trucks haul, the bulldozer, grader and roller shape, the water truck fills
+// and the crane sets the rocks. Tapping the same card again (or the little x on the plan) stops the build.
 //
-// Public API: new Builder({ sand, extras, fleet, audio, depth }), .group (trees and bushes, add it to the scene),
-//   .build(id, area)  id one of SCENES; area { x, z, ra, rb }: the middle of the view and how far the scene may reach
-//                     along screen right (ra) and screen down (rb), in world units (see buildArea in main.js)
+// Public API: new Builder({ sand, extras, fleet, audio, depth, camera, canvas }), .group (the plan, trees and bushes:
+//   add it to the scene)
+//   .build(id, area, { instant })  id one of SCENES; area { x, z, ra, rb }: the middle of the view and how far the
+//                     scene may reach along screen right (ra) and screen down (rb), in world units (see buildArea in
+//                     main.js). The machines build it; instant: true (a hidden grown-up option, from the console)
+//                     morphs the sand into it at once instead, as quick build used to.
+//   .release(m, keepChild)  the child took machine m over: it drops its build work     .cancel() stops the build
+//   .onChange(id | null)    set it to hear when a build starts or ends (the picker marks the card)
 //   .update(dt) -> true while anything moves     .clear() (the sandbox was reset)     .busy (a scene is growing)
 //
-// The morph spreads out from the middle over about three seconds: each cell eases from its old height to its new one
+// The instant morph spreads out from the middle over about three seconds: each cell eases from its old height to its new one
 // over DUR seconds, starting a little later the further out it is. Only the cells still moving are touched, and each
 // 16 x 16 block is touched every other frame (half the blocks one frame, the other half the next), so a scene costs
 // about as much to draw as a machine digging. Building again over a scene replaces it, and the reset smooths it away.
 import * as THREE from 'three';
 import { BLOCK } from './sim.js';
 import { toon, PartBuilder } from './toon.js';
+import { BuildWork } from './buildjob.js';
 
 export const SCENES = ['lake', 'road', 'hill', 'nature', 'castle', 'quarry'];
 const AX = Math.SQRT1_2, AZ = -Math.SQRT1_2;   // screen right, on the ground (as in main.js)
@@ -287,8 +294,11 @@ function plantTemplates() {
 
 // ------------------------------------------------------------------ the builder
 export class Builder {
-  constructor({ sand, extras, fleet, audio, depth = 3.5 }) {
+  constructor({ sand, extras, fleet, audio, depth = 3.5, camera = null, canvas = null }) {
     this.sand = sand; this.extras = extras; this.fleet = fleet || []; this.audio = audio; this.depth = depth;
+    this.camera = camera; this.canvas = canvas;
+    this.onChange = null;
+    this.work = new BuildWork(this);   // the fleet building a scene (buildjob.js)
     this.group = new THREE.Group(); this.group.name = 'build';
     this.job = null;       // the scene being grown
     this.plants = [];      // trees and bushes standing in the sand
@@ -298,10 +308,18 @@ export class Builder {
     this.busy = false;
   }
 
-  // grow scene id in area { x, z, ra, rb } (see the top of this file)
-  build(id, area) {
+  // build scene id in area { x, z, ra, rb } (see the top of this file): the same scene again stops the build
+  build(id, area, { instant = false } = {}) {
     const make = MAKERS[id];
     if (!make || !area) return false;
+    if (!instant) {
+      if (this.work.id === id) { this.work.cancel(); return false; }
+      if (id === 'nature') plantTemplates();   // made once now, not in the frame the trees go in
+      const ok = this.work.start(id, area);
+      this.busy = this.work.active;
+      return ok;
+    }
+    if (this.work.active) this.work.drop();
     if (this.job) this.finish();
     const s = this.sand, n = s.n, dx = s.dx, half = s.size / 2;
     // the scene's size: what fits on the screen, not too small and never so big it is a chore to undo
@@ -379,6 +397,7 @@ export class Builder {
 
   // the sandbox was reset: the scene's leftovers go with it
   clear() {
+    this.work.drop();
     this.job = null; this.busy = false;
     for (const t of this.toys) this.dropToy(t);
     this.toys.length = 0;
@@ -390,9 +409,26 @@ export class Builder {
   // jump to the end of the scene being grown (a new one was picked before it finished)
   finish() { if (this.job) { this.job.t = this.job.end + 1; this.step(this.job, true); this.done(this.job); } }
 
+  // the child took machine m over (an order of its own, or its stop sign): it drops its part of the build
+  release(m, keepChild = true) { this.work.release(m, keepChild); }
+  cancel() { this.work.cancel(); }
+  // for the build job: a tree or bush grows in at (x, z); a spring wells up there for a while
+  plant(k, x, z, sz) {
+    const T = plantTemplates(), s = this.sand;
+    if (!T[k] || !s.inside(x, z)) return;
+    const obj = T[k].clone(true);
+    for (const ch of obj.children) ch.castShadow = true;
+    obj.position.set(x, s.heightAt(x, z), z);
+    obj.rotation.y = Math.random() * TAU;
+    obj.scale.setScalar(0.01);
+    this.group.add(obj);
+    this.plants.push({ obj, x, z, s: sz, r: (k === 'tree' ? 0.42 : 0.45) * sz, grow: 0, fall: 0, fx: 0, fz: 0, chk: 0, k, yaw: obj.rotation.y });
+  }
+  spring(x, z, rate, secs) { this.springs.push({ x, z, rate, left: secs, t: 0 }); }
+
   update(dt) {
     dt = Math.min(dt, 0.1);
-    let busy = false;
+    let busy = this.work.update(dt);
     const J = this.job;
     if (J) {
       J.t += dt;
@@ -402,7 +438,7 @@ export class Builder {
     }
     busy = this.updateSprings(dt) || busy;
     busy = this.updatePlants(dt) || busy;
-    this.busy = !!this.job;
+    this.busy = !!this.job || this.work.active;
     return busy;
   }
 

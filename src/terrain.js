@@ -51,7 +51,8 @@ export class Terrain {
     geo.setAttribute('color', this.col);
     geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
     // which kind of ground each vertex is: soil, gravel, clay as 0 or 255 (none: sand). Four bytes a vertex keeps
-    // the buffer aligned (three-byte vertex formats are slow on some iPad drivers); the fourth is unused.
+    // the buffer aligned (three-byte vertex formats are slow on some iPad drivers); the fourth is how packed the
+    // ground is (sim.js pack), so rolled ground looks a touch smoother and darker.
     this.gmat = new THREE.BufferAttribute(new Uint8Array(N * 4), 4, true).setUsage(THREE.DynamicDrawUsage);
     geo.setAttribute('gmat', this.gmat);
 
@@ -74,10 +75,10 @@ export class Terrain {
     const mat = new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: toonGradient(), map: this.marks });
     mat.onBeforeCompile = (sh) => {
       sh.vertexShader = sh.vertexShader
-        .replace('#include <common>', '#include <common>\nattribute vec4 gmat;\nvarying float vH;\nvarying vec2 vXZ;\nvarying vec3 vMat;')
-        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvH = transformed.y;\nvXZ = transformed.xz;\nvMat = gmat.xyz;');
+        .replace('#include <common>', '#include <common>\nattribute vec4 gmat;\nvarying float vH;\nvarying vec2 vXZ;\nvarying vec3 vMat;\nvarying float vPack;')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvH = transformed.y;\nvXZ = transformed.xz;\nvMat = gmat.xyz;\nvPack = gmat.w;');
       sh.fragmentShader = sh.fragmentShader
-        .replace('#include <common>', '#include <common>\nvarying float vH;\nvarying vec2 vXZ;\nvarying vec3 vMat;\nuniform float uContour;\nuniform vec3 uGD[4];\nuniform vec3 uGE[4];\nuniform vec3 uGF[4];\nuniform vec3 uFloor;\nfloat sandHash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }')
+        .replace('#include <common>', '#include <common>\nvarying float vH;\nvarying vec2 vXZ;\nvarying vec3 vMat;\nvarying float vPack;\nuniform float uContour;\nuniform vec3 uGD[4];\nuniform vec3 uGE[4];\nuniform vec3 uGF[4];\nuniform vec3 uFloor;\nfloat sandHash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }')
         // the ground's colour (groundColour): each kind dry to damp to soaked by the moisture in vColor.r, blended by how
         // much of each kind a spot is (roughened a little where kinds meet, so borders look mixed, not drawn), then the
         // blue floor where dug to the bottom (vColor.g) and the fixed grain (vColor.b)
@@ -90,7 +91,9 @@ export class Terrain {
           vec3 gcol = sw * (uGD[0] + uGE[0] * gt1 + uGF[0] * gt2) + gm.x * (uGD[1] + uGE[1] * gt1 + uGF[1] * gt2)
             + gm.y * (uGD[2] + uGE[2] * gt1 + uGF[2] * gt2) + gm.z * (uGD[3] + uGE[3] * gt1 + uGF[3] * gt2);
           gcol /= max(1.0, sw + gm.x + gm.y + gm.z);
-          diffuseColor.rgb *= mix(gcol, uFloor, vColor.g) * (1.0 + vColor.b);`)
+          diffuseColor.rgb *= mix(gcol, uFloor, vColor.g) * (1.0 + vColor.b);
+          // packed ground (the roller) is a touch darker, freshly dug ground a touch lighter
+          diffuseColor.rgb *= 1.03 - 0.1 * vPack * vPack;`)
         .replace('#include <dithering_fragment>', `#include <dithering_fragment>
           // sand grains: a fine speckle fixed to the ground, a few darker and a few brighter grains
           float sp = 0.965 + 0.05 * gs + 0.03 * gs2 + 0.06 * step(0.985, gs);
@@ -112,7 +115,8 @@ export class Terrain {
               gl_FragColor.rgb *= mix(vec3(1.0), vec3(1.0 + 0.08 * (ph2 - 0.5), 1.0, 1.0 - 0.08 * (ph2 - 0.5)), gm.y * peb);
             }
           }
-          gl_FragColor.rgb *= sp;
+          // rolled ground is smoother: its grain fades
+          gl_FragColor.rgb *= mix(sp, 1.0, 0.55 * smoothstep(0.55, 1.0, vPack));
           // elevation lines: a thin one every 0.1 of height, a stronger one every 0.5
           float cv = vH * 10.0;
           float fw = max(fwidth(cv), 1e-4);
@@ -274,6 +278,20 @@ export class Terrain {
     return false;
   }
 
+  // A dry vertex beside water carries the water's surface on under the sand (with a depth below zero), so the water's
+  // edge is drawn where its surface meets the sloping sand: a smooth shoreline instead of the cells' stair steps.
+  shoreVertex(k, i, j) {
+    const s = this.sand, n = s.n, w = s.w, h = s.h;
+    let sf = -1;
+    if (i > 0 && w[k - 1] > 0.004) sf = Math.max(sf, h[k - 1] + w[k - 1]);
+    if (i < n - 1 && w[k + 1] > 0.004) sf = Math.max(sf, h[k + 1] + w[k + 1]);
+    if (j > 0 && w[k - n] > 0.004) sf = Math.max(sf, h[k - n] + w[k - n]);
+    if (j < n - 1 && w[k + n] > 0.004) sf = Math.max(sf, h[k + n] + w[k + n]);
+    if (sf < 0 || sf > h[k]) return;
+    this.wpos.array[k * 3 + 1] = sf;
+    this.wdep.array[k] = sf - h[k];
+  }
+
   updateAll() {
     this.sand.dirty.fill(1);
     this.update(true);
@@ -283,7 +301,7 @@ export class Terrain {
   update(force = false) {
     const s = this.sand, n = s.n, nb = s.nb, B = BLOCK;
     let rowMin = n, rowMax = -1;
-    const h = s.h, m = s.m, w = s.w, dx = s.dx, gmat = s.mat, ga = this.gmat.array;
+    const h = s.h, m = s.m, w = s.w, dx = s.dx, gmat = s.mat, ga = this.gmat.array, pk = s.pack;
     const pos = this.pos.array, nrm = this.nrm.array, col = this.col.array;
     const wpos = this.wpos.array, wdep = this.wdep.array, wflow = this.wflow.array, vx = s.vx, vz = s.vz;
     let anyWater = false;
@@ -316,11 +334,12 @@ export class Terrain {
         col[k * 3 + 1] = hk < 0.06 ? 1 - hk / 0.06 : 0;
         col[k * 3 + 2] = this.grain[k];
         const q = gmat[k], k4 = k * 4;
-        ga[k4] = q === 1 ? 255 : 0; ga[k4 + 1] = q === 2 ? 255 : 0; ga[k4 + 2] = q === 3 ? 255 : 0;
+        ga[k4] = q === 1 ? 255 : 0; ga[k4 + 1] = q === 2 ? 255 : 0; ga[k4 + 2] = q === 3 ? 255 : 0; ga[k4 + 3] = pk ? pk[k] : 128;
         const wk = w[k];
         // hide dry vertices just under the sand so the water edge meets the sand cleanly
         wpos[k * 3 + 1] = wk > 0.004 ? hk + wk : hk - 0.03;
         wdep[k] = wk;
+        if (wk <= 0.004) this.shoreVertex(k, i, j);
         if (vx) { wflow[k * 2] = vx[k] * WATER_PACE; wflow[k * 2 + 1] = vz[k] * WATER_PACE; }
         if (wk > 0.004) anyWater = true;
       }
@@ -354,6 +373,7 @@ export class Terrain {
         const wk = w[k];
         wpos[k * 3 + 1] = wk > 0.004 ? h[k] + wk : h[k] - 0.03;
         wdep[k] = wk;
+        if (wk <= 0.004) this.shoreVertex(k, i, j);
         wflow[k * 2] = vx[k] * WATER_PACE; wflow[k * 2 + 1] = vz[k] * WATER_PACE;
         if (wk > 0.004) anyWater = true;
       }

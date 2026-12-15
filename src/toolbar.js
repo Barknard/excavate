@@ -70,6 +70,10 @@ const CSS = `
 #buildPick button{all:unset;box-sizing:border-box;width:170px;height:134px;border-radius:22px;border:3.5px solid #2a2118;overflow:hidden;cursor:pointer;
   background:#cfeaf6;box-shadow:0 6px 0 #2a2118;transition:transform .12s ease, box-shadow .12s ease;display:block}
 #buildPick button img{width:100%;height:100%;display:block;pointer-events:none}
+#buildPick button{position:relative}
+#buildPick button.on{border-color:#e8742a;box-shadow:0 6px 0 #e8742a,0 0 0 4px rgba(255,138,61,.45)}
+#buildPick button.on::after{content:'\\2715';position:absolute;right:7px;top:7px;width:32px;height:32px;border-radius:50%;
+  background:rgba(255,255,255,.92);border:3px solid #e8742a;color:#6b6b6b;font:900 18px/32px Arial,Helvetica,sans-serif;text-align:center}
 #buildPick button:active{transform:translateY(5px);box-shadow:0 1px 0 #2a2118}
 @media (hover:hover){#buildPick button:hover{transform:translateY(-3px) rotate(-1.5deg)}}
 @media (max-height:540px), (max-width:560px){
@@ -196,6 +200,7 @@ export class Toolbar {
       const b = document.createElement('button');
       b.innerHTML = `<img alt="" src="${src(SCENE_CARDS[id])}">`;
       b.setAttribute('aria-label', names[id] || id);
+      b.dataset.scene = id;
       b.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); this.closeBuild(); onBuild(id); });
       cards.appendChild(b);
     }
@@ -206,6 +211,15 @@ export class Toolbar {
   openBuild() { if (this.buildPick) { this.buildPick.classList.remove('hide'); this.buildPick.setAttribute('aria-hidden', 'false'); this.tip.style.opacity = 0; } }
   closeBuild() { if (this.buildPick) { this.buildPick.classList.add('hide'); this.buildPick.setAttribute('aria-hidden', 'true'); } }
   get buildOpen() { return !!this.buildPick && !this.buildPick.classList.contains('hide'); }
+  // the scene the machines are building now (or null): its card shows a little x (tap it again to stop the build)
+  markBuild(id) {
+    if (!this.buildPick) return;
+    for (const b of this.buildPick.querySelectorAll('button')) {
+      const on = b.dataset.scene === id;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+  }
 
   // Reset only fires after a steady 1.2 s hold: a ring fills around the button while it is held.
   holdButton(fn) {
