@@ -39,6 +39,22 @@ function speckleTexture() {
   return t;
 }
 
+// the way a brush stroke went, as a unit vector into st.dx, st.dz: from where it began toward the middle of all the
+// points it went through (a straight stroke: its own way; a wiggly or curled one: toward where most of it lies).
+// Left at 0, 0 when the brush hardly moved (region.js strokeOf then uses the patch's long axis).
+function strokeWay(st, pts) {
+  if (!st || !pts || pts.length < 2) return;
+  let mx = 0, mz = 0;
+  for (const q of pts) { mx += q.x - st.x; mz += q.z - st.z; }
+  mx /= pts.length; mz /= pts.length;
+  const e = pts[pts.length - 1], ex = e.x - st.x, ez = e.z - st.z;
+  // a long straight stroke: its end sets the way exactly; otherwise the middle of its points
+  const el = Math.hypot(ex, ez), ml = Math.hypot(mx, mz);
+  const [vx, vz, l] = el > ml * 1.6 ? [ex, ez, el] : [mx, mz, ml];
+  if (l < 0.2) return;
+  st.dx = vx / l; st.dz = vz / l; st.ex = e.x; st.ez = e.z;
+}
+
 export class PaintLayer {
   constructor(sand) {
     this.sand = sand;
@@ -69,6 +85,9 @@ export class PaintLayer {
     const s = this.sand, out = s.far && !s.inside(p.x, p.z, 0.05);
     const reg = out ? new Region(s.size, Math.round(p.x / 16) * 16, Math.round(p.z / 16) * 16) : new Region(s.size);
     reg.judge = judge;   // (x, z) -> can the picked machine work there: no paints grey
+    // where the stroke began and the ground height there right now: the level a grading machine works to, starting
+    // there (region.js stroke; end() adds the way the brush went)
+    reg.stroke = { x: p.x, z: p.z, base: s.heightAt(p.x, p.z), dx: 0, dz: 0 };
     this.stroke = { region: reg, r, last: { x: p.x, z: p.z }, len: 0, pts: [{ x: p.x, z: p.z }] };
     this.stroke.region.stamp(p.x, p.z, r, 0.3);
   }
@@ -88,6 +107,7 @@ export class PaintLayer {
     const s = this.stroke;
     this.stroke = null;
     if (!s) return null;
+    strokeWay(s.region.stroke, s.pts);
     return { region: s.region, len: s.len, pts: s.pts, r: s.r };
   }
   cancel() { if (this.stroke) { this.stroke.region.finishAll(); this.loose.add(this.stroke.region); } this.stroke = null; }

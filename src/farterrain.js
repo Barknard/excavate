@@ -7,8 +7,9 @@
 // on screen and by how many pixels a coarse cell covers at the zoom. Skirts hang down from every chunk's edges, so
 // neighbours of different detail, and the window beside them, never show a crack.
 //
-// The water outside the window (the lake, the river, the pond, the swamp's puddles) is a second mesh here: the coarse
-// lattice laid flat at the water level wherever a coarse cell is under water, drawn with the window's own water
+// The water outside the window (the lake, the river, its spring's pool, the swamp's puddles) is a second mesh here: the
+// coarse lattice laid at the water's surface (the store's WS: the lake's level, the river's falling one) wherever a
+// coarse cell is under water, drawn with the window's own water
 // material (the same colours, glints and lacy shore), so it meets the sim's real water at the window's edge.
 import * as THREE from 'three';
 import { CHUNK, CS, CN, NCX, NCZ, LX, LZ, MAP_X0, MAP_Z0, WATER } from './chunks.js';
@@ -64,19 +65,20 @@ export class FarTerrain {
         wpos[v * 3] = MAP_X0 + (q0 + a) * CS; wpos[v * 3 + 1] = WATER; wpos[v * 3 + 2] = MAP_Z0 + (r0 + b) * CS;
       }
     }
-    wgeo.setAttribute('position', new THREE.BufferAttribute(wpos, 3));
+    this.wpos = new THREE.BufferAttribute(wpos, 3);   // (its height: each lattice point's water surface, see buildWater)
+    wgeo.setAttribute('position', this.wpos);
     wgeo.setAttribute('depth', this.wdep);
     wgeo.setAttribute('flow', new THREE.BufferAttribute(new Float32Array(WV * 2), 2));
     this.widx = dyn(new Uint32Array(NC * CN * CN * 6), 1);
     wgeo.setIndex(this.widx);
-    wgeo.boundingBox = new THREE.Box3(new THREE.Vector3(MAP_X0, WATER - 0.1, MAP_Z0), new THREE.Vector3(MAP_X0 + NCX * CHUNK, WATER + 0.1, MAP_Z0 + NCZ * CHUNK));
+    wgeo.boundingBox = new THREE.Box3(new THREE.Vector3(MAP_X0, WATER - 0.1, MAP_Z0), new THREE.Vector3(MAP_X0 + NCX * CHUNK, (store.top || 12) + 2, MAP_Z0 + NCZ * CHUNK));
     wgeo.boundingSphere = wgeo.boundingBox.getBoundingSphere(new THREE.Sphere());
     this.water = new THREE.Mesh(wgeo, waterMaterial || new THREE.MeshBasicMaterial({ color: 0x5aa0d0, transparent: true, opacity: 0.7 }));
     this.water.name = 'far-water';
     this.water.renderOrder = 2; this.water.matrixAutoUpdate = false;
     for (let c = 0; c < NC; c++) this.buildChunk(c);
     this.pos.needsUpdate = this.nrm.needsUpdate = this.col.needsUpdate = this.gmat.needsUpdate = this.gmat2.needsUpdate = this.gmat3.needsUpdate = true;
-    this.wdep.needsUpdate = true;
+    this.wdep.needsUpdate = true; this.wpos.needsUpdate = true;
   }
 
   // far views: draw every chunk here (the window's detailed meshes are put away)
@@ -121,7 +123,7 @@ export class FarTerrain {
   // a chunk's water: each lattice point's depth (from the coarse heights, but only beside a cell that holds water, so
   // a dry hole dug below the water level stays dry) and the quads that have any
   buildWater(c) {
-    const S = this.store, H = S.H, W = S.W, Wm = S.Wm, d = this.wdep.array;
+    const S = this.store, H = S.H, W = S.W, Wm = S.Wm, WS = S.WS, d = this.wdep.array, wp = this.wpos.array;
     const cx = c % NCX, cz = (c / NCX) | 0, q0 = cx * CN, r0 = cz * CN, base = c * CG;
     let any = false;
     for (let b = 0; b < P; b++) for (let a = 0; a < P; a++) {
@@ -131,7 +133,9 @@ export class FarTerrain {
         const qq = q + dq, rr = r + dr;
         if (qq >= 0 && rr >= 0 && qq < LX && rr < LZ && Wm[rr * LX + qq]) { wet = true; break; }
       }
-      d[base + b * P + a] = wet ? WATER - H[r * W + q] : -0.2;
+      const ws = WS ? WS[r * W + q] : WATER;
+      d[base + b * P + a] = wet ? ws - H[r * W + q] : -0.2;
+      wp[(base + b * P + a) * 3 + 1] = ws;
       if (wet) any = true;
     }
     let list = null;
@@ -176,6 +180,7 @@ export class FarTerrain {
         queueRange(a, lo * CV * k, (hi - lo + 1) * CV * k);
       }
       queueRange(this.wdep, lo * CG, (hi - lo + 1) * CG);
+      queueRange(this.wpos, lo * CG * 3, (hi - lo + 1) * CG * 3);
       changed = true;
     }
     // detail: by the size of a coarse cell on screen, then coarser for chunks well off screen

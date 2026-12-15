@@ -19,14 +19,17 @@ import { JobRing } from './jobring.js';
 import { Goodnight } from './goodnight.js';
 import { TurnMe } from './rotate.js';
 import { FullScreen } from './fullscreen.js';
+import { HomeTaps } from './homescreen.js';
 import { Extras } from './extras.js';
 import { TowerCrane } from './crane.js';
 import { Builder } from './build.js';
 import { Crew } from './crew.js';
 import { Radio } from './radio.js';
 import { Foreman } from './foreman.js';
+import { Teams } from './teamup.js';   // teams: a ring in the team's colour under each machine, and its unload flag
 import { track as trackRegions } from './region.js';
 import { PRESERVE, PRESERVE_SPAN, Preserve } from './preserve.js';   // the Nature Preserve (hidden address ?preserve=1)
+import { Weather } from './weather.js';   // weather hook: clouds, showers that make puddles, sunny spells that dry them
 
 // The site is huge: 64 x 64 units of sand. At the starting zoom you have to zoom out about four times
 // before the edges come into view.
@@ -64,7 +67,8 @@ const audio = new Audio();
 audio.setVolume(store.data.volume);
 const particles = new Particles(sand);
 // the preserve lays its big map under the sand and slides the sand over it as a window; its terrain draws both
-const preserve = PRESERVE ? new Preserve({ sand, seed: SEED }) : null;
+// river rework: no seed passed, so the preserve picks a new random world each visit (?seed=123 brings one back)
+const preserve = PRESERVE ? new Preserve({ sand }) : null;
 const terrain = preserve ? preserve.terrain : new Terrain(sand);
 const scenery = new Scenery(SIZE);
 const excavator = new Excavator({ sand, audio, particles, terrain, home: { ...HOME } });
@@ -78,7 +82,8 @@ createFleet({ sand, audio, particles, terrain, fleet, dotTexture: particles.dotT
 if (preserve) preserve.setupFleet(fleet);   // the preserve parks them all in rows in its yard
 for (const m of fleet) m.startHome = { ...m.home };
 const marker = new Marker(sand);
-fleet.onTeam = (a, b) => { marker.link(a, b); wakeRender(); };   // a soft dotted line when one machine calls another to help
+fleet.onTeam = (a, b) => { marker.link(a, b); wakeRender(); };
+const teams = new Teams({ sand, fleet }); scene.add(teams.group);   // teams (teamup.js)   // a soft dotted line when one machine calls another to help
 const daylight = new Daylight(scene, SIZE);
 daylight.sessionLength = store.data.minutes * 60;
 // toys in the sand, castles, a seagull, crabs, a worker, mud and the odd shower
@@ -100,6 +105,10 @@ fleet.radio = radio;
 const foreman = new Foreman({ sand, fleet });
 fleet.foreman = foreman;
 scene.add(crew.group);
+// weather hook: the slow cycle of clear, cloudy, a shower and a sunny spell (weather.js); it drives extras' shower.
+// zoom: how far out the camera is (clouds only show far out); drawing: whether the picture was drawn last frame.
+const weather = new Weather({ scene, sand, extras, daylight, terrain, preserve, playing: sitePlaying,
+  zoom: () => (cam.view === 'whole' ? 1e3 : cam.span), drawing: () => quiet <= 30 });
 
 scene.add(terrain.mesh, terrain.water, scenery.group, particles.points, particles.grains.mesh, particles.waterfx.group, marker.group, extras.group);
 for (const m of fleet) { scene.add(m.root); m.root.userData.machine = true; }
@@ -395,6 +404,8 @@ const turnMe = new TurnMe((on) => { daylight.paused = on; wakeRender(); });
 daylight.paused = turnMe.on;
 // the full screen button (five taps to get back out)
 const fullScreen = new FullScreen();
+// the house button: five taps in a row go back to the start screen (the preserve counts taps on its yard button)
+if (!preserve) HomeTaps.button();
 
 // fresh sand raked nearly level: no holes, piles, water or orders. The machines stay where they are.
 function resetSandbox() {
@@ -538,7 +549,9 @@ function frame(now) {
   busy = updateCamera(dt) || busy;
   busy = daylight.update(dt) || busy;
   busy = extras.update(dt, time) || busy;
+  busy = weather.update(dt) || busy;   // weather hook: after daylight and extras (it softens their light), before the terrain
   busy = builder.update(dt) || busy;
+  busy = teams.update(dt) || busy;   // teams (teamup.js): rings follow their machines, flags pop in
   busy = crew.update(dt, time) || busy;
   ambience.update(dt);   // the place's own quiet sounds (never keeps the picture drawing)
   radio.update(dt);   // never keeps the picture drawing by itself
@@ -573,6 +586,7 @@ function frame(now) {
   else slowFrames = 0;
 }
 
+if (preserve) { preserve.buildHold = () => builder.work.active; preserve.buildDrop = () => { builder.work.drop(); builder.busy = false; wakeRender(); }; }   // the window holds still under a quick build
 if (preserve) preserve.attach({ scene, camera, cam, canvas, scenery, select, wake: wakeRender, layout: layoutCamera, hideFar: [selBox, crew.group, extras.group] });   // far ground, icons, yard button
 layoutCamera();
 select(TOOLS.includes(store.data.tool) ? store.data.tool : 'shovel');
@@ -592,4 +606,4 @@ if (/[?&]animals=1/.test(location.search || '')) import('./animals.js').then((m)
 if (preserve) import('./animals.js').then((m) => preserve.addAnimals(m, { scene, camera, fleet, audio, crew, input, view: viewInfo, playing: sitePlaying }));   // the preserve's animals, each in its area
 
 // for testing from the console
-window.excavate = { ambience, sand, excavator, fleet, select, toolbar, selBox, daylight, cam, audio, store, input, marker, terrain, particles, goodnight, extras, turnMe, fullScreen, crane, crew, radio, builder, buildArea, preserve };
+window.excavate = { ambience, sand, excavator, fleet, select, toolbar, selBox, daylight, cam, audio, store, input, marker, terrain, particles, goodnight, extras, turnMe, fullScreen, crane, crew, radio, builder, buildArea, preserve, weather, teams };   // weather hook: excavate.weather.set('rain') forces a state

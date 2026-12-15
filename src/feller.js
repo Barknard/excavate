@@ -51,6 +51,7 @@ import * as THREE from 'three';
 import { Machine, NEW_MACHINES, MACHINE_CLASSES, MACHINE_KIT as K } from './vehicles.js';
 import * as D from './detail.js';
 import { recruit, greet, letGo, areasOf } from './team.js';
+import { dropFor, showAuto, hideAuto, pileAxes, aimDrop } from './teamup.js';   // the team's unload flag (teamup.js)
 import { Region, inArea } from './region.js';
 import { trackSag, sagAt, SAG_N } from './ride.js';
 import { CHUNK, NCX, NCZ, MAP_X0, MAP_Z0 } from './chunks.js';
@@ -80,6 +81,10 @@ const TREES = { pine: { top: 3.1, trunk: 0.17 }, snowpine: { top: 3.0, trunk: 0.
 const KINDS = Object.keys(TREES);
 // where in the yard the logs are taken (a free corner, clear of the parking rows); each trip lays its load on the next
 const LOG_YARD = [[12, -12], [15, -9], [9, -15], [16, -15]];
+// Hot logging (team-research.md): the log truck is teamed up with the feller as soon as trees are painted, waits this
+// far back from the deck (on the way in, never under the trees), and comes in each time the deck holds a full load
+const STAGE_BACK = 7.5;
+const LOAD_LOGS = 5;          // one full truck load (the log truck's bunk, vehicles.js LT_SLOTS)
 const SAWDUST = [0.93, 0.79, 0.52];
 const GRAIN = 1;              // particles.js: a bit that falls and lands
 const nowMs = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
@@ -553,7 +558,7 @@ export class Feller extends Machine {
   deckLogs() {
     const d = this.deck;
     if (!d) return [];
-    return d.logs.filter((t) => t.st === 'out' && Math.hypot(t.x - d.x, t.z - d.z) < 8.5);
+    return d.logs.filter((t) => t.st === 'out' && !t.decked && Math.hypot(t.x - d.x, t.z - d.z) < 8.5);   // not the delivered ones
   }
 
   // ================================================================= orders
@@ -576,7 +581,9 @@ export class Feller extends Machine {
   workArea(shape) {
     const reg = shape instanceof Region ? shape : Region.from(shape, this.sand.size);
     if (!reg || !reg.count || !this.hasWorkIn(reg)) return false;
-    return super.workArea(reg);
+    const ok = super.workArea(reg);
+    if (ok && (this.areaMode || 'fell') === 'fell') this.teamUp();   // a log truck joins the team at once
+    return ok;
   }
   hasWorkIn(reg) {
     if ((this.areaMode || 'fell') === 'fell' && this.treesIn(reg).length) return true;
@@ -697,6 +704,7 @@ export class Feller extends Machine {
     if (move || this.orders.length) return;   // (a move, a tap on the ground, is not a job: nothing to haul for it)
     if (this.onAreaDone) this.onAreaDone();
     if (this.autoHaul && this.deckLogs().length) this.callTruck();
+    else if (this.haul && this.haul.state === 'wait' && this.haulAlive()) this.endHaul(true);   // nothing left to fetch
   }
   readyTick(dt) {
     // a truck was wanted but none was free: ask again now and then
@@ -896,9 +904,11 @@ export class Feller extends Machine {
     if (P && P.release) P.release(t); else { t.st = 'out'; t.vy = 0; }
     if (S && this.deck) {
       if (!this.deck.logs.includes(t)) this.deck.logs.push(t);
+      t.decked = false;   // on the feller's deck now, not a delivered load
       this.stats.stacked++;
       if (this.audio && this.audio.bonk) this.audio.bonk(0.3, 0.9);
       if (this.onStacked) this.onStacked(t);
+      this.deckGrew();
     }
   }
   placeHeld() {
@@ -913,7 +923,10 @@ export class Feller extends Machine {
   // ================================================================= the log truck
   // a free log truck comes to the deck, loads it, takes the logs to the yard and comes back while any are left
   callTruck() {
-    if (this.haul && this.haulAlive()) return this.haul.truck;
+    if (this.haul && this.haulAlive()) {
+      if (this.haul.state === 'wait' && this.deckLogs().length) this.toDeck();   // the partner waiting nearby comes in
+      return this.haul.truck;
+    }
     this.haul = null;
     const d = this.deck, logs = this.deckLogs();
     if (!d || !logs.length) { this.haulWanted = false; return null; }
@@ -921,11 +934,48 @@ export class Feller extends Machine {
     if (!truck) { this.haulWanted = true; return null; }
     this.haulWanted = false;
     hookTruck(truck);
-    this.haul = { truck, trips: 0, misses: 0, t0: nowMs() };
+    this.haul = { truck, trips: 0, misses: 0, t0: nowMs(), state: 'pick' };
     greet(this.fleet, this, truck);   // wakes it, the dotted line, and "come and get the logs?" on the radio
     if (this.onTruck) this.onTruck(truck);
     this.toDeck();
     return truck;
+  }
+  // Teams (teamup.js): painting trees pairs a free log truck with the feller straight away. It drives over and waits
+  // back from the deck (H.state 'wait'), comes in for each full load as the deck fills (deckGrew), and takes the last
+  // logs once the cutting is done: no truck sitting in the yard until the end, no truck under the falling trees.
+  teamUp() {
+    if (!this.autoHaul || !this.deck || (this.haul && this.haulAlive())) return null;
+    const d = this.deck;
+    const truck = recruit(this.fleet, d.x, d.z, ['logtruck'], (m) => !m.cargo || !m.cargo.length);
+    if (!truck) return null;   // nobody free now: the deck calls one when it holds a load (callTruck, haulWanted)
+    this.haulWanted = false;
+    hookTruck(truck);
+    this.haul = { truck, trips: 0, misses: 0, t0: nowMs(), state: 'wait' };
+    greet(this.fleet, this, truck);
+    if (this.onTruck) this.onTruck(truck);
+    this.dropSpot();   // picked now, so its flag shows while the team works
+    if (this.deckLogs().length >= this.loadSize()) this.toDeck(); else this.stage();
+    return truck;
+  }
+  loadSize() { const tr = this.haul && this.haul.truck; return (tr && tr.logCap) || LOAD_LOGS; }
+  cutting() { return !!(this.orders.length || this.target || this.held); }
+  // wait on firm, dry ground back from the deck, on the side away from the trees
+  stage() {
+    const H = this.haul, d = this.deck;
+    if (!H || !d) return;
+    let at = null;
+    for (const R of [STAGE_BACK, STAGE_BACK - 1.5, STAGE_BACK + 2, STAGE_BACK - 3]) {
+      const x = d.x - d.ax * R, z = d.z - d.az * R;
+      if (this.sand.inside(x, z, 2) && this.spotCost(x, z, { body: 1.6, self: false }) < 5) { at = { x, z }; break; }
+    }
+    if (!at) at = { x: d.x - d.ax * STAGE_BACK, z: d.z - d.az * STAGE_BACK };
+    this.sendTruck(at.x, at.z, 'stage');
+  }
+  // a log was laid on the deck: a full load waiting is the truck's cue (or a new team's, if it has none)
+  deckGrew() {
+    if (!this.autoHaul || this.deckLogs().length < this.loadSize()) return;
+    if (this.haul && this.haulAlive()) { if (this.haul.state === 'wait') this.toDeck(); return; }
+    this.callTruck();
   }
   haulAlive() {
     const H = this.haul;
@@ -934,12 +984,15 @@ export class Feller extends Machine {
     return tr.helping === this || (!!T && H.leg && T.driving(tr));
   }
   // the next stop's order for the truck, marked as help for this machine (a child's own tap lets it go at once)
-  truckOrder(x, z, drop) {
+  // kind: 'pick' (load at the deck), 'drop' (unload; extra.pile: the deck to lay it on) or 'stage' (wait there)
+  truckOrder(x, z, kind, extra = null) {
     const tr = this.haul.truck;
     const [cx, cz] = tr.clampXZ(x, z, 0.5);
     const p = new THREE.Vector3(cx, this.ground(cx, cz), cz);
-    p.order = true; p.help = this; p.logs = drop ? 'drop' : 'pick';
-    if (drop) p.drop = true;
+    p.order = true; p.help = this; p.logs = kind;
+    if (kind === 'drop') p.drop = true;
+    if (kind === 'stage') p.stage = true;
+    if (extra) Object.assign(p, extra);
     tr.helping = this;
     tr.orders.push(p);
     tr.idle = 0;
@@ -947,22 +1000,27 @@ export class Feller extends Machine {
     else if (tr.state === 'ready') tr.nextOrder();
   }
   // a stop far off is a long drive first (the preserve's travel.js, round forests and rivers), then the order
-  sendTruck(x, z, drop) {
+  sendTruck(x, z, drop, extra = null) {
+    const kind = drop === true ? 'drop' : drop ? drop : 'pick';
     const H = this.haul, tr = H.truck, T = this.fleet.travel, p = tr.root.position;
+    H.state = kind === 'stage' ? 'wait' : kind;
     const far = Math.hypot(p.x - x, p.z - z) > 16 || !this.sand.inside(p.x, p.z, 1);
-    if (!T || !far) { H.leg = null; this.truckOrder(x, z, drop); return; }
+    if (!T || !far) { H.leg = null; this.truckOrder(x, z, kind, extra); return; }
     // travel drives only a machine with no job of its own: the team mark comes back on arrival
     tr.helping = null;
-    const back = 4.5, ux = drop ? 0 : this.deck.ax, uz = drop ? 0 : this.deck.az;
-    const gx = drop ? x : x - ux * back, gz = drop ? z : z - uz * back;
-    H.leg = drop ? 'drop' : 'pick';
+    // (the long drive ends short of where the logs lie: back from the deck, or on the near side of the unload deck)
+    const P = extra && extra.pile, back = P ? 7 : 4.5;
+    const ux = P ? P.ux ?? P.ax : kind !== 'pick' ? 0 : this.deck.ax, uz = P ? P.uz ?? P.az : kind !== 'pick' ? 0 : this.deck.az;
+    const gx = x - ux * back, gz = z - uz * back;
+    H.leg = kind;
     const ok = T.go(tr, gx, gz, { then: (m, arrived) => {
       if (this.haul !== H || H.truck !== m) return;
       H.leg = null;
       if (m.orders.length || m.target || m.parked) { this.endHaul(false); return; }   // somebody gave it something else
-      this.truckOrder(x, z, drop);
+      if (kind === 'stage' && H.state === 'pick') { this.toDeck(); return; }   // a load got ready on the way: straight in
+      this.truckOrder(x, z, kind, extra);
     } });
-    if (!ok) { H.leg = null; this.truckOrder(x, z, drop); return; }
+    if (!ok) { H.leg = null; this.truckOrder(x, z, kind, extra); return; }
     tr.orderAt = nowMs();   // the sand window follows the truck once nothing else is working
   }
   // the middle of the logs still on the deck nearest the first one (the truck's grapple fetches up to five from there)
@@ -975,17 +1033,38 @@ export class Feller extends Machine {
     return { x: x / near.length, z: z / near.length };
   }
   toDeck() {
-    const q = this.pickPoint();
+    const H = this.haul, q = this.pickPoint();
     if (!q) { this.endHaul(true); return; }
+    H.state = 'pick';
+    if (H.leg === 'stage') return;   // still on the long road to its waiting spot: it comes straight in on arrival
+    const tr = H.truck;
+    for (let i = tr.orders.length - 1; i >= 0; i--) if (tr.orders[i].stage) tr.orders.splice(i, 1);
     this.sendTruck(q.x, q.z, false);
   }
   // where this trip's load goes: the yard's log corner (the preserve) when the sand window takes it in, else a landing
   // in the window on the way there (or toward the truck's home in the sandbox): firm, dry, open ground clear of the
   // work and of the loads already laid there. In the window, so the truck is never left waiting out of sight.
+  // A flag the child planted (on the feller or on its truck, teamup.js) wins; else the spot picked once per deck, so
+  // the loads make one neat deck there, load after load (each with an axis: the logs lie along the way from the deck).
   dropSpot() {
     const H = this.haul, d = this.deck, W = this.sand;
+    const F = dropFor(this, H.truck);
+    if (F) {
+      // a flag planted before the work began: the deck lines up with the way the loads come in (while it is empty)
+      const P = propsOf(this), empty = !P || !P.toys.some((t) => t.st === 'out' && WOOD.includes(t.k) && Math.hypot(t.x - F.x, t.z - F.z) < 3);
+      if (empty && d) aimDrop(F, d.x, d.z);
+      return F;
+    }
+    if (d.drop) return d.drop;
+    const s = this.landingSpot();
+    d.drop = pileAxes(s.x, s.z, d.x, d.z);
+    showAuto(this, d.drop);
+    return d.drop;
+  }
+  landingSpot() {
+    const H = this.haul, d = this.deck, W = this.sand;
     if (this.fleet.travel) {
-      const [x, z] = LOG_YARD[H.trips % LOG_YARD.length];
+      const [x, z] = LOG_YARD[0];
       if (W.inside(x, z, 6)) return { x, z };
     }
     const to = this.fleet.travel ? { x: LOG_YARD[0][0], z: LOG_YARD[0][1] } : H.truck.home;
@@ -1017,19 +1096,24 @@ export class Feller extends Machine {
         this.stats.loads++;
         if (this.fleet.radio) this.fleet.radio.event('full', tr, this);   // "full, off I go" / "roger"
         const s = this.dropSpot();
-        this.sendTruck(s.x, s.z, true);
+        this.sendTruck(s.x, s.z, true, { pile: s });
       } else if (++H.misses < 2 && this.deckLogs().length) this.toDeck();
       else this.endHaul(false);
     } else if (T.logs === 'drop') {
       H.trips++; this.stats.trips++;
-      if (this.deckLogs().length && H.trips < 10) this.toDeck();
-      else this.endHaul(true);
+      const left = this.deckLogs().length, cutting = this.cutting();
+      if (H.trips >= 16 || (!left && !cutting)) this.endHaul(true);
+      else if (left >= this.loadSize() || (left && !cutting)) this.toDeck();
+      else this.stage();   // back to wait for the next full load
+    } else if (T.logs === 'stage') {
+      if (H.state === 'wait' && this.deckLogs().length >= this.loadSize()) this.toDeck();
     }
   }
   endHaul(ok) {
     const H = this.haul;
     if (!H) return;
     this.haul = null;
+    hideAuto(this);
     if (H.truck.helping === this) letGo(H.truck);   // a little wave on the radio
     if (this.onHauled) this.onHauled({ truck: H.truck, trips: H.trips, ok });
   }

@@ -7,7 +7,7 @@ import { toon, addOutlineNormals, outlineMaterial, hazardTexture, grilleTexture,
 import * as D from './detail.js';
 import * as FD from './fleetdetail.js';
 import { ExcavatorPB as PartBuilder } from './detail.js';   // folds the plain toon paints into one atlas mesh per part
-import { Region, inArea } from './region.js';
+import { Region, inArea, strokeOf, alongStroke } from './region.js';
 import { recruit, letGo, freshPart } from './team.js';
 import { GROUND } from './sim.js';
 import { aroundFixed, clearOfFixed } from './crane.js';
@@ -649,7 +649,7 @@ export class Excavator {
   digArea(spots, polygon) {
     if (this.parked) return false;
     this.keepClear = polygon;
-    const pts = spots.map((s) => { const p = this.clampInside(s); p.order = true; p.area = true; if (s.cells) p.cells = s.cells; return p; });
+    const pts = spots.map((s) => { const p = this.clampInside(s); p.order = true; p.area = true; if (s.cells) p.cells = s.cells; if (s.seq !== undefined) p.seq = s.seq; return p; });
     this.orders.push(...pts);
     this.idle = 0;
     if (this.state === 'asleep' || this.state === 'sleeping') this.wake();
@@ -664,7 +664,10 @@ export class Excavator {
     let bi = 0, bd = Infinity;
     // taps are taken in the order they came; area spots nearest-first
     if (!this.orders[0].area) bi = 0;
-    else for (let i = 0; i < this.orders.length; i++) {
+    else if (this.orders[0].seq !== undefined) {
+      // a painted stroke's spots: in stroke order (region.js alongStroke)
+      for (let i = 0, bs = Infinity; i < this.orders.length && this.orders[i].area; i++) if (this.orders[i].seq !== undefined && this.orders[i].seq < bs) { bs = this.orders[i].seq; bi = i; }
+    } else for (let i = 0; i < this.orders.length; i++) {
       const o = this.orders[i];
       if (!o.area) break;
       const d = Math.abs(Math.hypot(o.x - pos.x, o.z - pos.z) - 3.2);
@@ -733,6 +736,10 @@ export class Excavator {
     else this.area = reg;
     const spots = part.count ? areaSpots(part, this.sand) : [];
     part.assign(spots);
+    // a painted stroke: dig from where the brush began, rows across its way, one after the next (nextOrder: seq)
+    if (part !== reg && !part.stroke) part.stroke = reg.stroke;
+    const st = strokeOf(part);
+    if (st) { alongStroke(spots, st, 1.0); const s0 = this.seqN = (this.seqN || 0) + 1000; for (const s of spots) s.seq += s0; }
     this.digArea(spots, this.area);
     if (!this.haulMate && this.fleet) {
       const I = this.area.info();

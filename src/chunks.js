@@ -2,7 +2,8 @@
 // the kind of ground and its wetness per coarse cell, and the full 0.125 unit detail of every chunk that has been
 // played on (dug, driven over, poured on). Chunks never played on are rebuilt from the coarse grid when needed, so
 // the same seed always gives the same world (biomes.js lays the land out: the yard, the nine areas, the river, the
-// lake and the tracks). Beside the heights it keeps the rock under the loose ground (mountain and canyon: rock holds
+// lake and the tracks). Beside the heights it keeps the water's surface at every lattice point (WS: the lake's level,
+// or the river's own where the river runs, which falls from its spring down to the lake). Beside the heights it keeps the rock under the loose ground (mountain and canyon: rock holds
 // any slope), the kind of ground on top and under it, how packed and how wet it is, and where the water lies.
 //
 // Map: x from -96 to 96, z from -80 to 96 (192 x 176 units), cut into 16 x 16 unit chunks (12 x 11 of them).
@@ -24,7 +25,7 @@ export const PACK_MID = 128;
 const SUB = FINE / CN;                // fine cells a coarse cell side (4)
 
 // ---------------- the world (biomes.js makes it from the seed) ----------------
-export const WATER = WATER_LEVEL;     // every lake, river, pond and puddle sits at this level
+export const WATER = WATER_LEVEL;     // the lake and the puddles sit at this level (the river runs down to it: WS)
 const GRASS_T = 0.06;                 // how thick the grass lies on the soil
 const GROUND_LAYER = 0.004;           // as in sim.js: thinner than this, a top layer is not there at all
 const STEEP = 0.6;                    // steeper than this (about 31 degrees) fresh ground is held by its rock
@@ -58,6 +59,7 @@ export class ChunkStore {
     const NL = (LX + 1) * (LZ + 1), NC = LX * LZ;
     this.H = new Float32Array(NL);
     this.R = new Float32Array(NL);
+    this.WS = new Float32Array(NL);   // the water's surface at each lattice point (see sample's out.ws)
     this.K = new Uint8Array(NC); this.U = new Uint8Array(NC); this.M = new Uint8Array(NC);
     this.P = new Uint8Array(NC); this.S = new Uint8Array(NC); this.Wm = new Uint8Array(NC);
     this.fine = new Map();       // chunk index -> saved detail (only chunks that were played on)
@@ -65,7 +67,7 @@ export class ChunkStore {
     const t0 = typeof performance !== 'undefined' ? Date.now() : 0;
     this.generate();
     this.genMs = Date.now() - t0;
-    this.pristine = ['H', 'R', 'K', 'U', 'M', 'P', 'S', 'Wm'].map((k) => [k, this[k].slice()]);
+    this.pristine = ['H', 'R', 'WS', 'K', 'U', 'M', 'P', 'S', 'Wm'].map((k) => [k, this[k].slice()]);
   }
 
   // the world as the seed made it again (the grown-ups' smooth button)
@@ -80,7 +82,7 @@ export class ChunkStore {
     let top = 0;
     for (let r = 0; r <= LZ; r++) for (let q = 0; q <= LX; q++) {
       const v = Wd.sample(MAP_X0 + q * CS, MAP_Z0 + r * CS, o, 0, true).h;
-      H[r * W + q] = v;
+      H[r * W + q] = v; this.WS[r * W + q] = o.ws;
       if (v > top) top = v;
     }
     this.top = top;
@@ -100,7 +102,8 @@ export class ChunkStore {
       const cell = r * LX + q;
       this.K[cell] = o.g; this.U[cell] = o.u; this.M[cell] = Math.round(o.wet * 255);
       this.P[cell] = o.pack; this.S[cell] = o.shore;
-      this.Wm[cell] = (a + b + c + d) * 0.25 < WATER - 0.004 ? 1 : 0;
+      const WS = this.WS;
+      this.Wm[cell] = (a + b + c + d) * 0.25 < (WS[k] + WS[k + 1] + WS[k + W] + WS[k + W + 1]) * 0.25 - 0.004 ? 1 : 0;
     }
   }
 
@@ -121,7 +124,16 @@ export class ChunkStore {
   }
   kindAt(x, z) { return this.K[this.cellOf(x, z)]; }
   // water depth at (x, z) as the coarse grid has it (0 on dry land)
-  waterAt(x, z) { return this.Wm[this.cellOf(x, z)] ? Math.max(0, WATER - this.heightAt(x, z)) : 0; }
+  waterAt(x, z) { return this.Wm[this.cellOf(x, z)] ? Math.max(0, this.surfaceAt(x, z) - this.heightAt(x, z)) : 0; }
+  // the water's surface at (x, z) as the coarse grid has it (bilinear, clamped to the map): the lake's level, or the
+  // river's where it runs
+  surfaceAt(x, z) {
+    let u = (x - MAP_X0) / CS, v = (z - MAP_Z0) / CS;
+    u = u < 0 ? 0 : u > LX - 1e-6 ? LX - 1e-6 : u;
+    v = v < 0 ? 0 : v > LZ - 1e-6 ? LZ - 1e-6 : v;
+    const q = Math.floor(u), r = Math.floor(v), a = u - q, b = v - r, W = this.W, k = r * W + q, H = this.WS;
+    return (H[k] * (1 - a) + H[k + 1] * a) * (1 - b) + (H[k + W] * (1 - a) + H[k + W + 1] * a) * b;
+  }
   // how steep the coarse ground is at (x, z) (rise over run)
   slopeAt(x, z) {
     const e = CS;
@@ -148,7 +160,7 @@ export class ChunkStore {
       }
       return !!saved.w;
     }
-    const W = this.W, H = this.H, R = this.R, K = this.K, U = this.U, M = this.M, P = this.P, S = this.S, seed = this.seed;
+    const W = this.W, H = this.H, R = this.R, WS = this.WS, K = this.K, U = this.U, M = this.M, P = this.P, S = this.S, seed = this.seed;
     const q0 = cx * CN, r0 = cz * CN, col = new Float64Array(4), rr = [0, 0, 0, 0];
     let wet = false;
     for (let j = 0; j < FINE; j++) {
@@ -178,13 +190,15 @@ export class ChunkStore {
         A.mat[k] = g; A.under[k] = u; A.top[k] = t;
         A.pack[k] = P[c];
         if (A.rock) A.rock[k] = rk;
-        const w = h < WATER ? WATER - h : 0;
+        // water up to its surface there (the river's own falls along it; it runs, so it is not held like the lake's)
+        const ws = crAt(WS, W, q, rr, wx, wz, col), river = ws > WATER + 0.01;
+        const w = h < ws ? ws - h : 0;
         A.w[k] = w;
         if (w > 0) wet = true;
         const mi = M[r * LX + q];
         A.m[k] = w > 0 ? 1 : mi / 255;
         // the least wetness it keeps: at least its own, so the world as made rests (nothing slowly drying for minutes)
-        if (A.shore) { const sv = S[c]; A.shore[k] = w > 0 ? 255 : sv === 255 ? 230 : Math.min(254, Math.max(sv, Math.ceil(mi * 254 / 255))); }
+        if (A.shore) { const sv = S[c]; A.shore[k] = w > 0 ? (river ? 254 : 255) : sv === 255 ? 230 : Math.min(254, Math.max(sv, Math.ceil(mi * 254 / 255))); }
       }
       const d = o + j * n;
       A.fresh.fill(0, d, d + FINE);
@@ -250,6 +264,10 @@ export class ChunkStore {
       const i0 = Math.max(0, q * SUB - 1), i1 = Math.min(FINE - 1, q * SUB), j0 = Math.max(0, r * SUB - 1), j1 = Math.min(FINE - 1, r * SUB);
       const a = o + j0 * n, b = o + j1 * n;
       H[(r0 + r) * W + q0 + q] = (h[a + i0] + h[a + i1] + h[b + i0] + h[b + i1]) * 0.25;
+      // the water's surface there, from the wet cells round the corner (a dam's pool, the river's new level)
+      let ws = 0, nw = 0;
+      for (const kk of [a + i0, a + i1, b + i0, b + i1]) if (A.w[kk] > 0.005) { ws += h[kk] + A.w[kk]; nw++; }
+      if (nw) this.WS[(r0 + r) * W + q0 + q] = ws / nw;
     }
     for (let r = 0; r < CN; r++) for (let q = 0; q < CN; q++) {
       const k = o + (r * SUB + 2) * n + q * SUB + 2, c = (r0 + r) * LX + q0 + q;

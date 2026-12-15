@@ -17,26 +17,28 @@ import { Region, PAINT_R } from './region.js';
 import { DIGGERS, recruit, letGo, sourceSpot, areasOf } from './team.js';
 import { machineCursorId } from './cursors.js';
 import { POUR_JOBS, POUR_SLOT, POUR_LABEL, POUR_TIP, POUR_COLORS, POUR_PICS } from './pourpick.js';
+import { setDrop, sandSpots } from './teamup.js';   // Drop spot: the team's unload flag (teamup.js)
 
 // the jobs each kind of machine shows, its natural job first (that one is lit until another is picked)
 const JOBS = {
-  excavator: ['dig', 'load'],
-  backhoe: ['dig', 'load'],
+  excavator: ['dig', 'load', 'drop'],   // Drop spot (a flag): where this digger's trucks tip their loads
+  backhoe: ['dig', 'load', 'drop'],
   loader: ['dig', 'fill', 'load'],
   skidsteer: ['dig', 'fill', 'load'],
-  dumptruck: ['fill', 'dump', 'dig'],
-  logtruck: ['load', 'dump'],   // Load: fetch the logs and sticks here onto the bunk; Dump: lay the load down here
+  dumptruck: ['fill', 'dump', 'dig', 'drop'],
+  logtruck: ['load', 'drop'],   // Load: fetch the logs and sticks here onto the bunk; Drop spot: where its loads go
   mixer: POUR_JOBS,             // what it pours (cement, the drum's own mix, first)
-  feller: ['fell', 'stack'],    // Cut: fell the trees here and stack the logs; Stack: only gather the logs lying here
+  feller: ['fell', 'stack', 'drop'],   // Cut: fell the trees here and stack the logs; Stack: only gather the logs lying here
 };
 export function jobsFor(m) { return (m && JOBS[m.kind]) || []; }
 
 // where each job sits round the machine (degrees on screen, -90 is straight up where the STOP is), so a job keeps
 // its place from machine to machine
-const SLOT = { dig: -150, fill: -30, load: 165, dump: 15, fell: -150, stack: 165, ...POUR_SLOT };
-const LABEL = { dig: 'Dig', fill: 'Fill', dump: 'Dump', load: 'Load', fell: 'Cut', stack: 'Stack', ...POUR_LABEL };
+const SLOT = { dig: -150, fill: -30, load: 165, dump: 15, fell: -150, stack: 165, drop: 60, ...POUR_SLOT };
+const LABEL = { dig: 'Dig', fill: 'Fill', dump: 'Dump', load: 'Load', fell: 'Cut', stack: 'Stack', drop: '', ...POUR_LABEL };   // drop: picture only
 const TIP = { dig: 'Dig: take sand away here', fill: 'Fill: bring sand here', dump: 'Dump: tip the load here', load: 'Load: put the sand in a truck',
-  fell: 'Cut: fell the trees here and stack the logs', stack: 'Stack: gather the logs lying here', ...POUR_TIP };
+  fell: 'Cut: fell the trees here and stack the logs', stack: 'Stack: gather the logs lying here',
+  drop: 'Drop spot: tap where this team unloads (tap the flag again to take it away)', ...POUR_TIP };
 const MAX_TAPS = 8;
 const FILL_TRIPS = { loader: 2, skidsteer: 3 };
 
@@ -46,6 +48,7 @@ const FILL_TRIPS = { loader: 2, skidsteer: 3 };
 // a tap (world point w) with job `job`
 export function tapJob(m, job, w, ctx) {
   const jobs = jobsFor(m);
+  if (job === 'drop' && jobs.includes('drop')) return dropJob(m, w.x, w.z, ctx);
   if (m.setPour) { if (jobs.includes(job)) m.setPour(job); return m.command(w); }   // the mixer: pour that here
   if (m.ringTap && jobs.includes(job) && job !== jobs[0]) return m.ringTap(job, w);   // a machine that does its own jobs (feller.js)
   if (!jobs.length || !jobs.includes(job) || job === jobs[0]) return m.command(w);
@@ -59,6 +62,7 @@ export function tapJob(m, job, w, ctx) {
 // a painted patch (a Region) with job `job`; looks after the paint (kept on show while it is worked, else faded)
 export function areaJob(m, job, reg, ctx) {
   const P = ctx.paint, jobs = jobsFor(m);
+  if (job === 'drop' && jobs.includes('drop')) { const I = reg.info(); if (P) P.drop(reg); return dropJob(m, I.cx, I.cz, ctx); }
   if (m.setPour && jobs.includes(job)) m.setPour(job);   // the mixer: pour that over the patch
   if (m.ringArea && jobs.includes(job) && job !== jobs[0]) {   // a machine that does its own jobs (feller.js)
     if (!m.ringArea(job, reg)) return false;
@@ -86,6 +90,31 @@ export function areaJob(m, job, reg, ctx) {
     return ok;
   }
   return false;
+}
+
+// Drop spot (teamup.js): plant this machine's unload flag here (a tap on its own flag takes it away). The team's
+// loads go there from now on: the feller's and its log truck's logs (feller.js dropSpot), a digger's trucks' sand
+// (foreman.js dumpSpots, vehicles.js haulAway). A loaded truck with nothing else to do takes its load there now.
+export function dropJob(m, x, z, ctx) {
+  if (m.parked) return false;
+  const [cx, cz] = m.clampXZ ? m.clampXZ(x, z, 1) : [x, z];
+  const f = setDrop(m, cx, cz, { from: workFrom(m) });
+  if (!f) return true;
+  const idle = !m.helping && !(m.orders && m.orders.length) && !m.target;
+  if (m.kind === 'logtruck' && m.cargo && m.cargo.length && idle) {
+    if (Machine.prototype.command.call(m, new THREE.Vector3(cx, 0, cz))) { const o = m.orders[m.orders.length - 1] || m.target; if (o) { o.drop = true; o.pile = f; } }
+  } else if (m.kind === 'dumptruck') {
+    if (m.job && m.job.kind === 'away') { m.dumpZone = sandSpots(f, ctx.sand); m.dumpNext = 0; }
+    else if (!m.job && m.load > m.capacity * 0.1 && idle) dumpHere(m, cx, cz);
+  }
+  return true;
+}
+// where a machine's work is, for which way its loads come in to the flag
+function workFrom(m) {
+  const w = m.deck || (m.helping && m.helping.deck) || (m.job && m.job.mate && m.job.mate.area ? m.job.mate.area : null) || m.area;
+  if (w && w.info) { const I = w.info(); return { x: I.cx, z: I.cz }; }
+  if (w && w.x !== undefined) return { x: w.x, z: w.z };
+  return m.root.position;
 }
 
 // a round dab of paint where a tap landed, about as wide as the machine works
@@ -198,13 +227,18 @@ PICS.fell = wrap(`<rect x="3" y="55" width="58" height="7" rx="3.5" fill="#9fd07
     <rect x="31" y="22" width="13" height="27" rx="3" fill="#f6b616"/>
     <path d="M32 30 Q20 30 21 36 M32 41 Q20 41 21 47" fill="none" stroke-width="3.4"/>
     <ellipse cx="31" cy="52" rx="10" ry="3" fill="#c3cad1"/>`);
+// a flag on a round pad with a little heap on it: "the loads go here"
+PICS.drop = wrap(`<ellipse cx="32" cy="52" rx="27" ry="9" fill="#dcc8f7"/><ellipse cx="32" cy="52" rx="27" ry="9" fill="none" stroke-width="2.6"/>
+    <path d="M30 41 Q40 31 50 41 Q52 46 46 47 L34 47 Q28 46 30 41 Z" fill="${SAND}"/>
+    <path d="M19 52 L19 6" stroke-width="6"/><path d="M19 52 L19 6" stroke="#f1efe8" stroke-width="3"/>
+    <path d="M20 7 L45 15 L20 24 Z" fill="#8e5cc8"/><circle cx="19" cy="5" r="3.5" fill="#8e5cc8"/>`);
 // three logs lying side by side, their round ends showing
 PICS.stack = wrap(`<rect x="3" y="55" width="58" height="7" rx="3.5" fill="#9fd07a"/>
     <path d="M10 51 L40 51 M18 37 L48 37 M26 51 L56 51" stroke-width="13"/><path d="M10 51 L40 51 M18 37 L48 37 M26 51 L56 51" stroke="#a8743f" stroke-width="9"/>
     <circle cx="40" cy="51" r="7" fill="#e7c28a"/><circle cx="48" cy="37" r="7" fill="#e7c28a"/><circle cx="56" cy="51" r="7" fill="#e7c28a"/>
     <circle cx="40" cy="51" r="2.5" fill="none" stroke-width="1.4"/><circle cx="48" cy="37" r="2.5" fill="none" stroke-width="1.4"/><circle cx="56" cy="51" r="2.5" fill="none" stroke-width="1.4"/>`);
 const COLORS = { dig: ['#ffc78a', '#d9822a'], fill: ['#b8e59a', '#5ea53f'], dump: ['#ffb3a6', '#d65a4a'], load: ['#aedcf8', '#3f8fc4'],
-  fell: ['#b8e59a', '#5ea53f'], stack: ['#f3d3a5', '#b9803f'], ...POUR_COLORS };
+  fell: ['#b8e59a', '#5ea53f'], stack: ['#f3d3a5', '#b9803f'], drop: ['#dcc8f7', '#8e5cc8'], ...POUR_COLORS };
 Object.assign(PICS, POUR_PICS);
 
 const CSS = `
@@ -270,6 +304,7 @@ export class JobRing {
   constructor({ camera, canvas, stop, tray, audio, ctx, onPick }) {
     Object.assign(this, { camera, canvas, stop, tray, audio, ctx, onPick });
     this.jobOf = new Map();   // machine -> the job picked for it (else its natural one)
+    this.prev = new Map();    // machine -> its job before the Drop spot flag was picked (the flag is a one-tap job)
     this.machine = null; this.kind = '';
     const st = document.createElement('style'); st.textContent = CSS; document.head.appendChild(st);
     this.el = document.createElement('div'); this.el.className = 'job-ring'; this.el.hidden = true;
@@ -279,7 +314,7 @@ export class JobRing {
       b.type = 'button'; b.hidden = true; b.dataset.job = j;
       b.setAttribute('aria-label', TIP[j]); b.title = TIP[j];
       b.style.setProperty('--c', COLORS[j][0]); b.style.setProperty('--d', COLORS[j][1]);
-      b.innerHTML = `<img alt="" src="data:image/svg+xml,${encodeURIComponent(PICS[j])}"><span>${LABEL[j]}</span>`;
+      b.innerHTML = `<img alt="" src="data:image/svg+xml,${encodeURIComponent(PICS[j])}">` + (LABEL[j] ? `<span>${LABEL[j]}</span>` : '');
       b.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); this.pick(j, b); });
       for (const t of ['pointerup', 'click', 'contextmenu']) b.addEventListener(t, (e) => { e.preventDefault(); e.stopPropagation(); });
       b.x = b.y = -1;
@@ -301,17 +336,26 @@ export class JobRing {
   // the mouse cursor for m: its natural job's own picture, or the picked job's
   cursorId(m) {
     const j = this.job(m), jobs = jobsFor(m);
-    if (!j || j === jobs[0] || m.setPour) return machineCursorId(m.action);
+    if (!j || j === jobs[0] || m.setPour || j === 'drop') return machineCursorId(m.action);
     return j;
   }
-  tap(m, w) { return tapJob(m, this.job(m), w, this.ctx); }
-  area(m, reg) { return areaJob(m, this.job(m), reg, this.ctx); }
+  tap(m, w) { const j = this.job(m), ok = tapJob(m, j, w, this.ctx); if (j === 'drop') this.dropped(m, ok); return ok; }
+  area(m, reg) { const j = this.job(m), ok = areaJob(m, j, reg, this.ctx); if (j === 'drop') this.dropped(m, ok); return ok; }
+  // the flag is one tap: then the ring is back on the job it had before (a soft pop as the flag goes in)
+  dropped(m, ok) {
+    const back = this.prev.get(m);
+    if (back && back !== 'drop') this.jobOf.set(m, back); else this.jobOf.delete(m);
+    this.light(m);
+    if (ok && this.audio && this.audio.ready && this.audio.bonk) this.audio.bonk(0.22, 1.5);
+    if (this.onPick) this.onPick(m, this.job(m));
+  }
 
   pick(j, b) {
     const m = this.machine;
     if (!m || !jobsFor(m).includes(j)) return;
     b.classList.add('pressed'); setTimeout(() => b.classList.remove('pressed'), 160);
     if (this.audio && this.audio.ready && this.audio.tock) this.audio.tock();
+    if (j === 'drop' && this.job(m) !== 'drop') this.prev.set(m, this.job(m));
     this.jobOf.set(m, j);
     if (m.setPour) m.setPour(j);   // the mixer's drum shows the pick at once
     this.light(m);

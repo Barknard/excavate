@@ -176,9 +176,9 @@ export class BuildWork {
   }
   // where the plan's middle may be for a wish of (x, z): off the crane's base and inside the sandbox
   fit(x, z) {
-    const J = this.J, P = J.P, half = this.host.sand.size / 2;
+    const J = this.J, P = J.P, s = this.host.sand, half = s.size / 2, ox = s.ox || 0, oz = s.oz || 0;
     [x, z] = this.offCrane(J.id, x, z);
-    return [clamp(x, -half + P.ex + 0.6, half - P.ex - 0.6) || 0, clamp(z, -half + P.ez + 0.6, half - P.ez - 0.6) || 0];
+    return [ox + (clamp(x - ox, -half + P.ex + 0.6, half - P.ex - 0.6) || 0), oz + (clamp(z - oz, -half + P.ez + 0.6, half - P.ez - 0.6) || 0)];
   }
   // the point on the ground (a level plane at the plan's height) under screen point (sx, sy)
   groundAt(sx, sy) {
@@ -204,9 +204,9 @@ export class BuildWork {
     if (J.at[0] !== J.P.cx || J.at[1] !== J.P.cz) { this.relay(J.at[0], J.at[1], J.P.rot); J = this.J; }   // a drag a second finger broke off
     const g = this.groundAt(sx, sy);
     if (!g) return false;
-    const P = J.P, [cx, cz] = J.at, half = this.host.sand.size / 2;
+    const P = J.P, [cx, cz] = J.at, reg = J.sceneReg;
     // the cell under the finger, on the plan as it was laid (before the drag that slid it)
-    const i = Math.floor((g[0] - cx + P.cx + half) / CELL), j = Math.floor((g[1] - cz + P.cz + half) / CELL);
+    const i = Math.floor((g[0] - cx + P.cx + reg.hx) / CELL), j = Math.floor((g[1] - cz + P.cz + reg.hz) / CELL);
     if (i < 0 || j < 0 || i >= P.RN || j >= P.RN || !J.hit[j * P.RN + i]) return false;
     J.grabbed = [cx - g[0], cz - g[1]];
     return true;
@@ -252,7 +252,7 @@ export class BuildWork {
     return true;
   }
   // the Nature Preserve: plans are laid on the sim window's grid round the world's middle, so only while it is there
-  canGo() { const s = this.host.sand; return !s.ox && !s.oz; }
+  canGo() { return true; }   // the preserve holds its window still while a plan is placed or built (preserve.js)
   tock() { const a = this.host.audio; if (a && a.ready && a.tock) a.tock(); }
 
   // the work-area cells within r of (x, z)
@@ -626,7 +626,7 @@ export class BuildWork {
       // the flatbed brings them (they ride on its deck); without one they are set out by the crane's foot
       const fb = this.pick(['flatbed'], 1, { x: J.P.cx, z: J.P.cz })[0];
       p.stage = 'bring';
-      const lim = sand.size / 2 - 1;
+      const lim = sand.size / 2 - 1, sox = sand.ox || 0, soz = sand.oz || 0;
       if (fb && fb.deckSpot) {
         this.own(fb, p);
         for (const pr of J.props) {
@@ -636,7 +636,7 @@ export class BuildWork {
           if (q) { t.x = q.x; t.y = q.y; t.z = q.z; t.obj.position.copy(q); }
           if (!q || !fb.takeProp(t)) {   // no room on the deck: it waits by the crane's foot instead
             const [x, z] = this.besideCrane(crane, pr);
-            t.x = clamp(x, -lim, lim); t.z = clamp(z, -lim, lim); t.y = sand.heightAt(t.x, t.z) + 0.8; t.obj.position.set(t.x, t.y, t.z);
+            t.x = sox + clamp(x - sox, -lim, lim); t.z = soz + clamp(z - soz, -lim, lim); t.y = sand.heightAt(t.x, t.z) + 0.8; t.obj.position.set(t.x, t.y, t.z);
           }
         }
         // where to tip: on the outside edge of the scene, between where the rocks go
@@ -649,7 +649,8 @@ export class BuildWork {
       } else {
         for (const pr of J.props) {
           const [x, z] = crane ? this.besideCrane(crane, pr) : [pr.x, pr.z];
-          const t = ex.addToy(pr.k, clamp(x, -lim, lim), clamp(z, -lim, lim), sand.heightAt(clamp(x, -lim, lim), clamp(z, -lim, lim)) + 0.8, Math.random() * TAU, 'out');
+          const tx = sox + clamp(x - sox, -lim, lim), tz = soz + clamp(z - soz, -lim, lim);
+          const t = ex.addToy(pr.k, tx, tz, sand.heightAt(tx, tz) + 0.8, Math.random() * TAU, 'out');
           J.toysMade.push(t); pr.toy = t;
         }
       }

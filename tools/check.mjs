@@ -1,0 +1,188 @@
+// Excavate's check before every push: node tools/check.mjs [--fast]
+// Fails (exit 1) on the first stage that finds a problem. Needs Node 18+, and esbuild and acorn (TOOLS, default
+// /tmp/tools/node_modules) for stages 1 and 2. Stages:
+//   1 bundle     the whole game bundles (no missing file, no bad import or export)
+//   2 names      no file uses a name it never declares or imports (the kind of slip a code split makes)
+//   3 materials  every kind of ground has every field in materials.js, with sane numbers
+//   4 recipes    every machine has a recipe; its spec, weight and listed shared actions all exist
+//   5 scenes     every quick-build scene has a shape and steps; steps name real machines, zones and earlier steps
+//   6 run        the sandbox boots headless with all 13 machines; each takes an order and works 30 s with no NaN;
+//                no sand appears or vanishes while they do (mass check)
+//   7 speed      frame time with every machine busy stays inside the budget (BUDGET_MS, a desktop stand-in for
+//                the 2019 iPad); --fast skips 6 and 7
+import fs from 'fs';
+import path from 'path';
+import os from 'os';
+import { execFileSync, spawnSync } from 'child_process';
+import { fileURLToPath, pathToFileURL } from 'url';
+
+const GAME = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SRC = path.join(GAME, 'src');
+const TOOLS = process.env.TOOLS || '/tmp/tools/node_modules';
+const BUDGET_MS = +(process.env.BUDGET_MS || 12);
+const FAST = process.argv.includes('--fast');
+let failed = 0;
+const ok = (stage, msg) => console.log(`ok   ${stage}: ${msg}`);
+const fail = (stage, msg) => { failed++; console.log(`FAIL ${stage}: ${msg}`); };
+const jsFiles = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((d) => d.isDirectory() ? jsFiles(path.join(dir, d.name)) : d.name.endsWith('.js') ? [path.join(dir, d.name)] : []);
+
+// 1 bundle
+try {
+  execFileSync(path.join(TOOLS, '.bin/esbuild'), [path.join(SRC, 'main.js'), '--bundle', '--external:three', '--format=esm', '--log-level=error', '--outfile=' + path.join(os.tmpdir(), 'excavate-check-bundle.js')], { stdio: 'pipe' });
+  ok('bundle', 'builds');
+} catch (e) { fail('bundle', String(e.stderr || e.message).slice(0, 2000)); }
+
+// 2 names
+{
+  const acorn = await import(pathToFileURL(path.join(TOOLS, 'acorn/dist/acorn.mjs')));
+  const walk = await import(pathToFileURL(path.join(TOOLS, 'acorn-walk/dist/walk.mjs')));
+  const GLOBALS = new Set(Object.getOwnPropertyNames(globalThis).concat(['window', 'document', 'location', 'navigator', 'localStorage', 'sessionStorage', 'requestAnimationFrame', 'cancelAnimationFrame', 'innerWidth', 'innerHeight', 'devicePixelRatio', 'matchMedia', 'Image', 'AudioContext', 'webkitAudioContext', 'screen', 'getComputedStyle', 'visualViewport', 'ResizeObserver', 'OffscreenCanvas', 'HTMLElement', 'PointerEvent', 'MouseEvent', 'KeyboardEvent', 'caches', 'self', 'clients', 'arguments', 'createImageBitmap', 'history', 'alert', 'top', 'parent', 'open', 'close', 'print', 'focus', 'name', 'status', 'scrollTo', 'addEventListener', 'removeEventListener', 'MutationObserver', 'IntersectionObserver', 'ImageData', 'Path2D', 'DOMMatrix', 'FontFace', 'VideoFrame']));
+  const bad = [];
+  for (const f of [...jsFiles(SRC), path.join(GAME, 'sw.js')]) {
+    let ast;
+    try { ast = acorn.parse(fs.readFileSync(f, 'utf8'), { ecmaVersion: 'latest', sourceType: 'module' }); } catch (e) { bad.push(`${path.relative(GAME, f)}: ${e.message}`); continue; }
+    const decl = new Set();
+    const add = (p) => { if (!p) return; if (p.type === 'Identifier') decl.add(p.name); else if (p.type === 'ObjectPattern') p.properties.forEach((q) => add(q.value || q.argument)); else if (p.type === 'ArrayPattern') p.elements.forEach(add); else if (p.type === 'RestElement') add(p.argument); else if (p.type === 'AssignmentPattern') add(p.left); };
+    walk.full(ast, (n) => {
+      if (n.type === 'VariableDeclarator') add(n.id);
+      if (/^(Function|Class)(Declaration|Expression)$/.test(n.type) && n.id) decl.add(n.id.name);
+      if (n.params) n.params.forEach(add);
+      if (n.type === 'CatchClause') add(n.param);
+      if (/^Import(Default|Namespace)?Specifier$/.test(n.type)) decl.add(n.local.name);
+    });
+    const free = new Set();
+    walk.fullAncestor(ast, (n, anc) => {
+      if (n.type !== 'Identifier') return;
+      const p = anc[anc.length - 2];
+      if (p && p.type === 'MemberExpression' && p.property === n && !p.computed) return;
+      if (p && /^(Property|MethodDefinition|PropertyDefinition)$/.test(p.type) && p.key === n && !p.computed && !p.shorthand) return;
+      if (p && /^(LabeledStatement|BreakStatement|ContinueStatement|ExportSpecifier)$/.test(p.type)) return;
+      if (!decl.has(n.name) && !GLOBALS.has(n.name)) free.add(n.name);
+    });
+    if (free.size) bad.push(`${path.relative(GAME, f)}: ${[...free].join(', ')}`);
+  }
+  bad.length ? fail('names', '\n  ' + bad.join('\n  ')) : ok('names', 'every name is declared or imported');
+}
+
+// the game's own modules, loaded in Node with a stand-in for three (no WebGL)
+const RUN = fs.mkdtempSync(path.join(os.tmpdir(), 'excavate-check-'));
+fs.mkdirSync(path.join(RUN, 'node_modules/three'), { recursive: true });
+fs.writeFileSync(path.join(RUN, 'node_modules/three/package.json'), '{"name":"three","type":"module","main":"index.js"}');
+fs.writeFileSync(path.join(RUN, 'node_modules/three/index.js'), `export * from ${JSON.stringify(pathToFileURL(path.join(GAME, 'vendor/three.min.js')).href)};
+export class WebGLRenderer { constructor() { this.shadowMap = {}; this.pr = 1; globalThis.__renders = 0; } setPixelRatio(p) { this.pr = p; } getPixelRatio() { return this.pr; } setSize() {} render(scene) { globalThis.__renders++; scene.updateMatrixWorld(); } }\n`);
+fs.cpSync(SRC, path.join(RUN, 'src'), { recursive: true });
+fs.writeFileSync(path.join(RUN, 'package.json'), '{"type":"module"}');
+const mod = (p) => import(pathToFileURL(path.join(RUN, 'src', p)).href);
+
+// 3 materials
+{
+  const { GROUND, MATERIAL_FIELDS } = await mod('materials.js');
+  const bad = [];
+  GROUND.forEach((g, i) => {
+    for (const k of MATERIAL_FIELDS) if (!(k in g)) bad.push(`${g.name || i} has no ${k}`);
+    for (const [k, v] of Object.entries(g)) {
+      if (typeof v === 'number' && !Number.isFinite(v)) bad.push(`${g.name} ${k} is not a number`);
+      if (Array.isArray(v) && v.length !== 3) bad.push(`${g.name} ${k} should have 3 values`);
+    }
+    if (g.mPeak <= 0 || g.mPeak >= 1) bad.push(`${g.name} mPeak must be between 0 and 1`);
+    for (const a of ['angDry', 'angDamp', 'angSoaked', 'angSlurry', ...g.loose]) { const d = typeof a === 'number' ? a : g[a]; if (!(d > 0 && d < 90)) bad.push(`${g.name} angle ${a} out of 0-90`); }
+  });
+  bad.length ? fail('materials', bad.join('; ')) : ok('materials', `${GROUND.length} kinds, ${MATERIAL_FIELDS.length} fields each`);
+}
+
+// 4 recipes
+{
+  const V = await mod('vehicles.js');
+  const bad = [];
+  const covered = new Set(V.RECIPES.map((r) => r.cls));
+  for (const [n, C] of Object.entries(V.MACHINE_CLASSES)) if (!covered.has(C)) bad.push(`${n} has no recipe`);
+  for (const r of V.RECIPES) {
+    const n = r.cls?.name;
+    if (r.cls.SPEC !== r.spec) bad.push(`${n}: recipe spec is not its SPEC`);
+    if (!r.heft) bad.push(`${n}: no weight (HEFT.${r.spec?.kind})`);
+    if (!r.spec?.kind || !r.spec?.label) bad.push(`${n}: spec needs kind and label`);
+    for (const a of r.actions) {
+      if (!V.ACTIONS[a]) bad.push(`${n}: unknown action ${a}`);
+      else if (!V.canDo(r.cls, a)) bad.push(`${n}: lists ${a} but has none of ${V.ACTIONS[a].methods.join('/')}`);
+    }
+  }
+  bad.length ? fail('recipes', bad.join('; ')) : ok('recipes', `${V.RECIPES.length} machines, actions: ${Object.keys(V.ACTIONS).join(' ')}`);
+}
+
+// 5 scenes
+{
+  const { ALL } = await mod('scenes/index.js');
+  const { Z } = await mod('scenes/kit.js');
+  const KINDS = ['dig', 'spoil', 'fill', 'bring', 'push', 'grade', 'roll', 'water', 'wet', 'pour', 'props', 'spring', 'trees'];
+  const MACHINES = ['excavator', 'backhoe', 'skidsteer', 'loader', 'bulldozer', 'grader', 'roller', 'dumptruck', 'watertruck', 'mixer', 'flatbed', 'crane'];
+  const bad = [], ids = new Set();
+  for (const S of ALL) {
+    if (ids.has(S.id)) bad.push(`two scenes called ${S.id}`); ids.add(S.id);
+    if (typeof S.shape !== 'function') { bad.push(`${S.id}: no shape`); continue; }
+    let r = 1; const rnd = () => (r = (r * 16807) % 2147483647) / 2147483647;
+    const sh = S.shape(7, 6, rnd), o = {};
+    for (let a = -7; a <= 7; a += 0.5) for (let b = -6; b <= 6; b += 0.5) { sh.cell(a, b, o); if (![o.S, o.f, o.mode].every(Number.isFinite)) { bad.push(`${S.id}: shape gives NaN at ${a},${b}`); a = 99; break; } }
+    const seen = new Set();
+    for (const st of S.steps) {
+      if (!KINDS.includes(st.kind)) bad.push(`${S.id}.${st.id}: unknown kind ${st.kind}`);
+      for (const z of [...(st.zones || []), ...(st.kinds || [])]) if (!Z[z]) bad.push(`${S.id}.${st.id}: unknown zone ${z}`);
+      for (const m of st.machines || []) if (!MACHINES.includes(m)) bad.push(`${S.id}.${st.id}: unknown machine ${m}`);
+      for (const a of [...(st.after || []), ...(st.of ? [st.of] : [])]) if (!seen.has(a)) bad.push(`${S.id}.${st.id}: waits on ${a}, which is not an earlier step`);
+      seen.add(st.id);
+    }
+  }
+  bad.length ? fail('scenes', bad.join('; ')) : ok('scenes', [...ids].join(' '));
+}
+
+// 6 run and 7 speed (in a child, so the game's globals stay out of this process)
+if (!FAST && !failed) {
+  const runner = path.join(RUN, 'run.mjs');
+  fs.writeFileSync(runner, `
+const ctx2d = new Proxy({}, { get: (t, k) => k === 'createLinearGradient' || k === 'createRadialGradient' || k === 'createPattern' ? () => ({ addColorStop() {} }) : k === 'getImageData' ? () => ({ data: new Uint8ClampedArray(4) }) : k === 'createImageData' ? (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }) : k === 'measureText' ? () => ({ width: 10 }) : (typeof k === 'string' && /^[a-z]/.test(k) ? (() => {}) : undefined), set: () => true });
+const mkEl = () => ({ width: 0, height: 0, style: { setProperty() {} }, setAttribute() {}, dataset: {}, classList: { add() {}, remove() {}, toggle() {}, contains: () => false }, getContext: () => ctx2d, addEventListener() {}, removeEventListener() {}, appendChild() {}, remove() {}, querySelectorAll: () => [], querySelector: () => ({ dataset: {} }), getBoundingClientRect: () => ({ left: 0, top: 0, width: 1024, height: 768, bottom: 768 }), setPointerCapture() {} });
+const canvas = mkEl();
+globalThis.document = { createElement: mkEl, createElementNS: mkEl, getElementById: () => canvas, head: mkEl(), body: mkEl(), addEventListener() {}, hidden: false };
+globalThis.cancelAnimationFrame = () => {};
+globalThis.window = globalThis; Object.defineProperty(globalThis, 'navigator', { value: { vibrate() {} }, configurable: true });
+globalThis.innerWidth = 1024; globalThis.innerHeight = 768; globalThis.devicePixelRatio = 2; globalThis.addEventListener = () => {};
+const store = {}; globalThis.localStorage = { getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = v; } };
+globalThis.location = { protocol: 'http:', hostname: 'x', search: '?newmachines=1' };
+globalThis.__t = 0; Object.defineProperty(globalThis, 'performance', { value: { now: () => globalThis.__t }, configurable: true });
+let raf = null; globalThis.requestAnimationFrame = (f) => { raf = f; };
+await import('./src/main.js');
+const X = globalThis.excavate;
+let t = 0; const run = (sec) => { for (let i = 0; i < sec * 60; i++) { t += 1000 / 60; globalThis.__t = t; raf(t); } };
+run(2);
+const out = { kinds: X.fleet.map((m) => m.kind) };
+const V = X.excavator.root.position.constructor;
+const mass = () => X.sand.totalSand() + X.particles.grains.inFlight() + X.fleet.reduce((s, m) => s + (m.load || 0), 0);
+const m0 = mass();
+const p0 = X.fleet.map((m) => m.root.position.clone());
+for (const m of X.fleet) if (m.command) { X.select(m); m.command(new V(m.root.position.x + 3, 0, m.root.position.z + 3)); }
+let nan = []; for (let i = 0; i < 30; i++) { run(1); for (const m of X.fleet) if (!Number.isFinite(m.root.position.x) || !Number.isFinite(m.heading ?? 0)) nan.push(m.kind); }
+out.nan = [...new Set(nan)];
+out.still = X.fleet.filter((m, i) => m.command && p0[i].distanceTo(m.root.position) < 0.3).map((m) => m.kind);
+out.massDrift = +(mass() - m0).toFixed(3);
+out.mass = +m0.toFixed(1);
+for (const m of X.fleet) if (m.command) m.command(new V(m.root.position.x - 3, 0, m.root.position.z + 2));
+run(2); const tb = Date.now(); run(5); out.busyMs = +((Date.now() - tb) / 300).toFixed(2);
+console.log(JSON.stringify(out));
+process.exit(0);
+`);
+  const r = spawnSync(process.execPath, [runner], { cwd: RUN, encoding: 'utf8', timeout: 15 * 60 * 1000 });
+  const line = (r.stdout || '').trim().split('\n').pop();
+  let res = null; try { res = JSON.parse(line); } catch {}
+  if (!res) fail('run', 'the sandbox did not boot or run:\n' + String(r.stderr || r.stdout).slice(-2500));
+  else {
+    const missing = ['excavator', 'crane', 'bulldozer', 'grader', 'loader', 'skidsteer', 'backhoe', 'dumptruck', 'mixer', 'watertruck', 'flatbed', 'roller', 'logtruck', 'rockbreaker', 'snowplow'].filter((k) => !res.kinds.includes(k));
+    const probs = [];
+    if (missing.length) probs.push('missing ' + missing.join(' '));
+    if (res.nan.length) probs.push('NaN in ' + res.nan.join(' '));
+    if (Math.abs(res.massDrift) > Math.max(1, res.mass * 1e-3)) probs.push(`sand changed by ${res.massDrift} of ${res.mass}`);
+    probs.length ? fail('run', probs.join('; ')) : ok('run', `${res.kinds.length} machines worked 30 s, sand drift ${res.massDrift}${res.still.length ? ', stayed put: ' + res.still.join(' ') : ''}`);
+    res.busyMs > BUDGET_MS ? fail('speed', `${res.busyMs} ms a frame with everything busy (budget ${BUDGET_MS})`) : ok('speed', `${res.busyMs} ms a frame with everything busy (budget ${BUDGET_MS})`);
+  }
+}
+fs.rmSync(RUN, { recursive: true, force: true });
+console.log(failed ? `\n${failed} stage(s) failed: do not push` : '\nall checks passed');
+process.exit(failed ? 1 : 0);

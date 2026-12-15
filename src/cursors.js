@@ -83,6 +83,15 @@ ICONS.push_machine = ICONS.push2;
 ICONS.no = svg(`<circle cx="16" cy="16" r="12.5" fill="#ffffff" stroke-width="2"/>
   <circle cx="16" cy="16" r="10.2" fill="none" stroke="#d8402f" stroke-width="3.6"/>
   <path d="M9 23 L23 9" stroke="#d8402f" stroke-width="3.6"/>`, 16, 16);
+// the tower crane, over something its hook can pick up (Eddie: "change icon from the 'no' to a crane icon if it can
+// hook up"): a yellow lattice mast and jib, the trolley's cable down to a red hook over a grey rock; the hook is the hot spot
+ICONS.crane = svg(`<path d="M7 30 L7 6 M11 30 L11 6" stroke-width="2.4"/><path d="M7 30 L7 6 M11 30 L11 6" stroke="#f2b705" stroke-width="1.2"/>
+  <path d="M7 26 L11 22 L7 18 L11 14 L7 10 L11 6" fill="none" stroke="#d99a00" stroke-width="1"/>
+  <path d="M2 6 L30 6 L30 9 L2 9 Z" fill="#f2b705"/><path d="M9 6 L9 2 L13 6" fill="none" stroke-width="1.4"/>
+  <rect x="2" y="9" width="4" height="4" fill="#7b8088"/><rect x="21" y="9" width="4" height="2.4" fill="#3a3e45"/>
+  <path d="M23 11.4 L23 19" stroke-width="1.2"/><rect x="21" y="18.5" width="4" height="3.4" rx="0.8" fill="#d8402f"/>
+  <path d="M23 22 L23 23.5 Q23 26 25.2 26 Q27 26 27 24" fill="none" stroke-width="2.2"/>
+  <path d="M18 31 Q18 26.5 23.5 26.5 Q29 26.5 29 31 Z" fill="#a3a7ab"/>`, 23, 25);
 // job ring jobs (jobring.js): bring sand and drop it here, tip the load here, put the sand in a truck
 ICONS.fill = svg(`<path d="M3 30 Q9 19 16 19 Q23 19 29 30 Z" fill="#e3c286"/><path d="M16 2 L16 12" stroke-width="4.2"/>
   <path d="M16 2 L16 12" stroke="#5ea53f" stroke-width="2.2"/><path d="M10.5 10 L16 16.5 L21.5 10 Z" fill="#5ea53f"/>

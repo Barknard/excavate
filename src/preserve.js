@@ -12,9 +12,13 @@
 //   - stage 4, fleet travel (travel.js, convoy.js): a tap far from the picked machine (outside the window, or on the
 //     whole-map view) sends it there the long way round, along the tracks; the "follow me" button brings the rest
 //     of the fleet along behind it in a line; each area's ground changes the going (mud, snow, sand)
-// Opened only from the hidden address index.html?preserve=1. Every visit starts fresh (nothing is saved).
+// Opened only from the hidden address index.html?preserve=1. Every visit starts fresh (nothing is saved), on a new
+// random seed (preserveSeed: ?seed=123 in the address makes one seed's world again, for tests and for a map worth
+// keeping); every part of the world (the areas, the mountain, the lake, the river, the plants, rocks and animals)
+// draws from it.
 import * as THREE from 'three';
 import { ChunkStore, MAP_X0, MAP_X1, MAP_Z0, MAP_Z1, BASE, NCX, NCZ, YARD } from './chunks.js';
+import { HomeTaps } from './homescreen.js';
 import { SimWindow } from './simwindow.js';
 import { WindowTerrain, groundMaterials } from './windowterrain.js';
 import { FarTerrain } from './farterrain.js';
@@ -35,9 +39,17 @@ const TRIP = 16;                      // a tap farther than this from the picked
 const HOME_AGAIN = 5000;              // the yard button pressed again within this (ms): the fleet comes home too
 const nowMs = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 
+// the seed this visit's world grows from: ?seed=123 in the address, else a new random one every visit
+export function preserveSeed() {
+  const m = typeof location !== 'undefined' && /[?&]seed=(\d+)/.exec(location.search || '');
+  return m ? +m[1] : 1 + Math.floor(Math.random() * 2147483000);
+}
+
 export class Preserve {
-  constructor({ sand, seed = 7 }) {
+  constructor({ sand, seed = preserveSeed() }) {
     this.sand = sand;
+    this.seed = seed;
+    if (typeof console !== 'undefined' && !/[?&]seed=/.test((typeof location !== 'undefined' && location.search) || '')) console.info('nature preserve seed', seed, '(add &seed=' + seed + ' to the address to see this world again)');
     this.store = new ChunkStore(seed);
     sand.rock = new Float32Array(sand.n * sand.n);   // the rock under the loose ground (mountain, canyon): see sim.js
     this.win = new SimWindow(sand, this.store);
@@ -67,30 +79,24 @@ export class Preserve {
   }
 
   // ---------------- the fleet ----------------
-  // all machines park in the yard: two rows facing the camera, the excavator in the middle of the front row,
-  // the tower crane (already standing at 3, -3) between the rows
+  // all machines park round the edge of the yard, evenly spaced along a square well inside the gravel, each facing
+  // the yard's middle (Eddie: "space out the vehicles along the perimeter of the starting square"); the tower crane
+  // (already standing at 3, -3) stays in the middle
   setupFleet(fleet) {
     this.fleet = fleet;
-    const heading = Math.PI / 4, along = [Math.SQRT1_2, -Math.SQRT1_2];
-    const byKind = (k) => fleet.find((m) => m.kind === k);
-    const rows = [
-      { at: [6, 6], kinds: ['bulldozer', 'loader', 'excavator', 'backhoe', 'skidsteer'] },
-      { at: [-6, -6], kinds: ['grader', 'dumptruck', 'flatbed', 'mixer', 'watertruck', 'roller'] },
-    ];
-    const placed = new Set();
-    for (const row of rows) {
-      const ms = row.kinds.map(byKind).filter((m) => m && !placed.has(m));
-      ms.forEach((m, k) => {
-        const t = (k - (ms.length - 1) / 2) * 4.2;   // close enough that the rows keep clear of the tracks' ways out
-        this.park(m, row.at[0] + along[0] * t, row.at[1] + along[1] * t, heading);
-        placed.add(m);
-      });
-    }
-    // machines not in the lists (the preserve's own new kinds) make a third row behind the back row
-    const rest = fleet.filter((m) => !placed.has(m) && m.kind !== 'crane' && m.root);
-    rest.forEach((m, k) => {
-      const t = (k - (rest.length - 1) / 2) * 5;
-      this.park(m, -13.5 + along[0] * t, -13.5 + along[1] * t, heading);
+    const order = ['excavator', 'bulldozer', 'loader', 'backhoe', 'skidsteer', 'dumptruck', 'grader', 'roller', 'watertruck', 'mixer', 'flatbed'];
+    const ms = fleet.filter((m) => m.kind !== 'crane' && m.root);
+    ms.sort((a, b) => (order.includes(a.kind) ? order.indexOf(a.kind) : 99) - (order.includes(b.kind) ? order.indexOf(b.kind) : 99));
+    const S = YARD - 6, per = 8 * S, gap = per / Math.max(1, ms.length);
+    ms.forEach((m, k) => {
+      // walk the square from its corner nearest the camera (+x, +z), half a gap in so nobody sits on a corner
+      let u = (k + 0.5) * gap, x, z;
+      const side = Math.floor(u / (2 * S)), f = u - side * 2 * S - S;
+      if (side === 0) { x = -f; z = S; }
+      else if (side === 1) { x = -S; z = -f; }
+      else if (side === 2) { x = f; z = -S; }
+      else { x = S; z = f; }
+      this.park(m, x, z, Math.atan2(-x, -z));
     });
     // a machine outside the window waits where it is, unless it is driving
     for (const m of fleet) {
@@ -208,6 +214,7 @@ export class Preserve {
     b.addEventListener('click', () => this.goHome());
     document.body.appendChild(b);
     this.button = b;
+    this.homeTaps = new HomeTaps(b, { quietFirst: true });   // five taps in a row: the start screen
     // "follow me": the rest of the fleet comes along behind the picked machine (convoy.js). Lit while they follow.
     const c = document.createElement('button');
     c.id = 'convoyBtn'; c.setAttribute('aria-label', 'Follow me');
@@ -361,19 +368,25 @@ export class Preserve {
     return cam.target;
   }
 
-  // The river in the sim window, for sim.js (setRiver): it runs from the pond at the mountain's foot, its spring, down
-  // to the lake, so the first point of its course inside the window is where it comes in and the last where it goes
-  // out. A dam across it then backs the water up on the spring's side, and it pools behind the dam.
+  // The river in the sim window, for sim.js (setRiver). It really runs here (live): its water comes in at its spring
+  // (when the window holds it) and wherever its course runs in over the window's edge, with the spring's whole flow,
+  // and drains away wherever its course runs out over the edge (into the lake it just runs in: the lake holds its
+  // own level). A dam across it holds the water back, and it pools behind the dam.
   riverEnds() {
-    const s = this.sand, P = this.store.world.river.pts, e = s.size / 2 - 1.5;
+    const s = this.sand, R = this.store.world.river, P = R.pts, e = s.size / 2 - 0.75, sp = R.spring;
+    const inWin = (p) => Math.abs(p[0] - s.ox) <= e && Math.abs(p[1] - s.oz) <= e;
+    const src = [], sink = [];
     let a = -1, b = -1;
     for (let k = 0; k < P.length; k++) {
-      if (Math.abs(P[k][0] - s.ox) > e || Math.abs(P[k][1] - s.oz) > e) continue;
-      if (a < 0) a = k;
-      b = k;
+      const on = inWin(P[k]), was = k > 0 && inWin(P[k - 1]);
+      if (on) { if (a < 0) a = k; b = k; }
+      if (on && !was) src.push(k === 0 ? { x: sp.x, z: sp.z, q: R.flow, ws: sp.ws, r: sp.r * 0.6 } : { x: P[k][0], z: P[k][1], q: R.flow, ws: R.ws[k], r: R.hw[k] });
+      if (!on && was) sink.push({ x: P[k - 1][0], z: P[k - 1][1], ws: R.ws[k - 1], r: R.hw[k - 1] });
     }
-    // (pts: its whole course, for the current drawn along it)
-    s.setRiver(a < 0 || a === b ? null : { sx: P[a][0], sz: P[a][1], ex: P[b][0], ez: P[b][1], pts: P });
+    // (off the map's edge: it runs out there too)
+    if (b === P.length - 1 && !R.lake) sink.push({ x: P[b][0], z: P[b][1], ws: R.ws[b], r: R.hw[b] });
+    // (pts: its whole course, for the current drawn where it runs into the lake)
+    s.setRiver(a < 0 ? null : { sx: P[a][0], sz: P[a][1], ex: P[b][0], ez: P[b][1], pts: P, live: true, src, sink });
   }
 
   // every frame, before the terrain updates (main.js). Returns true while something is still changing.
@@ -389,7 +402,14 @@ export class Preserve {
     if (this.convoyBtn && this.fleet && this.fleet.some((m) => m.selected && m.kind !== 'crane') !== this.convoyCan) this.showConvoy(this.convoy.on);
     if (this.rockDug() && !this.floraDue) this.floraDue = 20;   // the plants sit back on dug ground a moment later
     W.noteChanges();
-    const f = this.focus(), slides = W.stats.slides;
+    let f = this.focus();
+    const slides = W.stats.slides;
+    // a quick-build plan lies on the window's grid: the window holds still while it is placed or built, unless the
+    // play has gone far off (then the build stops and the window follows)
+    if (f && this.buildHold && this.buildHold()) {
+      if (Math.max(Math.abs(f.x - W.midX), Math.abs(f.z - W.midZ)) > 44 && this.buildDrop) this.buildDrop();
+      else f = null;
+    }
     let busy = W.update(f ? f.x : undefined, f ? f.z : undefined) || this.terrain.pending.length > 0;
     // the frame of a slide does nothing else heavy: the new chunks' meshes and the far ground follow in the next frames
     const slid = W.stats.slides !== slides;
@@ -501,14 +521,18 @@ export class Preserve {
   // the small animals (animals.js, loaded by main.js), each kind in the heart of its own area. They wander there and
   // step aside from the machines; the crew's update carries theirs, and a tap on one gets its happy wiggle.
   addAnimals(mod, { scene, camera, fleet, audio, crew, input, view, playing }) {
-    const s = this.sand, st = this.store, L = st.world.lake;
+    const s = this.sand, st = this.store, Wd = st.world, L = Wd.lake;
+    // each kind in the heart of its own area, wherever this seed put it (a few units off the area's middle, as on the
+    // usual map), and the ducks halfway down the river
+    const at = (name, dx, dz) => { const b = Wd.biomes.find((q) => q.name === name); return { x: b.x + dx, z: b.z + dz }; };
+    const RP = Wd.river.pts, mid = RP[Math.floor(RP.length / 2)];
     const areas = [
       { kind: 'meadow', x: -13, z: -22, r: 6 }, { kind: 'meadow', x: 13, z: 30, r: 6 },
-      { kind: 'forest', x: -66, z: 4, r: 11 }, { kind: 'jungle', x: -62, z: 62, r: 10 },
-      { kind: 'mountain', x: -6, z: -50, r: 8 }, { kind: 'canyon', x: 60, z: -52, r: 10 },
-      { kind: 'desert', x: 74, z: 14, r: 10 }, { kind: 'lake', x: L.x, z: L.z, r: 9 },
-      { kind: 'beach', x: L.x - L.rx * 0.82, z: L.z - L.rz * 0.82, r: 4 }, { kind: 'river', x: -36, z: 2, r: 5 },
-      { kind: 'swamp', x: 2, z: 76, r: 8 },
+      { kind: 'forest', ...at('forest', -4, 2), r: 11 }, { kind: 'jungle', ...at('jungle', 0, -4), r: 10 },
+      { kind: 'mountain', ...at('mountain', 0, 13), r: 8 }, { kind: 'canyon', ...at('canyon', -2, 2), r: 10 },
+      { kind: 'desert', ...at('desert', -2, 2), r: 10 }, { kind: 'lake', x: L.x, z: L.z, r: 9 },
+      { kind: 'beach', x: L.x - L.rx * 0.82, z: L.z - L.rz * 0.82, r: 4 }, { kind: 'river', x: mid[0], z: mid[1], r: 5 },
+      { kind: 'swamp', ...at('swamp', 0, 0), r: 8 },
     ];
     const inWin = (x, z) => s.inside(x, z, 0.3);
     const height = (x, z) => (inWin(x, z) ? s.heightAt(x, z) : st.heightAt(x, z));
@@ -525,7 +549,7 @@ export class Preserve {
   }
 
   // quick build lays its scenes out on the sandbox's own grid round the world's middle: only while the window is there
-  canBuild() { return this.sand.ox === 0 && this.sand.oz === 0; }
+  canBuild() { return true; }   // a plan is laid on the window wherever it is (the window holds still while it is built)
 
   // memory the preserve keeps (bytes, CPU side), for the test report
   memory() {

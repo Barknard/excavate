@@ -1,4 +1,4 @@
-// The Nature Preserve's land, made from a fixed seed (the same world every visit): heights, the rock under the loose
+// The Nature Preserve's land, made from a seed (a new random one every visit, see preserve.js): heights, the rock under the loose
 // ground, the kind of ground on top and under it, wetness, how packed it is, and where the water lies. chunks.js asks
 // this for every coarse lattice point and cell once at the start; flora.js and the animals ask it where things grow.
 //
@@ -8,10 +8,13 @@
 //   north east: red rock canyon (flat topped mesas with sheer walls, a rubble floor the track runs along)
 //   east: desert dunes        south east: lake with a sandy beach        south: swamp (mud and puddles)
 //   south west: jungle        west: forest        round the yard: meadow
-//   a river from a pond at the mountain's foot, past the forest and the meadow, through the swamp into the lake
+//   a river from a spring at the mountain's foot: no set course. Each seed puts the spring somewhere new, and a quick
+//   erosion pass (see makeRiver) lets its water find its own way down to the lake (or off the map's edge), carving
+//   its channel as it goes. Every area (where it lies, its size, the mountain's peaks, the lake) moves with the seed.
 // Dirt tracks run from the yard out to every area, with a gentle slope all the way and shallow fords where they cross
-// the river. Every bit of water (river, lake, pond, swamp puddles) sits at one level, WATER_LEVEL, so the drawn water
-// outside the sim window and the real sim water inside it always meet.
+// the river. The lake and the swamp's puddles sit at one level, WATER_LEVEL; the river's surface runs down from its
+// spring to that level (sample() gives each spot's water surface, out.ws, so the drawn water outside the sim window
+// and the real sim water inside it always meet).
 //
 // Kinds of ground are indices into GROUND in sim.js: 0 sand, 1 soil, 2 gravel, 3 clay, 4 snow, 5 mud, 6 rock,
 // 7 red rock, 8 grass.
@@ -36,11 +39,30 @@ export function vnoise(x, z, s) {
 }
 function fbm(x, z, s) { return vnoise(x, z, s) * 0.6 + vnoise(x * 2.03, z * 2.03, s + 17) * 0.28 + vnoise(x * 4.1, z * 4.1, s + 29) * 0.12; }
 export const smooth = (t) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
+// each part of the world draws its own numbers from the map's seed and its own name (the mountain, the lake, the
+// spring...), so one seed always makes the same world and a new seed moves every part of it
+export function subSeed(seed, name) {
+  let x = (seed | 0) ^ 0x2545f491;
+  for (let i = 0; i < name.length; i++) x = Math.imul(x ^ name.charCodeAt(i), 0x01000193);
+  x = Math.imul(x ^ (x >>> 16), 0x45d9f3b); x = Math.imul(x ^ (x >>> 16), 0x45d9f3b);
+  return (x ^ (x >>> 16)) >>> 1;
+}
+// a stream of numbers 0..1 for one part of the world
+export function rng(seed, name) {
+  let a = subSeed(seed, name) || 1;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const lerp = (a, b, t) => a + (b - a) * t;
 
 // ---------------- the areas ----------------
-// x, z: the middle, r: how far it reaches (it is all this area well inside, blending into its neighbours at the rim)
+// x, z: the middle, r: how far it reaches (it is all this area well inside, blending into its neighbours at the rim).
+// These are each area's usual spot: every seed moves each a little and makes it a little bigger or smaller (World).
 export const BIOMES = [
   { name: 'meadow' },                                   // whatever is left, round the yard
   { name: 'forest', x: -62, z: 2, r: 44 },               // big enough to spill east of the river towards the yard
@@ -55,9 +77,17 @@ export const B = { MEADOW: 0, FOREST: 1, JUNGLE: 2, MOUNTAIN: 3, CANYON: 4, DESE
 const NB = BIOMES.length;
 
 const LAKE = { x: 50, z: 68, rx: 22, rz: 15, depth: 1.3 };
-const POND = { x: -22, z: -36, r: 4.6, depth: 0.55 };
-const RIVER_HW = 2.4, RIVER_DEPTH = 0.36;
 const VALLEY = 2.6;   // the water's valleys reach up this far above the water, no higher (the mountain stays whole)
+// The river (makeRiver): its spring at the mountain's foot pours SPRING_Q (in the sim's own measure: cells x depth a
+// paced second; the sim pours this into the window, see sim.js stepSprings) into a little pool, and the water finds its
+// own way down from there.
+export const SPRING_Q = 40;
+const SPRING = { r: 3.2, depth: 0.45, up: [1.3, 2.3] };   // the pool, and how high above the yard the spring may rise
+const RIVER_HW = [1.6, 2.3];  // the river's half width: narrow where it runs steep, wider where it is slow
+const RIVER_D = [0.18, 0.28];  // its depth in the middle: shallow where steep, deeper where slow
+const LEVEE = 4;              // beside the channel the banks stand at least a little above the river's water
+const ROUTE = 2;              // the coarse grid the water finds its way over (world units)
+const ERODE_K = 6, ERODE_T = 160, ERODE_DEP = 0.5;   // the erosion pass: rate, steps, share of the load dropped in hollows
 
 // The mountain range (heights above the yard). A broad snowfield (an oval, wider east to west) rises gently from the
 // meadow, so machines can drive up onto it, and out of it stand three steep peaks with ridges running down them, the
@@ -73,8 +103,6 @@ const SNOW_UP = 3.4;   // the snow line, above the yard
 const SCREE = 1.2;     // the gravel scree band just under the snow line
 const CAP_UP = 18;     // above this even the steep rock wears snow (the peaks' caps)
 
-// the river's course (smoothed into a curve below), from the pond at the mountain's foot to the lake
-const RIVER_KEYS = [[-22, -36], [-27, -25], [-34, -13], [-37, 0], [-35, 13], [-29, 27], [-19, 41], [-7, 52], [5, 60], [18, 65], [30, 67], [42, 67]];
 // the dirt tracks, from inside the yard out to each area (the last point is a flat turning pad)
 const TRACK_KEYS = [
   { to: 'mountain', pts: [[0, -16], [0, -26], [-2, -34], [-3, -38]] },
@@ -86,6 +114,8 @@ const TRACK_KEYS = [
   { to: 'forest', pts: [[-16, 0], [-34, 1], [-50, 3], [-62, 4]] },
 ];
 const TRACK_HW = 2.6, TRACK_FADE = 4.2, PAD_R = 5.5, MAX_GRADE = 0.13;
+// the eight neighbours on a grid, and how far each is
+const DI8 = [1, -1, 0, 0, 1, 1, -1, -1], DJ8 = [0, 0, 1, -1, 1, -1, 1, -1], DL8 = [1, 1, 1, 1, Math.SQRT2, Math.SQRT2, Math.SQRT2, Math.SQRT2];
 
 // a Catmull-Rom curve through key points, sampled about every `step` units
 function curve(keys, step) {
@@ -112,15 +142,21 @@ function line(pts, pad) {
     x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z);
     if (k) len.push(len[k - 1] + Math.hypot(x - pts[k - 1][0], z - pts[k - 1][1]));
   }
-  return { pts, box: [x0 - pad, z0 - pad, x1 + pad, z1 + pad], len };
+  return { pts, box: [x0 - pad, z0 - pad, x1 + pad, z1 + pad], len, pad };
 }
 // distance from (x, z) to a polyline and how far along it the nearest point is: [d, s]
 function nearest(L_, x, z, out) {
   const b = L_.box;
   if (x < b[0] || x > b[2] || z < b[1] || z > b[3]) { out[0] = 1e9; out[1] = 0; return out; }
-  const P = L_.pts;
-  let bd = 1e18, bs = 0;
-  for (let k = 0; k < P.length - 1; k++) {
+  const P = L_.pts, gr = L_.grid;
+  let bd = 1e18, bs = 0, list = null, nk = P.length - 1;
+  if (gr) {   // only the stretches near this spot's bucket (see bucket)
+    list = gr.cells[Math.min(gr.nz - 1, ((z - gr.z0) / gr.s) | 0) * gr.nx + Math.min(gr.nx - 1, ((x - gr.x0) / gr.s) | 0)];
+    if (!list) { out[0] = 1e9; out[1] = 0; return out; }
+    nk = list.length;
+  }
+  for (let q = 0; q < nk; q++) {
+    const k = list ? list[q] : q;
     const ax = P[k][0], az = P[k][1], dx = P[k + 1][0] - ax, dz = P[k + 1][1] - az;
     const l2 = dx * dx + dz * dz;
     let t = l2 > 0 ? ((x - ax) * dx + (z - az) * dz) / l2 : 0;
@@ -131,22 +167,79 @@ function nearest(L_, x, z, out) {
   out[0] = Math.sqrt(bd); out[1] = bs;
   return out;
 }
+// a long line's stretches sorted into square buckets (side `size`), each holding every stretch that comes within the
+// line's reach (its box pad) of it, so nearest() looks at a few stretches instead of all of them
+function bucket(L_, size) {
+  const b = L_.box, nx = Math.max(1, Math.ceil((b[2] - b[0]) / size)), nz = Math.max(1, Math.ceil((b[3] - b[1]) / size));
+  const pad = L_.pad, P = L_.pts, cells = new Array(nx * nz).fill(null);
+  for (let k = 0; k < P.length - 1; k++) {
+    const i0 = Math.max(0, Math.floor((Math.min(P[k][0], P[k + 1][0]) - pad - b[0]) / size)), i1 = Math.min(nx - 1, Math.floor((Math.max(P[k][0], P[k + 1][0]) + pad - b[0]) / size));
+    const j0 = Math.max(0, Math.floor((Math.min(P[k][1], P[k + 1][1]) - pad - b[1]) / size)), j1 = Math.min(nz - 1, Math.floor((Math.max(P[k][1], P[k + 1][1]) + pad - b[1]) / size));
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) (cells[j * nx + i] ||= []).push(k);
+  }
+  L_.grid = { x0: b[0], z0: b[1], s: size, nx, nz, cells: cells.map((c) => (c ? Int32Array.from(c) : null)) };
+  return L_;
+}
+// a point every unit along a polyline (its first and last points kept)
+function resample(path) {
+  const P = [path[0].slice()];
+  let carry = 0;
+  for (let k = 0; k + 1 < path.length; k++) {
+    const [ax, az] = path[k], dx = path[k + 1][0] - ax, dz = path[k + 1][1] - az, l = Math.hypot(dx, dz);
+    let t = 1 - carry;
+    for (; t <= l; t += 1) P.push([ax + dx * t / l, az + dz * t / l]);
+    carry = l - (t - 1);
+  }
+  const e = path[path.length - 1], q = P[P.length - 1];
+  if (Math.hypot(e[0] - q[0], e[1] - q[1]) > 0.3) P.push(e.slice());
+  return P;
+}
+// a small binary heap of indices, lowest key first (the river's priority flood)
+class Heap {
+  constructor(n, key) { this.a = new Int32Array(n); this.n = 0; this.key = key; }
+  push(v) {
+    const a = this.a, k = this.key;
+    let i = this.n++;
+    while (i > 0) { const p = (i - 1) >> 1; if (k[a[p]] <= k[v]) break; a[i] = a[p]; i = p; }
+    a[i] = v;
+  }
+  pop() {
+    const a = this.a, k = this.key, top = a[0], v = a[--this.n], n = this.n;
+    let i = 0;
+    for (;;) {
+      let c = 2 * i + 1;
+      if (c >= n) break;
+      if (c + 1 < n && k[a[c + 1]] < k[a[c]]) c++;
+      if (k[a[c]] >= k[v]) break;
+      a[i] = a[c]; i = c;
+    }
+    if (n > 0) a[i] = v;
+    return top;
+  }
+}
 
 export class World {
   // m: { x0, x1, z0, z1 } the map, base: the yard's ground level, yard: the yard's half size
   constructor(seed, m, base, yard) {
     this.seed = seed; this.map = m; this.base = base; this.yard = yard;
     this.water = L;
-    this.biomes = BIOMES; this.lake = LAKE; this.pond = POND;
-    this.river = line(curve(RIVER_KEYS, 2.5), RIVER_HW + 16);
     this._n = [0, 0];
     this._w = new Float64Array(NB);
-    // the tracks, each with a height profile along it: the land's own height, smoothed and kept to a gentle grade,
-    // starting level with the yard and ending on a flat pad
-    this.tracks = TRACK_KEYS.map((t) => {
+    this._rv = { d: 1e9, ws: L, hw: 2, dep: 0.2 };
+    this.layout();
+    // the tracks: first as lines only (the river finds its way round them, and the canyon's mesas keep clear of them
+    // while it does), then each with a height profile along it: the land's own height (without the mesas), smoothed
+    // and kept to a gentle grade, starting level with the yard and ending on a flat pad
+    const lines = this.trackKeys.map((t) => {
       const L_ = line(curve(t.pts, 1), TRACK_HW + TRACK_FADE + PAD_R + 2);
       L_.to = t.to;
       L_.end = t.pts[t.pts.length - 1];
+      return L_;
+    });
+    this.tracks = lines;
+    this.river = this.makeRiver();
+    this.tracks = undefined;
+    for (const L_ of lines) {
       const P = L_.pts, n = P.length, raw = new Float64Array(n);
       for (let k = 0; k < n; k++) raw[k] = this.land(P[k][0], P[k][1]);
       const prof = new Float64Array(n);
@@ -158,17 +251,227 @@ export class World {
       // the first few points are in the yard: level with it
       for (let k = 0; k < n; k++) if (Math.max(Math.abs(P[k][0]), Math.abs(P[k][1])) < yard) prof[k] = base;
       // no ford is dug deeper than the river's shallow crossing: the track dips no lower than the water near the river
-      for (let k = 0; k < n; k++) { nearest(this.river, P[k][0], P[k][1], this._n); if (this._n[0] < RIVER_HW + 3) prof[k] = Math.max(prof[k], L + 0.05); }
+      for (let k = 0; k < n; k++) {
+        const rv = this.riverAt(P[k][0], P[k][1]);
+        if (rv.d < rv.hw + 3) prof[k] = Math.max(prof[k], rv.ws + 0.05);
+      }
       for (let pass = 0; pass < 2; pass++) {
         for (let k = 1; k < n; k++) prof[k] = clamp(prof[k], prof[k - 1] - MAX_GRADE, prof[k - 1] + MAX_GRADE);
         for (let k = n - 2; k >= 0; k--) prof[k] = clamp(prof[k], prof[k + 1] - MAX_GRADE, prof[k + 1] + MAX_GRADE);
         for (let k = 0; k < n; k++) if (Math.max(Math.abs(P[k][0]), Math.abs(P[k][1])) < yard) prof[k] = base;
       }
       L_.prof = prof;
-      return L_;
-    });
+    }
+    this.tracks = lines;
     // the areas for the animals and the plants: each biome's middle and reach (the meadow: round the yard)
-    this.areas = BIOMES.map((b, q) => (q === 0 ? { kind: 'meadow', x: 0, z: 0, r: 34 } : { kind: b.name, x: b.x, z: b.z, r: b.r }));
+    this.areas = this.biomes.map((b, q) => (q === 0 ? { kind: 'meadow', x: 0, z: 0, r: 34 } : { kind: b.name, x: b.x, z: b.z, r: b.r }));
+  }
+
+  // Where everything lies for this seed: each area a little off its usual spot (BIOMES) and a little bigger or smaller,
+  // the lake moved and reshaped, the mountain range moved with its peaks each moved, taller or lower, wider or
+  // narrower, and the tracks bent to reach them. Each part draws from its own stream of the seed (rng).
+  layout() {
+    const s = this.seed;
+    this.biomes = BIOMES.map((b) => {
+      if (b.x === undefined) return { ...b };
+      const r = rng(s, 'area ' + b.name);
+      return { ...b, x: b.x + (r() - 0.5) * 12, z: b.z + (r() - 0.5) * 12, r: b.r * (0.9 + r() * 0.2) };
+    });
+    const rl = rng(s, 'lake');
+    this.lake = { x: LAKE.x + (rl() - 0.5) * 12, z: LAKE.z + (rl() - 0.5) * 8, rx: LAKE.rx * (0.85 + rl() * 0.25), rz: LAKE.rz * (0.85 + rl() * 0.2), depth: LAKE.depth, k1: 1 + (rl() - 0.5) * 4, k2: 2 + (rl() - 0.5) * 4 };
+    const beach = this.biomes[B.BEACH];
+    beach.x = BIOMES[B.BEACH].x + this.lake.x - LAKE.x; beach.z = BIOMES[B.BEACH].z + this.lake.z - LAKE.z;   // it lies by the lake
+    const rm = rng(s, 'mountain'), mdx = (rm() - 0.5) * 8, mdz = (rm() - 0.5) * 6;
+    this.mt = { ...MT, x: MT.x + mdx, z: MT.z + mdz };
+    this.peaks = PEAKS.map((P) => ({ ...P, x: P.x + mdx + (rm() - 0.5) * 8, z: P.z + mdz + (rm() - 0.5) * 5, h: P.h * (0.85 + rm() * 0.3), r: P.r * (0.9 + rm() * 0.2), k: P.k + rm() * 10 }));
+    const mtn = this.biomes[B.MOUNTAIN];
+    mtn.x = BIOMES[B.MOUNTAIN].x + mdx; mtn.z = BIOMES[B.MOUNTAIN].z + mdz;   // the area follows its range
+    // each track's points move with the area it runs to, the more the further out they are (the start stays in the yard)
+    this.trackKeys = TRACK_KEYS.map((t) => {
+      const q = BIOMES.findIndex((b) => b.name === t.to), dx = this.biomes[q].x - BIOMES[q].x, dz = this.biomes[q].z - BIOMES[q].z;
+      const n = t.pts.length;
+      return { to: t.to, pts: t.pts.map(([x, z], k) => [x + dx * k / (n - 1), z + dz * k / (n - 1)]) };
+    });
+  }
+
+  // The river: no set course. Its spring rises somewhere on the mountain's apron (a new spot and height every seed)
+  // and its water finds its own way down and carves its own channel, in a quick pass at the start:
+  //   1. the land on a coarse grid (ROUTE units), with soft and hard patches (the water wanders round the hard ones),
+  //      the yard walled off and every track a low bump to cross (so the water crosses them but never runs along one)
+  //   2. the way down: a priority flood in from every way out (the lake, the map's edge) gives each spot of the grid
+  //      the neighbour its water runs on to, filling any hollow it meets up to its lip, and so how much ground drains
+  //      through each spot (the flow grows downstream as the land around drains into the river)
+  //   3. the spring's water follows that way down to the lake (or off the map's edge), smoothed into a curve
+  //   4. the channel: worn along its course by the water (transport-limited stream power: the water takes ground from
+  //      the rises and drops it in the hollows, the more the more water runs there), so it cuts down through the rises
+  //      in its way and settles to a fall that is steep by the spring and gentle where more water runs, then is kept
+  //      at least a little below its banks and never rising downstream
+  // Returns the course as a line (see line) with, every point along it (one unit apart), the water's surface (ws),
+  // the depth in the middle (dep) and the half width (hw); the spring with its pool; and where it ends (lake: true
+  // when it runs into the lake, else off the map's edge).
+  makeRiver() {
+    const s = this.seed, m = this.map, base = this.base, yard = this.yard, G = ROUTE;
+    const nx = Math.floor((m.x1 - m.x0) / G) + 1, nz = Math.floor((m.z1 - m.z0) / G) + 1, N = nx * nz;
+    const e = new Float32Array(N), way = new Uint8Array(N), hard = new Float32Array(N), rs = subSeed(s, 'river ground');
+    for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
+      const x = m.x0 + i * G, z = m.z0 + j * G, k = j * nx + i;
+      let v = this.land(x, z) + (fbm(x / 9, z / 9, rs) - 0.5) * 0.6;
+      // the yard stays dry: walled off, with the ground round it leaning gently away (so the water keeps its distance
+      // without running along the wall)
+      const yd = Math.max(Math.abs(x), Math.abs(z)) - yard;
+      if (yd < 10) v += 60; else if (yd < 30) v += (30 - yd) * 0.03;
+      if (this.trackNear(x, z, 1) > 0.5) v += 0.35;
+      e[k] = v;
+      hard[k] = 0.15 + 2 * vnoise(x / 6, z / 6, rs + 3) ** 2;
+      if (this.lakeAt(x, z) < 0.9) way[k] = 1;
+      else if (i === 0 || j === 0 || i === nx - 1 || j === nz - 1) way[k] = 2;
+    }
+    // 2. the priority flood: from the ways out (the lake lowest of all), always on from the lowest spot reached so far
+    const F = new Float32Array(N), to = new Int32Array(N).fill(-1), order = new Int32Array(N), heap = new Heap(N, F);
+    for (let k = 0; k < N; k++) if (way[k]) { F[k] = way[k] === 1 ? L - 1 : e[k]; to[k] = k; heap.push(k); }
+    let no = 0;
+    while (heap.n) {
+      const c = heap.pop(), ci = c % nx, cj = (c / nx) | 0;
+      order[no++] = c;
+      for (let d = 0; d < 8; d++) {
+        const ii = ci + DI8[d], jj = cj + DJ8[d];
+        if (ii < 0 || jj < 0 || ii >= nx || jj >= nz) continue;
+        const k = jj * nx + ii;
+        if (to[k] >= 0) continue;
+        // (across a filled hollow the water takes the way of least resistance through soft and hard ground, not a
+        // straight line: each step costs a little, more on hard ground)
+        to[k] = c; F[k] = Math.max(e[k], F[c] + 2e-3 * DL8[d] * hard[k]);
+        heap.push(k);
+      }
+    }
+    const A = new Float32Array(N).fill(1);   // ground draining through each spot (grid cells)
+    for (let q = no - 1; q >= 0; q--) { const c = order[q]; if (to[c] !== c) A[to[c]] += A[c]; }
+    // 3. the spring: a random way round the mountain's southern side, at a random height on its apron, clear of the
+    // tracks, the yard and the map's edge
+    const rsp = rng(s, 'spring'), mt = this.mt;
+    let sx = mt.x - 22, sz = mt.z + 24, up = SPRING.up[0];
+    for (let tries = 0; tries < 40; tries++) {
+      const ang = (0.12 + rsp() * 0.76) * Math.PI, u = SPRING.up[0] + rsp() * (SPRING.up[1] - SPRING.up[0]);
+      let ok = false;
+      for (let d = mt.mid; d < mt.rim + 8; d += 0.5) {
+        const x = mt.x + Math.cos(ang) * d * mt.sx, z = mt.z + Math.sin(ang) * d;
+        if (this.land(x, z) - base > u) continue;
+        ok = this.trackNear(x, z, 9) < 0.02 && Math.max(Math.abs(x), Math.abs(z)) > yard + 10 && x > m.x0 + 14 && x < m.x1 - 14 && z > m.z0 + 14;
+        if (ok) { sx = x; sz = z; up = u; }
+        break;
+      }
+      if (ok) break;
+    }
+    const cellOf = (x, z) => clamp(Math.round((z - m.z0) / G), 0, nz - 1) * nx + clamp(Math.round((x - m.x0) / G), 0, nx - 1);
+    let c = cellOf(sx, sz);
+    let path = [[sx, sz]];
+    for (let guard = 0; guard < N && to[c] !== c; guard++) { c = to[c]; path.push([m.x0 + (c % nx) * G, m.z0 + ((c / nx) | 0) * G]); }
+    const lake = way[c] === 1;
+    // smoothed into a curve (corners cut three times over), then a point every unit along it, to just inside the lake
+    for (let it = 0; it < 3; it++) {
+      const o = [path[0]];
+      for (let k = 0; k + 1 < path.length; k++) {
+        const [ax, az] = path[k], [bx, bz] = path[k + 1];
+        o.push([ax * 0.75 + bx * 0.25, az * 0.75 + bz * 0.25], [ax * 0.25 + bx * 0.75, az * 0.25 + bz * 0.75]);
+      }
+      o.push(path[path.length - 1]);
+      path = o;
+    }
+    // a point every unit along it, and then the bends: running water wears the outside of every bend and builds up
+    // the inside, so a channel never stays straight. Each stretch swings a little to one side and back (a slow
+    // wander from the seed, none at the spring and the mouth, and never toward the yard)
+    let P = resample(path);
+    const total = P.length, rb = subSeed(s, 'river bends'), sw = 3 + rng(s, 'river swing')() * 2.5;
+    path = P.map(([x, z], k) => {
+      const a = P[Math.max(0, k - 3)], c2 = P[Math.min(total - 1, k + 3)], tx = c2[0] - a[0], tz = c2[1] - a[1], tl = Math.hypot(tx, tz) || 1;
+      let off = (vnoise(k / 19, 0.5, rb) - 0.5) * 2 * sw + (vnoise(k / 8, 3.5, rb) - 0.5) * 1.6;
+      off *= smooth(k / 14) * smooth((total - 1 - k) / 14);
+      const nx2 = x - tz / tl * off, nz2 = z + tx / tl * off;
+      if (Math.max(Math.abs(nx2), Math.abs(nz2)) < Math.max(Math.abs(x), Math.abs(z))) off = 0;
+      return [x - tz / tl * off, z + tx / tl * off];
+    });
+    P = resample(path);
+    if (lake) { const k = P.findIndex((p) => this.lakeAt(p[0], p[1]) < 0.86); if (k > 1) P.length = k + 1; }
+    const n = P.length;
+    // 4. the channel along it: the ground (a little smoothed), the water running there (the spring's own, and the
+    // ground draining in), and the bed worn into grade
+    const g = new Float64Array(n), q = new Float64Array(n);
+    for (let k = 0; k < n; k++) { g[k] = this.land(P[k][0], P[k][1]); q[k] = Math.max(k ? q[k - 1] : 0, A[cellOf(P[k][0], P[k][1])]); }
+    const gs = new Float64Array(n);
+    for (let k = 0; k < n; k++) { let a = 0, b = 0; for (let t = Math.max(0, k - 3); t <= Math.min(n - 1, k + 3); t++) { a += g[t]; b++; } gs[k] = a / b; }
+    const head = base + up - SPRING.depth, end = lake ? L - RIVER_D[1] : gs[n - 1] - 0.5;
+    const kap = new Float64Array(n);
+    const qEnd = q[n - 1];
+    for (let k = 0; k < n; k++) kap[k] = 1 + 3 * Math.sqrt(q[k] / qEnd);    // how much ground the water can move: more where more water runs
+    const b = Float64Array.from(gs);
+    b[0] = head; b[n - 1] = end;
+    // implicit steps of the transport (a tridiagonal solve each step: steady however long the step)
+    const lo = new Float64Array(n), di = new Float64Array(n), hi = new Float64Array(n), rhs = new Float64Array(n);
+    for (let st = 0; st < ERODE_T; st++) {
+      for (let k = 1; k < n - 1; k++) {
+        const kl = 0.5 * (kap[k - 1] + kap[k]) * ERODE_K, kr = 0.5 * (kap[k] + kap[k + 1]) * ERODE_K;
+        lo[k] = -kl; hi[k] = -kr; di[k] = 1 + kl + kr; rhs[k] = b[k];
+      }
+      lo[0] = 0; hi[0] = 0; di[0] = 1; rhs[0] = head; lo[n - 1] = 0; hi[n - 1] = 0; di[n - 1] = 1; rhs[n - 1] = end;
+      for (let k = 1; k < n; k++) { const w = lo[k] / di[k - 1]; di[k] -= w * hi[k - 1]; rhs[k] -= w * rhs[k - 1]; }
+      b[n - 1] = rhs[n - 1] / di[n - 1];
+      for (let k = n - 2; k >= 0; k--) b[k] = (rhs[k] - hi[k] * b[k + 1]) / di[k];
+      // the water drops some of what it carries in the hollows it fills on its way (the deposition the steps above
+      // leave out): the bed in a hollow comes part way back up toward its lip
+      let load = 0;
+      for (let k = 1; k < n - 1; k++) {
+        const was = gs[k];
+        if (b[k] < was) load += (was - b[k]) * 0.002;
+        const lip = Math.min(b[k - 1], b[k + 1]);
+        if (b[k] < lip && load > 0) { const f = Math.min(load, (lip - b[k]) * ERODE_DEP); b[k] += f; load -= f; }
+      }
+    }
+    // kept a little below its banks everywhere, and worn on down to a smooth fall that never rises downstream and
+    // never flattens out: the lowest bent-up line under it (its lower hull), steep by the spring and gentle below
+    const ws = new Float64Array(n), dep = new Float64Array(n), hw = new Float64Array(n), rw = rng(s, 'river width');
+    for (let k = 0; k < n; k++) b[k] = Math.min(b[k], gs[k] - 0.3);
+    b[0] = Math.min(b[0], head);
+    const hull = [];
+    for (let k = 0; k < n; k++) {
+      while (hull.length > 1) {
+        const a = hull[hull.length - 2], c = hull[hull.length - 1];
+        if ((c - a) * (b[k] - b[a]) - (b[c] - b[a]) * (k - a) > 0) break;
+        hull.pop();
+      }
+      hull.push(k);
+    }
+    for (let h = 0; h + 1 < hull.length; h++) {
+      const a = hull[h], c = hull[h + 1];
+      for (let k = a + 1; k < c; k++) b[k] = b[a] + (b[c] - b[a]) * (k - a) / (c - a);
+    }
+    for (let k = 1; k < n; k++) b[k] = Math.min(b[k], b[k - 1] - 0.0008);
+    let wob = rw() * 6;
+    for (let k = 0; k < n; k++) {
+      const a = Math.max(0, k - 4), c2 = Math.min(n - 1, k + 4), sl = (b[a] - b[c2]) / Math.max(1, c2 - a);
+      const t = smooth((sl - 0.004) / 0.02);
+      wob += 0.08;
+      dep[k] = lerp(RIVER_D[1], RIVER_D[0], t);
+      hw[k] = lerp(RIVER_HW[1], RIVER_HW[0], t) * (0.9 + 0.2 * vnoise(wob, 0.5, rs + 5));
+      ws[k] = Math.max(L, b[k] + dep[k]);
+    }
+    for (let k = 1; k < n; k++) ws[k] = Math.min(ws[k], ws[k - 1]);
+    for (let k = 0; k < n; k++) { ws[k] = Math.max(ws[k], L); dep[k] = Math.max(dep[k], ws[k] - b[k]); }
+    const R = bucket(line(P, RIVER_HW[1] + 16), 8);
+    R.ws = ws; R.dep = dep; R.hw = hw; R.lake = lake; R.flow = SPRING_Q;
+    R.spring = { x: sx, z: sz, r: SPRING.r, depth: SPRING.depth, ws: ws[0] };
+    return R;
+  }
+
+  // the river at (x, z): how far from its middle line (d), and there its water's surface (ws), its depth in the middle
+  // (dep) and its half width (hw). Shared: read it before asking again.
+  riverAt(x, z) {
+    const R = this.river, o = this._rv;
+    nearest(R, x, z, this._n);
+    o.d = this._n[0];
+    if (o.d >= 1e8) { o.ws = L; o.hw = RIVER_HW[0]; o.dep = 0; return o; }
+    const t = clamp(this._n[1], 0, R.ws.length - 1), k = Math.min(R.ws.length - 2, t | 0), f = t - k;
+    o.ws = lerp(R.ws[k], R.ws[k + 1], f); o.hw = lerp(R.hw[k], R.hw[k + 1], f); o.dep = lerp(R.dep[k], R.dep[k + 1], f);
+    return o;
   }
 
   // how far (x, z) is from the river's middle line (ambience.js: the brook's sound)
@@ -180,7 +483,7 @@ export class World {
     const wx = x + (vnoise(x / 23, z / 23, s + 41) - 0.5) * 16, wz = z + (vnoise(x / 23, z / 23, s + 43) - 0.5) * 16;
     let sum = 0;
     for (let q = 1; q < NB; q++) {
-      const b = BIOMES[q];
+      const b = this.biomes[q];
       const d = Math.hypot(wx - b.x, wz - b.z) / b.r;
       const v = 1 - smooth((d - 0.5) / 0.55);
       w[q] = v; sum += v;
@@ -237,7 +540,7 @@ export class World {
   // the mountain range's height above the yard at (x, z) (see MT and PEAKS). Also leaves in this._peak how far into
   // the nearest peak's foot the spot is (0 at the foot, 1 at the summit, below 0 outside), for the scree and rock
   mountain(x, z) {
-    const s = this.seed;
+    const s = this.seed, MT = this.mt;
     // the snowfield: a gentle apron up from the rim, then a gentle rise to the middle
     const d = Math.hypot((x - MT.x) / MT.sx, z - MT.z);
     const a = smooth((MT.rim - d) / (MT.rim - MT.mid));
@@ -245,7 +548,7 @@ export class World {
     // the peaks: each a steep cone whose reach varies round it (by direction, so there is no seam), which makes spurs
     // and gullies run down from the summit; the tallest of them wins where they meet, so saddles lie between them
     let pk = 0, near = -9;
-    for (const P of PEAKS) {
+    for (const P of this.peaks) {
       const dx = (x - P.x) / P.sx, dz = z - P.z, r = Math.hypot(dx, dz) + 1e-6;
       const ux = dx / r, uz = dz / r;
       const reach = P.r * (0.74 + 0.4 * vnoise(ux * 1.7 + P.k, uz * 1.7 - P.k, s + 90) + 0.1 * vnoise(ux * 4 + P.k, uz * 4, s + 91));
@@ -274,8 +577,8 @@ export class World {
 
   // how far outside the lake's shore (x, z) is, in world units (negative inside), and the depth fraction inside
   lakeAt(x, z) {
-    const dx = (x - LAKE.x) / LAKE.rx, dz = (z - LAKE.z) / LAKE.rz, th = Math.atan2(dz, dx);
-    const d = Math.hypot(dx, dz) / (1 + 0.08 * Math.sin(3 * th + 1) + 0.05 * Math.sin(5 * th + 2));
+    const K = this.lake, dx = (x - K.x) / K.rx, dz = (z - K.z) / K.rz, th = Math.atan2(dz, dx);
+    const d = Math.hypot(dx, dz) / (1 + 0.08 * Math.sin(3 * th + K.k1) + 0.05 * Math.sin(5 * th + K.k2));
     return d;
   }
 
@@ -310,19 +613,20 @@ export class World {
     }
     if (tr > 0) h = lerp(h, trH, tr);
 
-    // the water: the river (shallow fords where a track crosses), its pond, the lake, the swamp's puddles
-    nearest(this.river, x, z, this._n);
-    const dr = this._n[0], ford = 1 - smooth((trD - TRACK_HW) / 3);
-    const rDepth = lerp(RIVER_DEPTH, 0.1, ford), hw = RIVER_HW * (1 + 0.15 * ford);
+    // the water: the river (shallow fords where a track crosses) and its spring's pool, each cut below its own water
+    // surface, then the lake and the swamp's puddles at the lake's level
+    const rv = this.riverAt(x, z), dr = rv.d, rws = rv.ws, ford = 1 - smooth((trD - TRACK_HW) / 3);
+    const rDepth = lerp(rv.dep, 0.1, ford), hw = rv.hw * (1 + 0.15 * ford);
     const eb = dr - hw;   // past the water's edge: a low damp bank, then the valley side (no reach past VALLEY)
-    const riverBed = eb < 0 ? L - rDepth * (1 - (dr / hw) * (dr / hw)) : L + 0.05 + (eb < 3 ? eb * 0.08 : 0.24 + (eb - 3) * 0.22);
-    const dpd = Math.hypot(x - POND.x, z - POND.z);
-    const pondBed = dpd < POND.r ? L - POND.depth * (1 - (dpd / POND.r) ** 2) : L + 0.05 + (dpd - POND.r) * 0.2;
-    const ld = this.lakeAt(x, z), lr = (LAKE.rx + LAKE.rz) / 2;
-    const lakeBed = ld < 1 ? L - LAKE.depth * (1 - ld * ld) : L + 0.04 + (ld - 1) * lr * 0.085;
+    const riverBed = eb < 0 ? rws - rDepth * (1 - (dr / hw) * (dr / hw)) : rws + 0.05 + (eb < 3 ? eb * 0.08 : 0.24 + (eb - 3) * 0.22);
+    const SP = this.river.spring, dpd = Math.hypot(x - SP.x, z - SP.z);
+    const poolBed = dpd < SP.r ? SP.ws - SP.depth * (1 - (dpd / SP.r) ** 2) : SP.ws + 0.05 + (dpd - SP.r) * 0.2;
+    const K = this.lake, ld = this.lakeAt(x, z), lr = (K.rx + K.rz) / 2;
+    const lakeBed = ld < 1 ? L - K.depth * (1 - ld * ld) : L + 0.04 + (ld - 1) * lr * 0.085;
     const dry = h;
-    const cut = Math.min(riverBed, pondBed, lakeBed);
-    if (cut < h) h = cut + (h - cut) * smooth((cut - L - VALLEY) / 2);
+    if (riverBed < h) h = riverBed + (h - riverBed) * smooth((riverBed - rws - VALLEY) / 2);
+    if (poolBed < h) h = poolBed + (h - poolBed) * smooth((poolBed - SP.ws - VALLEY) / 2);
+    if (lakeBed < h) h = lakeBed + (h - lakeBed) * smooth((lakeBed - L - VALLEY) / 2);
     // the swamp: low flat mud, standing puddles in the hollows
     const ws = w[B.SWAMP];
     let puddle = 0;
@@ -332,6 +636,13 @@ export class World {
       const target = L + 0.14 + (vnoise(x / 5, z / 5, s + 72) - 0.5) * 0.08 - 0.32 * puddle;
       h = lerp(h, Math.min(h, target), smooth(ws * 1.6));
     }
+    // the banks: beside the river (and round its spring's pool) the ground stands at least a little above its water,
+    // so it keeps to its channel (above the lake's level only: at its mouth it runs into the lake)
+    const inPool = dpd < SP.r, up = smooth((rws - L) / 0.08);
+    if (up > 0 && eb >= 0 && dr < hw + LEVEE && !inPool) h = Math.max(h, lerp(h, rws + 0.05 + eb * 0.06, up));
+    if (!inPool && dpd < SP.r + LEVEE && eb >= 0) h = Math.max(h, SP.ws + 0.05 + (dpd - SP.r) * 0.06);
+    // each spot's water surface: the river's (and its pool's) beside them, the lake's level everywhere else
+    out.ws = inPool || dpd < SP.r + LEVEE ? SP.ws : dr < hw + LEVEE ? rws : L;
     // the yard: dead level
     const yd = 1 - smooth((Math.max(Math.abs(x), Math.abs(z)) - this.yard) / 6);
     h = h + (base - h) * yd;
@@ -343,16 +654,17 @@ export class World {
     let b = 0, bw = 0;
     for (let q = 0; q < NB; q++) if (w[q] > bw) { bw = w[q]; b = q; }
     out.b = b; out.track = trD; out.river = dr;
-    out.water = h < L - 0.002;
+    out.water = h < out.ws - 0.002;
     let g = G.GRASS, u = G.SOIL, wet = 0.08, shore = 0, pack = 128, depth = 8;   // depth: loose ground over the rock
     const rag = (vnoise(x / 3, z / 3, s + 81) - 0.5);   // ragged borders
     const lakeOut = (ld - 1) * lr;                       // world units from the lake shore (negative in it)
     if (yd > 0.5 + rag * 0.3) { g = G.GRAVEL; u = G.GRAVEL; wet = 0; pack = 190; }
     else if (out.water) {
-      wet = 1; shore = 255;
+      // (the lake and the puddles hold their level, 255; the river and its pool run, 254: always wet, never drained)
+      wet = 1; shore = out.ws > L + 0.01 ? 254 : 255;
       if (dr < hw + 0.5) { g = G.GRAVEL; u = G.GRAVEL; }
       else if (ld < 1.02) { g = G.SAND; u = G.SAND; }
-      else if (dpd < POND.r + 0.5) { g = G.GRAVEL; u = G.GRAVEL; }
+      else if (dpd < SP.r + 0.5) { g = G.GRAVEL; u = G.GRAVEL; }
       else { g = G.MUD; u = G.MUD; }
     } else if (trD < TRACK_HW - 0.3 + rag * 1.2) { g = G.SOIL; u = G.SOIL; pack = 215; wet = 0.05; }
     else if (lakeOut < 7 + rag * 3) {
@@ -360,7 +672,7 @@ export class World {
       if (wet > 0.04) shore = Math.round(wet * 254);
     } else if (dr < hw + 1.4 + rag) {
       g = dr < hw + 0.7 ? G.SAND : G.SOIL; u = G.SOIL; wet = 0.55 * (1 - smooth((dr - hw) / 1.6)); shore = Math.round(wet * 254);
-    } else if (dpd < POND.r + 1.6 + rag) { g = G.GRAVEL; u = G.GRAVEL; wet = 0.3; }
+    } else if (dpd < SP.r + 1.6 + rag) { g = G.GRAVEL; u = G.GRAVEL; wet = 0.3; }
     else if (slope > 0.55 + rag * 0.1 && Math.max(w[B.MOUNTAIN], w[B.CANYON]) > 0.02) {
       // a steep face near the mountain or the canyon is bare rock, whichever area it leans to; the mountain's highest
       // faces wear a snow cap, held like the rock it lies on (too steep to drive or slide)

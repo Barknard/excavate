@@ -712,7 +712,9 @@ export class Extras {
       R.ripT = 0.12 / L;
       for (let k = 0; k < 4; k++) {
         const x = v.x + rnd(-v.r, v.r), z = v.z + rnd(-v.r, v.r);
-        if (s.inside(x, z, 0.5) && s.sample(s.w, x, z) > 0.012) { s.addWater(x, z, 0.12, 0.0015); break; }
+        // weather hook: just the ring (sand.pours), no water added, so the drops never wake the water sim (weather.js
+        // fills the puddles at rest; with puddles everywhere after a shower, waking them cost about a millisecond a frame)
+        if (s.inside(x, z, 0.5) && s.sample(s.w, x, z) > 0.012) { if (s.pours.length < 24) s.pours.push(x, z, 0.12); break; }
       }
     }
     return true;

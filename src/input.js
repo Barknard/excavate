@@ -93,7 +93,7 @@ export class Input {
       const d = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
       hooks.zoomBy(Math.exp(Math.max(-200, Math.min(200, d)) * 0.0015));
     }, opt);
-    canvas.addEventListener('pointerleave', () => { this.hover = null; this.workHint = null; });
+    canvas.addEventListener('pointerleave', () => { this.hover = null; this.workHint = null; this.craneHint = null; });
   }
 
   // ---------- picking ----------
@@ -178,7 +178,7 @@ export class Input {
   setSelection(s) {
     if (this.machine && s !== this.sel) this.marker.cancel();
     this.sel = s;
-    this.workHint = null;
+    this.workHint = null; this.craneHint = null;
     this.updateCursor(null);
   }
 
@@ -190,15 +190,19 @@ export class Input {
     const m = this.machine;
     // a machine that only works some ground: over ground it can't work, a "no" sign instead of its job
     if (m && this.workHint === false && typeof m.canWorkAt === 'function') return this.setCursor(cursorFor('no'));
+    // the tower crane: its picture over something the hook can pick up, a "no" sign where the hook can't reach
+    if (m && this.craneHint) return this.setCursor(cursorFor(this.craneHint === 'hook' ? 'crane' : 'no'));
     this.setCursor(m ? cursorFor(this.jobs ? this.jobs.cursorId(m) : machineCursorId(m.action)) : cursorFor(this.tool));
   }
   // the selected machine's order for a tap: a move, it just drives there (no digging, dumping or other job). Only a
   // painted patch gives it a job (areaOrder: the one lit on its job ring, or its own job without a ring).
-  tapOrder(m, w) { return m.goTo ? m.goTo(w) : m.command(w); }
+  tapOrder(m, w) { if (this.dropLit(m)) return this.jobs.tap(m, w); return m.goTo ? m.goTo(w) : m.command(w); }
+  // the Drop spot flag is lit on its ring (jobring.js): the next tap plants the team's unload flag there, near or far
+  dropLit(m) { return !!(m && this.jobs && this.jobs.job && this.jobs.job(m) === 'drop'); }
   // a machine that can only work some ground (the feller buncher: trees and logs; the rock breaker: rock) judges each
   // painted cell as the brush goes over it (region.js judge, paint.js shows the cells it can't work in grey)
   judgeFor(m) {
-    if (!m || typeof m.canWorkAt !== 'function') return null;
+    if (!m || typeof m.canWorkAt !== 'function' || this.dropLit(m)) return null;
     const job = this.jobs && this.jobs.job ? this.jobs.job(m) : undefined;   // the job lit on its ring (feller: Cut or Stack)
     return (x, z) => m.canWorkAt(x, z, job);
   }
@@ -226,6 +230,7 @@ export class Input {
     const m = this.machine, judge = !over && w && this.onMap(w) && this.judgeFor(m);
     this.hover = w && (this.sand.inside(w.x, w.z) || judge) ? w : null;
     this.workHint = judge ? !!judge(w.x, w.z) : null;   // null: no hint (a hand tool, or a machine that works anywhere)
+    this.craneHint = !over && w && m && typeof m.hookHint === 'function' ? m.hookHint(w.x, w.z) : null;
     this.updateCursor(over);
     if (this.hover && this.carry > 0 && this.ptrs.size === 0) this.carryAt = this.hover.clone();
   }
@@ -406,7 +411,7 @@ export class Input {
         // the preserve: paint far from the machine (or beyond the window) sends it driving there first, and the
         // painted patch becomes its job when it arrives
         const go = () => this.areaOrder(m, s.region);
-        if ((this.hooks.areaTrip && this.hooks.areaTrip(m, s.region, go)) || go()) { this.audio.tock(); this.hooks.commanded(m); return; }
+        if ((!this.dropLit(m) && this.hooks.areaTrip && this.hooks.areaTrip(m, s.region, go)) || go()) { this.audio.tock(); this.hooks.commanded(m); return; }
         P.drop(s.region);
         this.nope(m);   // a patch it could not take: no job, and no drive either
         return;
@@ -427,7 +432,7 @@ export class Input {
     }
     if (!p.cur) {
       // the Nature Preserve: a tap beyond the sim window (or on the whole map) sends the machine on a long drive there
-      if (quick && this.hooks.trip) {
+      if (quick && this.hooks.trip && !this.dropLit(m)) {
         const w = this.worldAt(p.x, p.y);
         if (w && this.hooks.trip(m, w)) { this.particles.tapPuff(w); this.audio.tock(); this.hooks.commanded(m); return; }
       }
@@ -435,7 +440,7 @@ export class Input {
       return;
     }
     this.particles.tapPuff(p.cur);
-    if (this.hooks.trip && this.hooks.trip(m, p.cur)) { this.audio.tock(); this.hooks.commanded(m); return; }   // far from it: a long drive
+    if (this.hooks.trip && !this.dropLit(m) && this.hooks.trip(m, p.cur)) { this.audio.tock(); this.hooks.commanded(m); return; }   // far from it: a long drive
     if (this.tapOrder(m, p.cur)) this.hooks.commanded(m);
   }
 

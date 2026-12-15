@@ -27,60 +27,9 @@
 
 export const BLOCK = 16;
 
-// The four kinds of ground. firm/grip are for the machines (see groundFeel); wetFirm/wetGrip when soaked.
-// Angles are resting angles in degrees: dry, at the dampest (mPeak moisture), fully soaked, and under standing water.
-// Those are for packed, undisturbed ground (trench walls, rolled roads, sandcastles), which holds steep faces.
-// loose: [dry, dampest, soaked] for freshly dumped or poured stuff, the real angle of repose of a heap: dry sand
-// about 34, damp sand about 44, soaked sand loses its grip and slumps flatter. A cell between loose and packed
-// (pack[]) holds an angle in between, so a dumped load slumps into a cone instead of standing as a tall dome.
-// Water soaking in (Eddie: "water penetration should vary based on compaction and material type"), per paced second
-// and slower where the ground is packed (PACK_SOAK): soak: how fast dry loose ground drinks a puddle (less and less as
-// it gets wet); hold: how much water (depth) it drinks before it is soaked through; drain: what still seeps on down
-// through soaked ground. Gravel drinks fast and drains on, sand drinks fast and drains a little, soil is slower, and
-// clay barely drinks at all, so water pools on it. dryRate: how fast it dries in the air; erode: how easily running
-// water lifts it.
-// grain: size of its loose grains; col: terrain colours dry, damp, soaked; gcol: the same for loose grains and loads.
-export const GROUND = [
-  { name: 'sand', firm: 0.35, grip: 0.7, wetFirm: 0.45, wetGrip: 0.75,
-    angDry: 38, angDamp: 68, mPeak: 0.55, angSoaked: 68, angSlurry: 14, loose: [34, 44, 30],
-    soak: 0.012, hold: 0.05, drain: 0.003, dryRate: 1, erode: 1, grain: 1,
-    col: ['#efd59c', '#c29c62', '#a17c4a'], gcol: ['#e3c487', '#b48f58', '#94703f'] },
-  { name: 'soil', firm: 0.55, grip: 0.85, wetFirm: 0.45, wetGrip: 0.68,
-    angDry: 40, angDamp: 62, mPeak: 0.5, angSoaked: 55, angSlurry: 18, loose: [37, 45, 30],
-    soak: 0.005, hold: 0.06, drain: 0.0008, dryRate: 0.55, erode: 0.75, grain: 1.05,
-    col: ['#9a7150', '#76543a', '#5c412c'], gcol: ['#8c6546', '#6b4b33', '#533a27'] },
-  { name: 'gravel', firm: 0.85, grip: 0.8, wetFirm: 0.85, wetGrip: 0.8,
-    angDry: 39, angDamp: 40, mPeak: 0.5, angSoaked: 40, angSlurry: 35, loose: [37, 39, 37],
-    soak: 0.04, hold: 0.025, drain: 0.045, dryRate: 3, erode: 0.12, grain: 1.35,
-    col: ['#b3aea4', '#94908a', '#7d7a75'], gcol: ['#a7a298', '#8a867f', '#75716b'] },
-  { name: 'clay', firm: 0.6, grip: 0.9, wetFirm: 0.35, wetGrip: 0.45,
-    angDry: 44, angDamp: 77, mPeak: 0.5, angSoaked: 52, angSlurry: 30, loose: [40, 50, 28],
-    soak: 0.0004, hold: 0.04, drain: 0, dryRate: 0.22, erode: 0.3, grain: 1.1,
-    col: ['#dc9566', '#bf7346', '#a35e38'], gcol: ['#d08a5a', '#b26a40', '#97552f'] },
-  // The Nature Preserve's kinds (the sandbox never has them): snow, mud, grey rock, red rock and grass (a thin skin
-  // on soil). Rock and red rock are what the mountain and the canyon are made of (Sand.rock holds their walls up);
-  // broken loose they lie like coarse rubble.
-  { name: 'snow', firm: 0.45, grip: 0.55, wetFirm: 0.35, wetGrip: 0.45,
-    angDry: 40, angDamp: 58, mPeak: 0.5, angSoaked: 45, angSlurry: 18, loose: [36, 44, 32],
-    soak: 0.01, hold: 0.06, drain: 0.003, dryRate: 0.3, erode: 0.6, grain: 0.95,
-    col: ['#f3f7fb', '#e2eaf2', '#cfdbe8'], gcol: ['#eef3f8', '#dbe4ee', '#c6d3e2'] },
-  { name: 'mud', firm: 0.3, grip: 0.5, wetFirm: 0.22, wetGrip: 0.38,
-    angDry: 38, angDamp: 44, mPeak: 0.4, angSoaked: 32, angSlurry: 14, loose: [33, 38, 28],
-    soak: 0.002, hold: 0.05, drain: 0, dryRate: 0.12, erode: 0.9, grain: 1,
-    col: ['#8a6d4f', '#6b5038', '#563e2a'], gcol: ['#7f6347', '#624833', '#4e3826'] },
-  { name: 'rock', firm: 1, grip: 0.85, wetFirm: 1, wetGrip: 0.75,
-    angDry: 50, angDamp: 52, mPeak: 0.5, angSoaked: 50, angSlurry: 40, loose: [40, 42, 40],
-    soak: 0.003, hold: 0.01, drain: 0.003, dryRate: 3, erode: 0.004, grain: 1.6,
-    col: ['#a29d94', '#8e8980', '#7c7870'], gcol: ['#99948a', '#86817a', '#76716a'] },
-  { name: 'red rock', firm: 1, grip: 0.85, wetFirm: 1, wetGrip: 0.75,
-    angDry: 50, angDamp: 52, mPeak: 0.5, angSoaked: 50, angSlurry: 40, loose: [40, 42, 40],
-    soak: 0.003, hold: 0.01, drain: 0.003, dryRate: 3, erode: 0.004, grain: 1.5,
-    col: ['#c8724a', '#b0603b', '#99512f'], gcol: ['#bd6a43', '#a65a37', '#8f4c2d'] },
-  { name: 'grass', firm: 0.6, grip: 0.9, wetFirm: 0.48, wetGrip: 0.7,
-    angDry: 40, angDamp: 62, mPeak: 0.5, angSoaked: 55, angSlurry: 18, loose: [37, 45, 30],
-    soak: 0.006, hold: 0.06, drain: 0.001, dryRate: 0.5, erode: 0.4, grain: 1.05,
-    col: ['#86b84f', '#6f9e40', '#5a8634'], gcol: ['#7b9c45', '#66843a', '#536d30'] },
-];
+// The kinds of ground and all their numbers live in materials.js (the one material table).
+import { GROUND } from './materials.js';
+export { GROUND };
 export const GROUND_LAYER = 0.004;  // this much of a new kind landed on a cell (all at once or bit by bit) covers it
 const GROUND_SEED = 7;              // the starting patches are the same every fresh fill
 const rad = (d) => Math.tan(d * Math.PI / 180);
@@ -107,15 +56,15 @@ const G_ERODE = Float32Array.from(GROUND, (g) => g.erode);
 //   lump  how lumpy a fresh dump of it lands (clods of soil and clay, nearly none for dry sand)
 //   slump how often a big slide pulls a whole chunk of the flank down with it, leaving a scoop and a lobe at the foot
 //                 sand  soil gravel clay  snow  mud  rock  red   grass
-const G_COH   = [   2,   6,  1.2,  20,  12,   3,   4,   4,    6 ];
-const G_CHUNK = [ 0.42, 0.5, 0.42, 0.85, 0.7, 0.5, 0.5, 0.5, 0.5 ];
-const G_ROLL  = [   0,   0,  0.38,   0,   0,   0,  0.3, 0.3,   0 ];
+const G_COH   = GROUND.map((g) => g.coh);
+const G_CHUNK = GROUND.map((g) => g.chunk);
+const G_ROLL  = GROUND.map((g) => g.roll);
 // seep  how easily water soaks through a wall of it, from a pond to lower ground beyond (sand and gravel leak, clay
 //       and rock hold). Water seeping out at the far foot washes a little of it away (piping), so a leaky dam slowly
 //       slumps and breaks, while a rock or clay dam stays put.
-const G_SEEP  = [   1,  0.3,   3,  0.02, 0.3, 0.05,  0,   0,  0.3 ];
-const G_SLUMP = [ 0.006, 0.025, 0.003, 0.04, 0.03, 0.03,  0,   0,  0.02 ];   // chance a big slide takes a chunk of the flank with it
-const G_LUMP  = [ 0.4,  1,   0.5,  1.25, 1.1, 0.7, 0.7, 0.7,  1 ];
+const G_SEEP  = GROUND.map((g) => g.seep);
+const G_SLUMP = GROUND.map((g) => g.slump);   // chance a big slide takes a chunk of the flank with it
+const G_LUMP  = GROUND.map((g) => g.lump);
 const JIT_MIN = 0.65, JIT_SPAN = 0.6;   // resting angles vary 0.65x to 1.25x over the ground's patches and lumps
 
 // resting slope (tan) of ground g at moisture m under water depth w
@@ -200,6 +149,10 @@ const RIVER_RATE = 0.075;  // the preserve's river, lake and pond refill a trenc
 // line, and fading out over RIVER_FADE into the pond it starts from and the lake it runs into
 const RIVER_Q = 0.9, RIVER_UMAX = 1.8, RIVER_REACH = 3.4, RIVER_FADE = 5, RIVER_BIN = 0.5;
 const POOL_MAX = 1.0;      // the highest the river backs up above its level
+// the preserve's live river (setRiver with live: see stepSprings): where its water comes into the window and where it
+// runs out. SPRING_R: how far round its middle the water comes in (no wider than its channel); OUT_RATE: how fast the
+// water above the river's own level drains away where it runs out (depth per paced second: freely)
+const SPRING_R = 2.2, OUT_RATE = 1.2;
 const BEACH_DROP = 0.25;   // the sea's surface sits this far below a fresh sandbox's sand
 const BEACH_W = 4.2;       // the cove reaches this far out from the wall at its middle...
 const BEACH_L = 12.5;      // ...and this far along the wall each way from the middle
@@ -313,6 +266,7 @@ export class Sand {
     this.slideN = 0;
     this.slumpQ = new Float32Array(4 * 3); this.slumpN = 0;
     this.seeped = 0;                       // water that has soaked through walls so far (for tests)   // slumps found by settle, done after its sweep
+    this.dryMul = 1;                       // weather hook (weather.js): how many times faster wet ground dries (a sunny spell)
   }
 
   idx(i, j) { return j * this.n + i; }
@@ -734,6 +688,143 @@ export class Sand {
     return moved;
   }
 
+  // A blade pushing sand (the bulldozer). It really moves the sand and keeps every grain of it: each frame the cutting
+  // edge sweeps a thin strip, takes everything above cutY there, and lays it back down at once in front of the blade,
+  // heaviest right against it and thinning out ahead. So the heap (the berm) is real sand in the heightfield that
+  // grows as the blade cuts, rides along in front of it (the edge reaches it again and throws it on ahead) and is left
+  // as a pile where the push ends. Some of it rolls off the blade's ends into low ridges beside the cut (windrows), more
+  // the fuller the blade is, and once the heap stands higher than the blade (hMax) the extra spills over the top onto
+  // the cut behind. The heap's flanks and front then slump to their angle of repose in settle like any other sand, and
+  // hollows in front of the blade fill with the heap's sand up to cutY (the edge only takes what is above cutY).
+  //   st      the push's own state: {} at the start of each push, kept between frames (where the edge was last frame,
+  //           how high the heap stands against the blade)
+  //   cx, cz  the middle of the cutting edge; fx, fz: the way the blade is going (unit); halfW: half its width
+  //   cutY    the height it cuts to; hMax: how high the heap can stand against the blade before it spills over
+  //   out     (optional) what happened this frame: got (sand cut), face (the heap's height against the blade, above
+  //           cutY), fwd / side / top (where the cut sand went), moist, mat
+  // Only a small box round the blade is looked at (about 40 x 40 cells), so it costs next to nothing.
+  bladePush(st, cx, cz, fx, fz, halfW, cutY, hMax, out = null) {
+    const n = this.n, dx = this.dx, H = this.h, M = this.m, pk = this.pack, rock = this.rock;
+    const rx = fz, rz = -fx;
+    if (out) { out.got = 0; out.face = st.face || 0; out.fwd = 0; out.side = 0; out.top = 0; out.moist = 0; out.mat = -1; }
+    if (st.px === undefined) { st.px = cx; st.pz = cz; st.fx = fx; st.fz = fz; st.face = 0; return 0; }
+    // the strip between the blade and the tracks: anything above cutY there is taken every frame (sand that slumps
+    // back off the heap can't get past the blade; settle alone would let it run back under it)
+    const BAND = 0.7;
+    const BACK = 1.35, TOP0 = 0.85;   // spill over the top lands between these distances behind the edge
+    const SIDE = 0.45;   // spill off the ends lands this far out past them
+    const LMAX = 1.3, TANR = 0.62;   // the heap reaches ahead to its height over its slope, at most LMAX
+    const L = Math.min(LMAX, Math.max(3 * dx, st.face / TANR + 2 * dx));
+    const reach = halfW + SIDE + dx;
+    let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+    for (let q = 0; q < 2; q++) {
+      const ax = q ? st.px : cx, az = q ? st.pz : cz;
+      for (let e = 0; e < 4; e++) {
+        const a = e & 1 ? L : -BACK, l = e & 2 ? reach : -reach;
+        const x = ax + fx * a + rx * l, z = az + fz * a + rz * l;
+        if (x < x0) x0 = x; if (x > x1) x1 = x; if (z < z0) z0 = z; if (z > z1) z1 = z;
+      }
+    }
+    const half = this.size / 2;
+    const i0 = Math.max(0, Math.floor((x0 - this.ox + half) / dx - 0.5)), i1 = Math.min(n - 1, Math.ceil((x1 - this.ox + half) / dx - 0.5));
+    const j0 = Math.max(0, Math.floor((z0 - this.oz + half) / dx - 0.5)), j1 = Math.min(n - 1, Math.ceil((z1 - this.oz + half) / dx - 0.5));
+    const done = () => { st.px = cx; st.pz = cz; st.fx = fx; st.fz = fz; };
+    if (i0 > i1 || j0 > j1) { done(); return 0; }
+    const CAP = 8192;
+    const ks = this._bk || (this._bk = new Int32Array(CAP)), ws = this._bw || (this._bw = new Float32Array(CAP)), ty = this._bt || (this._bt = new Uint8Array(CAP));
+    const sw = this._bs || (this._bs = new Float64Array(4));   // weight in front, off the right end, off the left end, over the top
+    sw.fill(0);
+    const gs = this._gs;
+    gs.fill(0);
+    let nc = 0, got = 0, mo = 0, hf = 0, nf = 0, vol = 0;
+    const adv = Math.max(0, (cx - st.px) * fx + (cz - st.pz) * fz);   // how far the edge went on this frame
+    for (let j = j0; j <= j1; j++) {
+      const z = (j + 0.5) * dx - half + this.oz, ez = z - cz;
+      for (let i = i0; i <= i1; i++) {
+        const x = (i + 0.5) * dx - half + this.ox, ex = x - cx;
+        const l = ex * rx + ez * rz, al = l < 0 ? -l : l;
+        if (al > reach) continue;
+        const a = ex * fx + ez * fz, k = j * n + i;
+        let t = -1, w = 0;
+        if (al <= halfW) {
+          if (a <= 0) {
+            if (a < -BACK) continue;
+            // swept by the edge this frame (it was in front of it last frame), or right under it: cut to cutY
+            if (a > -BAND || (x - st.px) * st.fx + (z - st.pz) * st.fz > 0) {
+              const hk = H[k];
+              if (hk > cutY + 1e-5) {
+                let take = hk - cutY, hard = 0;
+                // the preserve's rock: a blade only scrapes a little off it; poured rock is chunky and slow
+                if (rock !== null && cutY < rock[k]) {
+                  const soft = Math.max(0, hk - rock[k]);
+                  hard = (take - soft) * ROCK_CUT * 0.15;
+                  take = soft + hard;
+                } else if (rock === null && (this.mat[k] === 6 || this.mat[k] === 7)) take *= 0.4;
+                if (take > 0) {
+                  H[k] = hk - take;
+                  got += take; mo += take * M[k];
+                  if (hard > 0) { gs[2] += hard; this.biteKinds(k, take - hard, gs); } else this.biteKinds(k, take, gs);
+                  this.lose(k, take);
+                  pk[k] = 0;
+                }
+              }
+              continue;
+            }
+            if (a <= -TOP0 && al <= halfW * 0.85) { t = 3; w = 1; }
+          } else {
+            if (a <= 2.2 * dx) { hf += H[k] - cutY; nf++; }
+            if (a <= L) {
+              t = 0; w = (1 - a / L) * (al > halfW - 0.3 ? 0.55 : 1) + 0.04;
+              if (H[k] > cutY) vol += H[k] - cutY;
+            }
+          }
+        } else if (a >= -0.3 && a <= L * 0.6 + 0.15) { t = l > 0 ? 1 : 2; w = 1 - (al - halfW) / (SIDE + dx); }
+        if (t < 0 || nc >= CAP) continue;
+        ks[nc] = k; ws[nc] = w; ty[nc] = t; sw[t] += w; nc++;
+      }
+    }
+    // how high the heap stands against the blade (smoothed: the strip measured moves on cell by cell)
+    const face = Math.max(0, nf ? hf / nf : 0);
+    st.face += (face - st.face) * 0.35;
+    done();
+    if (got <= 0) { if (out) out.face = st.face; return 0; }
+    let km = 0;
+    for (let q = 1; q < gs.length; q++) if (gs[q] > gs[km]) km = q;
+    const moist = mo / got;
+    // where the cut sand goes: mostly back in front (most of what the edge takes is the heap itself, thrown on ahead
+    // again). Off the ends: a share of the heap for each bit of ground covered, more as the blade fills. Over the top:
+    // once the heap stands higher than the blade, a share of what it holds beyond what the blade can hold.
+    const fill = st.face / Math.max(0.05, hMax);
+    const room = 2 * halfW * 0.5 * hMax * hMax / TANR / (dx * dx);   // the heap a full blade holds (cell-height units)
+    let side = Math.min(got * 0.6, vol * adv * (0.04 + 0.3 * Math.max(0, fill - 0.5)));
+    let top = fill > 1 ? Math.min(got * 0.6 - side, Math.max(0, vol - room) * 0.12 + vol * adv * (fill - 1)) : 0;
+    if (top < 0) top = 0;
+    if (!sw[3]) top = 0;
+    if (!sw[1] && !sw[2]) side = 0;
+    const fwd = got - side - top;
+    const share = this._bq || (this._bq = new Float64Array(4));
+    share[0] = sw[0] > 0 ? fwd / sw[0] : 0;
+    const sR = sw[1] > 0 ? (sw[2] > 0 ? side * 0.5 : side) : 0, sL = side - sR;
+    share[1] = sw[1] > 0 ? sR / sw[1] : 0; share[2] = sw[2] > 0 ? sL / sw[2] : 0;
+    share[3] = sw[3] > 0 ? top / sw[3] : 0;
+    const put = (k, a) => {
+      const h0 = H[k];
+      M[k] = (M[k] * h0 + moist * a) / Math.max(1e-6, h0 + a);
+      H[k] = h0 + a;
+      this.cover(k, km, a);
+      pk[k] = 0;
+    };
+    for (let q = 0; q < nc; q++) { const a = share[ty[q]] * ws[q]; if (a > 0) put(ks[q], a); }
+    if (!(sw[0] > 0) && fwd > 0) {
+      // nothing in front inside the box (pushing out at its edge): the sand stays against the blade's nearest cell
+      const [fi, fj] = this.toCell(cx + fx * dx, cz + fz * dx);
+      put(Math.min(n - 1, Math.max(0, Math.round(fj))) * n + Math.min(n - 1, Math.max(0, Math.round(fi))), fwd);
+    }
+    this.wakeCells(i0, j0, i1, j1);
+    if (out) { out.got = got; out.face = st.face; out.fwd = fwd; out.side = side; out.top = top; out.moist = moist; out.mat = km; }
+    return got;
+  }
+
   // A fingertip poke: a little dimple with a rim.
   poke(x, z, r) {
     const mo = { v: 0 };
@@ -886,6 +977,7 @@ export class Sand {
 
   step(dt) {
     this.frame++;
+    if (this.springs) this.stepSprings(dt * WATER_PACE);   // the preserve's live river (see setRiver)
     if (this.waterOn) this.stepWater(dt * WATER_PACE);
     if (this.frame % SEEP_EVERY === 0) this.seep(dt * WATER_PACE * SEEP_EVERY);
     this.stepMoisture(dt);
@@ -1347,7 +1439,8 @@ export class Sand {
               soaked = true; soakSum += soak;
             }
             const dr = G_DRAIN[gk];
-            if (dr > 0 && wk > 0 && h[k] > sea) { const s2 = Math.min(wk, dr * pf * dt); wk -= s2; this.soaked += s2; soakSum += s2; }
+            // (not under the river either, shore 254: the ground there is full, the river runs on over it)
+            if (dr > 0 && wk > 0 && h[k] > sea && shore[k] < 254) { const s2 = Math.min(wk, dr * pf * dt); wk -= s2; this.soaked += s2; soakSum += s2; }
           }
           // puddles stay; only a paper-thin film dries up, so slopes don't glisten forever
           if (wk < 0.0025) { const f = Math.min(wk, film); wk -= f; this.dried += f; }
@@ -1466,11 +1559,71 @@ export class Sand {
 
   // The preserve's river in the window (preserve.js, after every slide): { sx, sz } where it comes in (or its spring),
   // { ex, ez } where it goes out (or the lake), world units; null when the window holds no river.
+  // A live river (r.live, the preserve's river from its spring): its water runs for real here. r.src lists where it
+  // comes in ({ x, z, q: its flow in cubic units a paced second, ws: its water's surface there }: the spring, and
+  // where it runs in over the window's edge), r.sink where it runs out over the edge ({ x, z, ws }); stepSprings does
+  // the rest. A dam then simply holds the river back: the water pools behind it as it keeps coming in.
   setRiver(r) {
     this.river = r;
     this.pushN = 0;
     if (this.riverMark) this.riverMark.fill(0);
     this.riverCurrent(r && r.pts ? r.pts : null);
+    this.springs = null;
+    if (!r || !r.live) return;
+    // the cells of each way in and out: the channel's cells round it (below its water), else any round it
+    const n = this.n, h = this.h, cells = (p, rad, below) => {
+      const [ci, cj] = this.toCell(p.x, p.z), rc = rad / this.dx, all = [], low = [];
+      for (let j = Math.max(0, Math.floor(cj - rc)); j <= Math.min(n - 1, Math.ceil(cj + rc)); j++)
+        for (let i = Math.max(0, Math.floor(ci - rc)); i <= Math.min(n - 1, Math.ceil(ci + rc)); i++) {
+          if ((i - ci) * (i - ci) + (j - cj) * (j - cj) > rc * rc) continue;
+          all.push(j * n + i);
+          if (h[j * n + i] < below) low.push(j * n + i);
+        }
+      return Int32Array.from(low.length >= 6 ? low : all);
+    };
+    const src = (r.src || []).map((p) => ({ q: p.q, top: p.ws + POOL_MAX, k: cells(p, Math.min(SPRING_R, p.r || SPRING_R), p.ws - 0.02) }));
+    const sink = (r.sink || []).map((p) => ({ ws: p.ws, k: cells(p, (p.r || SPRING_R) + 1.5, p.ws + 0.3) }));
+    if (src.length || sink.length) this.springs = { src, sink };
+  }
+
+  // The live river's water in and out (every frame while the window holds it; dt in paced seconds). Each way in
+  // pours its flow evenly over its cells, but only into those whose water stands below the top (its own surface and
+  // POOL_MAX: a river dammed up rises behind the dam until it spills over, or stops coming in at the top). Where the
+  // river runs out over the window's edge, the water standing above its own level there drains away freely, with the
+  // ground it carries, as if it ran on (the next stretch of the river, outside the window).
+  stepSprings(dt) {
+    const S = this.springs, h = this.h, w = this.w, sed = this.sed, n = this.n, nb = this.nb, B = BLOCK;
+    const wakeAt = (k) => { const b = (((k / n) | 0) / B | 0) * nb + ((k % n) / B | 0); this.wake[b] = W_WAKE; this.wetBlock[b] = 1; this.wdirty[b] = 1; };
+    let added = 0, taken = 0;
+    for (const s of S.src) {
+      const K = s.k;
+      let cnt = 0;
+      for (let q = 0; q < K.length; q++) if (h[K[q]] + w[K[q]] < s.top) cnt++;
+      if (!cnt) continue;
+      const a = s.q * dt / cnt;   // (q: cells x depth a paced second, like PUSH_MAX)
+      for (let q = 0; q < K.length; q++) {
+        const k = K[q];
+        if (h[k] + w[k] >= s.top) continue;
+        w[k] += a; added += a;
+        if (q % 7 === 0) wakeAt(k);
+      }
+    }
+    for (const s of S.sink) {
+      const K = s.k, lim = OUT_RATE * dt;
+      for (let q = 0; q < K.length; q++) {
+        const k = K[q], wk = w[k];
+        if (wk <= 0) continue;
+        let a = h[k] + wk - s.ws;
+        if (a <= 0) continue;
+        if (a > lim) a = lim;
+        if (a > wk) a = wk;
+        if (sed[k] > 0) sed[k] *= (wk - a) / wk;   // what it carries goes on with it
+        w[k] = wk - a; taken += a;
+        if (q % 7 === 0) wakeAt(k);
+      }
+    }
+    if (added > 0) { this.seaIn += added; this.waterTotal += added; this.waterOn = true; }
+    if (taken > 0) { this.seaOut += taken; this.waterTotal -= taken; this.waterOn = true; }
   }
 
   // The current drawn along the river (r.pts: its whole course in world units, spring first). The sim holds the
@@ -1555,7 +1708,7 @@ export class Sand {
     const mark = this.riverMark, Q = this.riverQ;
     mark.fill(0);
     this.pushN = 0;
-    if (R === null || L <= 0) return;
+    if (R === null || L <= 0 || R.live) return;   // (a live river's water really comes in: stepSprings)
     const top = L + POOL_TOL;
     // flood from the river's wet cells within RIVER_SEED of (x, z), over wet neighbours (low ones only, for the way out)
     const flood = (x, z, v, low) => {
@@ -1681,7 +1834,7 @@ export class Sand {
     const bj = this.frame % nb;
     const visit = Math.floor(this.frame / nb);
     const el = dt * nb; // time since this row was last visited
-    const dry = 0.0007 * el; // soaked sand stays wet for about twenty minutes, like a real sandbox
+    const dry = 0.0007 * el * this.dryMul; // soaked sand stays wet for about twenty minutes, like a real sandbox (weather hook: dryMul, faster in a sunny spell)
     const j0 = bj * B, j1 = Math.min(n, j0 + B);
     this.soakResting(bj, el * WATER_PACE);
     let total = 0;

@@ -583,6 +583,15 @@ export class TowerCrane {
     }
     T.dx = x; T.dz = z;
   }
+  // for the mouse cursor (input.js): over (x, z), 'hook' when there is something there the hook can pick up, 'far'
+  // when the hook can't reach it, otherwise null (a tap there only swings the hook over, or sets down what it holds)
+  hookHint(x, z) {
+    const p = this.root.position, d = Math.hypot(x - p.x, z - p.z);
+    if (d > R_MAX + 0.8) return 'far';
+    if (this.holding() || !this.props || !this.props.hookable) return null;
+    const t = this.props.hookable(x, z, HOOK_R);
+    return t && Math.hypot(t.x - p.x, t.z - p.z) < R_MAX + 0.8 ? 'hook' : null;
+  }
   // the nearest point the hook can reach
   reachable(x, z) {
     const p = this.root.position, dx = x - p.x, dz = z - p.z, d = Math.hypot(dx, dz);

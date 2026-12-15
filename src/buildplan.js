@@ -21,243 +21,18 @@
 import * as THREE from 'three';
 import { Region, CELL } from './region.js';
 
-export const SAND = 0, SOIL = 1, GRAVEL = 2, CLAY = 3;
+import { SAND, SOIL, GRAVEL, CLAY, Z, TAU, clamp, sstep, mix, bump, plain } from './scenes/kit.js';
+import { ALL } from './scenes/index.js';
+export { SAND, SOIL, GRAVEL, CLAY, Z };
 const AX = Math.SQRT1_2, AZ = -Math.SQRT1_2;   // screen right, on the ground (as in main.js)
 const BX = Math.SQRT1_2, BZ = Math.SQRT1_2;    // screen down, on the ground
 const MARGIN = 2.2;
-const TAU = Math.PI * 2;
-const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
-const sstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
-const mix = (a, b, t) => a + (b - a) * t;
-const bump = (x) => (x > -1 && x < 1 ? (1 - x * x) * (1 - x * x) : 0);
 export const TOL = 0.1;   // a work-area cell this much too high (or too low) needs digging (or filling)
-
-// the zones a scene cell can belong to (0: none)
-export const Z = { lake: 1, rim: 2, heap: 3, road: 4, shoulder: 5, hill: 6, path: 7, borrow: 8, pond: 9, lip: 10,
-  stream: 11, spring: 12, meadow: 13, keep: 14, tower: 15, moat: 16, ramp: 17, pit: 18 };
-
-function plain(o) { o.S = 0; o.mode = 0; o.f = 1; o.z = 0; o.g = -1; o.u = -1; o.t = 0; o.m = -1; o.W = -Infinity; }
 
 // ------------------------------------------------------------------ the scenes (work versions)
 // make(ra, rb, rnd) -> { cell(a, b, o), props: [[kind, a, b]], trees, spring, rings }
-const SCENES = {
-  // a bowl with a clay bottom, a sandy rim round it, the dug sand heaped up behind it, rocks and a log on the shore
-  lake(ra, rb, rnd) {
-    const la = ra * 0.42, lb = rb * 0.4, D = clamp(0.11 * Math.min(la, lb), 0.36, 0.5);
-    const p1 = rnd() * TAU, p2 = rnd() * TAU;
-    const shore = (th) => 1 + 0.07 * Math.sin(3 * th + p1) + 0.04 * Math.sin(5 * th + p2);
-    const WL = -0.12;
-    const hb = -lb * 1.62, hr = clamp(0.2 * Math.min(ra, rb), 1.3, 2.0);   // the heap of dug sand, up the screen
-    const at = (q, th) => [Math.cos(th) * la * q, Math.sin(th) * lb * q];
-    const th0 = Math.PI * 0.3 + rnd() * 0.8;   // the rocks on the near side of the shore
-    const props = [['rock', ...at(1.3 * shore(th0), th0)], ['log', ...at(1.36 * shore(th0 + 1.1), th0 + 1.1)], ['rock2', ...at(1.3 * shore(th0 - 1.2), th0 - 1.2)]];
-    return {
-      props,
-      ring: (q) => { const out = []; for (let k = 0; k < 6; k++) { const th = k / 6 * TAU + p1; out.push(at(q * shore(th), th)); } return out; },
-      cell(a, b, o) {
-        plain(o);
-        const th = Math.atan2(b / lb, a / la);
-        const q = Math.hypot(a / la, b / lb) / shore(th);
-        if (q < 1.38) {
-          o.mode = 1; o.f = sstep(1.38, 1.12, q); o.z = q < 1 ? Z.lake : Z.rim;
-          if (q < 1) { const s = 1 - q * q; o.S = -D * s * (0.75 + 0.25 * s); }
-          o.S += 0.2 * bump((q - 1.15) / 0.3);
-          o.g = SAND; o.u = SAND; o.m = 0.08;
-          if (q < 0.93) { o.g = CLAY; o.u = SAND; o.t = 0.2; o.m = 1; }
-          else if (q < 1.25) o.m = 0.45 * sstep(1.25, 0.95, q);
-          if (q < 1.02 && o.S < WL) o.W = WL;
-          return;
-        }
-        const qh = Math.hypot(a, b - hb) / hr;
-        if (qh < 1) { o.mode = 2; o.z = Z.heap; o.S = 0.75 * (1 - qh * qh) ** 1.3; }
-      },
-    };
-  },
-
-  // a curving road across the view, a little raised: gravel on top, soil shoulders
-  road(ra, rb, rnd) {
-    const amp = rb * (0.18 + 0.1 * rnd()) * (rnd() < 0.5 ? -1 : 1), ph = (rnd() - 0.5) * 1.2, fr = Math.PI * 0.85 / ra;
-    const HW = 1.1, SW = 0.7, LIFT = 0.12, A0 = -ra * 0.9, A1 = ra * 0.9;
-    const mid = (a) => amp * Math.sin(fr * a + ph);
-    return {
-      props: [['pebble', -ra * 0.5, 0], ['rock', ra * 0.45, 0]].map(([k, a]) => [k, a, mid(a) + (HW + SW + 0.9) * (a < 0 ? 1 : -1)]),
-      line: (n) => { const out = []; for (let k = 0; k <= n; k++) { const a = A0 + (A1 - A0) * k / n; out.push([a, mid(a)]); } return out; },
-      cell(a, b, o) {
-        plain(o);
-        if (a < A0 - 0.5 || a > A1 + 0.5) return;
-        const bc = mid(a), sl = amp * fr * Math.cos(fr * a + ph);
-        const d = Math.abs(b - bc) / Math.sqrt(1 + sl * sl);   // distance across the road
-        if (d > HW + SW + 0.35) return;
-        const end = sstep(A0 - 0.5, A0 + 0.6, a) * sstep(A1 + 0.5, A1 - 0.6, a);
-        o.mode = 2; o.S = LIFT * sstep(HW + SW, HW + 0.05, d) * end; o.m = 0.1;
-        if (d < HW) { o.z = Z.road; o.g = GRAVEL; o.u = SOIL; o.t = 0.22; } else { o.z = Z.shoulder; o.g = SOIL; o.u = SOIL; }
-      },
-    };
-  },
-
-  // a soil hill with a gravel path winding up it, the sand for it dug from a shallow pit beside it
-  hill(ra, rb, rnd) {
-    const side = rnd() < 0.5 ? 1 : -1;
-    const R = clamp(Math.min(0.38 * Math.min(ra, rb), 0.32 * ra), 2.4, 3.6), Hm = clamp(0.28 * R, 0.7, 1.0);
-    const hx = side * (ra - R - 0.6) * 0.92, hz = 0;
-    const H = (r) => (r < R ? Hm * 0.5 * (1 + Math.cos(Math.PI * r / R)) : 0);
-    const vol = Hm * Math.PI * R * R * (0.5 - 2 / (Math.PI * Math.PI));
-    // the pit: an ellipse on the other side, about as much sand as the hill needs
-    const pa = clamp(0.3 * ra, 1.8, 3.2), pb = clamp(Math.sqrt(vol / 0.33 / Math.PI) ** 2 / pa, 2, 0.8 * rb), PD = clamp(vol / (0.5 * Math.PI * pa * pb), 0.35, 0.8);
-    const px = -side * (ra - pa - 0.4) * 0.9, pz = 0;
-    const turns = 1.1, TH = TAU * turns, th0 = rnd() * TAU, dir = rnd() < 0.5 ? 1 : -1;
-    const r0 = R * 0.92, r1 = R * 0.3, PW = 0.55;
-    const props = [];
-    for (let n = 0; n < 3; n++) { const t = th0 + dir * (n * 2.1 + 0.4); props.push([n === 1 ? 'boulder2' : 'rock', hx + Math.cos(t) * (R + 0.9), hz + Math.sin(t) * (R + 0.9)]); }
-    return {
-      props, hill: { x: hx, z: hz, R },
-      spiral: (step) => {   // points up the path, from its foot
-        const out = [];
-        for (let t = 0; t <= TH; t += step / Math.max(1, r0 - (r0 - r1) * t / TH)) { const r = r0 - (r0 - r1) * t / TH, th = th0 + dir * t; out.push([hx + Math.cos(th) * r, hz + Math.sin(th) * r]); }
-        return out;
-      },
-      cell(a, b, o) {
-        plain(o);
-        const qa = a - hx, qb = b - hz, r = Math.hypot(qa, qb);
-        if (r < R + 0.4) {
-          o.mode = 2; o.z = Z.hill;
-          let S = H(r);
-          if (r < R * 0.82) { o.g = SOIL; o.u = SOIL; o.m = 0.3; }
-          const rel = ((dir * (Math.atan2(qb, qa) - th0)) % TAU + TAU) % TAU;
-          let best = 1e9, rs = 0;
-          for (let k = 0; k < 2; k++) {
-            const t = rel + k * TAU;
-            if (t > TH) break;
-            const rr = r0 - (r0 - r1) * t / TH, dd = Math.abs(r - rr);
-            if (dd < best) { best = dd; rs = rr; }
-          }
-          const f = sstep(PW + 0.3, PW, best);
-          if (f > 0) S = mix(S, H(rs) + 0.02, f);
-          if (f > 0.5) { o.z = Z.path; o.g = GRAVEL; o.u = SOIL; o.t = 0.18; o.m = 0.15; }
-          o.S = S;
-          return;
-        }
-        const q = Math.hypot((a - px) / pa, (b - pz) / pb);
-        if (q < 1.1) { o.mode = 2; o.z = Z.borrow; o.S = -PD * Math.max(0, 1 - q * q) * sstep(1.1, 0.95, q); }
-      },
-    };
-  },
-
-  // a pond with a sandy bank, a stream dug down to it from a little spring, a soil meadow, rocks, sticks and trees
-  nature(ra, rb, rnd) {
-    const flip = rnd() < 0.5 ? 1 : -1;
-    const Ps = [0.6 * ra * flip, -0.55 * rb], Pp = [-0.48 * ra * flip, 0.36 * rb];
-    const rp = clamp(0.25 * Math.min(ra, rb), 1.5, 2.5);
-    let Dx = Ps[0] - Pp[0], Dz = Ps[1] - Pp[1];
-    const dl = Math.hypot(Dx, Dz); Dx /= dl; Dz /= dl;
-    const Pe = [Pp[0] + Dx * rp * 0.5, Pp[1] + Dz * rp * 0.5];
-    const L = Math.hypot(Pe[0] - Ps[0], Pe[1] - Ps[1]), ux = (Pe[0] - Ps[0]) / L, uz = (Pe[1] - Ps[1]) / L, nx = -uz, nz = ux;
-    const A = Math.min(1.3, 0.1 * L), WL = -0.12, CW = 0.42;
-    const NP = 48, path = new Float32Array(NP * 2);
-    for (let q = 0; q < NP; q++) {
-      const s = q / (NP - 1), off = A * Math.sin(TAU * 1.2 * s) * (1 - 0.6 * s) * Math.sin(Math.PI * Math.min(1, s * 3));
-      path[q * 2] = Ps[0] + ux * L * s + nx * off; path[q * 2 + 1] = Ps[1] + uz * L * s + nz * off;
-    }
-    const near = (a, b) => {
-      let bd = 1e9, bs = 0;
-      for (let q = 0; q < NP; q++) { const d = (a - path[q * 2]) ** 2 + (b - path[q * 2 + 1]) ** 2; if (d < bd) { bd = d; bs = q; } }
-      return [Math.sqrt(bd), bs / (NP - 1)];
-    };
-    const trees = [];
-    for (let tries = 0; tries < 60 && trees.length < 5; tries++) {
-      const t = rnd() * TAU, q = 0.6 + rnd() * 0.28, a = Math.cos(t) * ra * q, b = Math.sin(t) * rb * q;
-      if (near(a, b)[0] < 1.8 || Math.hypot(a - Pp[0], b - Pp[1]) < rp + 1.8 || Math.hypot(a - Ps[0], b - Ps[1]) < 1.6) continue;
-      if (trees.some(([, x, z]) => Math.hypot(x - a, z - b) < 2.2)) continue;
-      trees.push([trees.length < 2 ? 'tree' : 'bush', a, b, 0.75 + rnd() * 0.3]);
-    }
-    const along = (s, side) => { const q = Math.round(s * (NP - 1)); return [path[q * 2] + nx * side, path[q * 2 + 1] + nz * side]; };
-    const props = [['rock', ...along(0.3, 1.1)], ['stick', ...along(0.6, -1.4)], ['log', Pp[0] - Dx * 0.2 + nx * (rp + 1.1), Pp[1] - Dz * 0.2 + nz * (rp + 1.1)]];
-    return {
-      props, trees,
-      spring: { a: Ps[0], b: Ps[1], rate: 2.4, secs: 50 },
-      cell(a, b, o) {
-        plain(o);
-        const qp = Math.hypot(a - Pp[0], b - Pp[1]) / rp;
-        if (qp < 1.5) {
-          o.mode = 1; o.f = sstep(1.5, 1.25, qp); o.z = qp < 1 ? Z.pond : Z.lip;
-          o.S = 0.12 * bump((qp - 1.15) / 0.3);
-          if (qp < 1) { const t = 1 - qp * qp; o.S = Math.min(o.S, -0.58 * t * (0.7 + 0.3 * t)); }
-          if (qp < 0.95) { o.g = CLAY; o.u = SOIL; o.t = 0.15; o.m = 1; } else { o.g = SAND; o.u = SOIL; o.t = 0.12; o.m = 0.35; }
-          if (qp < 1.02 && o.S < WL) o.W = WL;
-          return;
-        }
-        const qs = Math.hypot(a - Ps[0], b - Ps[1]) / 0.7;
-        if (qs < 1.2) { o.mode = 2; o.z = Z.spring; o.S = -0.3 * bump(qs / 1.2); o.g = CLAY; o.u = SOIL; o.t = 0.12; o.m = 1; return; }
-        const [d, s] = near(a, b);
-        if (d < CW + 0.45) {
-          o.mode = 2; o.z = Z.stream;
-          o.S = -(0.26 + 0.12 * s) * Math.max(0, 1 - (d / (CW + 0.45)) ** 2);
-          o.g = d < CW + 0.1 ? CLAY : SOIL; o.u = SOIL; o.t = 0.12; o.m = 0.8;
-          return;
-        }
-        // the meadow: soil, laid where the grader passes (its height stays as it is)
-        if (Math.hypot(a / ra, b / rb) < 0.78 && d > CW + 1.2 && qp > 1.9 && qs > 2) { o.z = Z.meadow; o.g = SOIL; o.u = SOIL; o.m = 0.3; }
-      },
-    };
-  },
-
-  // a damp sand castle (a keep and four towers) inside a round moat of water
-  castle(ra, rb, rnd) {
-    const K = clamp(0.17 * Math.min(ra, rb), 1.1, 1.5), HK = 0.5, TR = 0.52, HT = HK + 0.28;
-    const MI = K * Math.SQRT2 + TR + 0.65, MO = MI + 1.0, WL = -0.1;
-    const corner = (a, b) => Math.min(Math.hypot(Math.abs(a) - K, Math.abs(b) - K), 9);
-    return {
-      props: [['pebble', -MO - 0.9, MO * 0.4], ['stick', MO * 0.6, MO + 0.9]],
-      towers: [[K, K], [-K, K], [K, -K], [-K, -K]],
-      cell(a, b, o) {
-        plain(o);
-        const ax = Math.abs(a), bz = Math.abs(b), e = Math.max(ax, bz), e4 = Math.hypot(a, b);
-        if (e4 > MO + 1.0) return;
-        o.mode = 1; o.f = sstep(MO + 1.0, MO + 0.5, e4); o.g = SAND; o.u = SAND; o.m = 0.6;
-        let S = 0;
-        if (e < K + 0.45) { o.z = Z.keep; S = HK * sstep(K + 0.45, K, e); if (e < K && e > K - 0.32) S += 0.16 * (Math.sin((ax > bz ? b : a) * Math.PI / 0.5) > 0 ? 1 : 0); else if (e <= K - 0.32) S = HK - 0.1; }
-        const tc = corner(a, b);
-        if (tc < TR + 0.4) { o.z = Z.tower; S = Math.max(S, tc < TR - 0.25 ? HT - 0.08 : HT * sstep(TR + 0.4, TR, tc)); }
-        if (e4 > MI - 0.4 && e4 < MO + 0.5) { o.z = Z.moat; S = Math.min(S, -0.42 * bump((e4 - (MI + MO) / 2) / ((MO - MI) / 2 + 0.4))); }
-        if (S < WL && e4 > MI - 0.6 && e4 < MO + 0.6) { o.W = WL; o.m = 1; }
-        o.S = S;
-      },
-    };
-  },
-
-  // a quarry: a pit stepped down in terraces, a ramp to the bottom, clay and a puddle at the bottom, the dug stone heaped
-  quarry(ra, rb, rnd) {
-    const pa = ra * 0.42, pb = rb * 0.4, side = rnd() < 0.5 ? 1 : -1, STEP = 0.24;
-    const hx = -side * ra * 0.74, hz = -rb * 0.56, hr = clamp(0.22 * Math.min(ra, rb), 1.4, 2.2);
-    return {
-      props: [['boulder', -side * pa * 0.25, pb * 0.15], ['rock2', side * pa * 0.1, -pb * 0.3], ['rock', -side * pa * 0.55, pb * 0.55]],
-      cell(a, b, o) {
-        plain(o);
-        const qh = Math.hypot(a - hx, b - hz) / hr;
-        if (qh < 1) { o.mode = 2; o.z = Z.heap; o.S = 1.0 * (1 - qh * qh) ** 1.3; o.g = GRAVEL; o.u = GRAVEL; o.m = 0.1; return; }
-        const q = Math.hypot(a / pa, b / pb);
-        const rx = side * a, rz = b - pb * 0.05;
-        const onRamp = Math.abs(rz) < 0.95 && rx > pa * 0.2 && rx < pa * 1.12;
-        if (q > 1.15 && !onRamp) return;
-        o.mode = 1; o.f = onRamp ? 1 : sstep(1.15, 1.0, q); o.z = Z.pit; o.g = SOIL; o.u = SAND; o.t = 0.3; o.m = 0.2;
-        let S = 0;
-        if (q < 1) {
-          const x = (1 - q) * 4, level = Math.min(3, Math.floor(x));
-          S = -STEP * (level + (level < 3 ? sstep(0.5, 1, x - level) : 0));
-          o.g = level >= 2 ? CLAY : GRAVEL; o.u = CLAY; o.t = 0.15; o.m = level >= 3 ? 0.6 : 0.25;
-          if (level >= 3) o.u = CLAY;
-        }
-        if (onRamp) {
-          const R = -STEP * 3 * sstep(pa * 1.12, pa * 0.25, rx), f = sstep(0.95, 0.7, Math.abs(rz));
-          S = mix(S, R, f);
-          if (f > 0.5) { o.z = Z.ramp; o.g = GRAVEL; o.u = CLAY; o.t = 0.18; }
-        }
-        if (q < 0.25 && S < -STEP * 3 + 0.1) o.W = -STEP * 3 + 0.08;
-        o.S = S;
-      },
-    };
-  },
-};
+// the scenes are plan data, one file each (scenes/*.js): their shapes here, their steps in RECIPES below
+const SCENES = Object.fromEntries(ALL.map((s) => [s.id, s.shape]));
 
 // ------------------------------------------------------------------ what each scene asks of the fleet
 // One part per job, started once the parts it waits for (after) are done or skipped. Kinds:
@@ -272,60 +47,7 @@ const SCENES = {
 //   water  the water truck sprays it full;  pour: the cement mixer pours wet sand;  props: the flatbed brings rocks and
 //          the crane sets them down;  spring: water wells up;  trees: trees and bushes grow
 // kinds: zones whose kind of ground (and wetness) is laid when the part is done. budget: seconds before it gives up.
-export const RECIPES = {
-  lake: [
-    { id: 'dig', kind: 'dig', zones: ['lake', 'rim'], sel: 'cut', machines: ['excavator', 'backhoe'], n: 2, spoil: 'pile', kinds: ['lake'], budget: 180 },
-    { id: 'pile', kind: 'spoil', of: 'dig', zones: ['rim', 'heap'], sel: 'fill' },
-    { id: 'rim', kind: 'push', how: 'ring', zones: ['rim'], machines: ['bulldozer'], after: ['dig'], paint: 'top', kinds: ['rim'], budget: 90 },
-    { id: 'water', kind: 'water', zones: ['lake'], machines: ['watertruck'], after: ['dig'], budget: 90 },
-    { id: 'rocks', kind: 'props', after: ['dig'], budget: 110 },
-  ],
-  // the grader levels the band (soil), loaders and the dump truck fill the low spots, the roller packs it (gravel)
-  road: [
-    { id: 'grade', kind: 'grade', how: 'area', zones: ['road', 'shoulder'], machines: ['grader'], paint: 'under', kinds: ['shoulder'], budget: 120 },
-    { id: 'fill', kind: 'fill', zones: ['road', 'shoulder'], sel: 'fill', machines: ['loader', 'skidsteer'], n: 2, budget: 100 },
-    { id: 'bring', kind: 'bring', zones: ['road'], sel: 'fill', machines: ['dumptruck'], budget: 100 },
-    // the water truck damps the new fill first, as real crews do, so the roller packs it hard (skipped without one)
-    { id: 'wet', kind: 'wet', zones: ['road'], machines: ['watertruck'], after: ['fill', 'bring'], budget: 45 },
-    { id: 'roll', kind: 'roll', zones: ['road'], machines: ['roller'], after: ['fill', 'bring', 'wet'], paint: 'top', kinds: ['road'], budget: 110 },
-    { id: 'rocks', kind: 'props', after: ['fill'], budget: 120 },
-  ],
-  hill: [
-    { id: 'dig', kind: 'dig', zones: ['borrow'], sel: 'cut', machines: ['excavator', 'backhoe'], n: 2, spoil: 'pile', budget: 160 },
-    { id: 'pile', kind: 'spoil', of: 'dig', zones: ['hill', 'path'], sel: 'fill' },
-    { id: 'fill', kind: 'fill', zones: ['hill', 'path'], sel: 'fill', machines: ['loader', 'skidsteer'], n: 2, budget: 150 },
-    { id: 'push', kind: 'push', how: 'inward', zones: ['hill'], machines: ['bulldozer'], after: ['dig'], paint: 'top', kinds: ['hill'], budget: 80 },
-    { id: 'path', kind: 'grade', how: 'spiral', zones: ['path'], machines: ['grader'], after: ['push'], paint: 'top', kinds: ['path'], budget: 70 },
-    { id: 'rocks', kind: 'props', after: ['push'], budget: 110 },
-  ],
-  nature: [
-    { id: 'pond', kind: 'dig', zones: ['pond', 'lip'], sel: 'cut', machines: ['excavator', 'backhoe'], n: 1, spoil: 'bank', kinds: ['pond', 'lip'], budget: 150 },
-    { id: 'bank', kind: 'spoil', of: 'pond', zones: ['lip'], sel: 'fill' },
-    { id: 'stream', kind: 'dig', zones: ['stream', 'spring'], sel: 'cut', machines: ['backhoe', 'excavator', 'skidsteer'], n: 1, kinds: ['stream', 'spring'], budget: 150 },
-    { id: 'meadow', kind: 'grade', how: 'area', zones: ['meadow'], machines: ['grader'], paint: 'top', kinds: ['meadow'], budget: 120 },
-    { id: 'water', kind: 'water', zones: ['pond'], machines: ['watertruck'], after: ['pond'], budget: 90 },
-    { id: 'spring', kind: 'spring', after: ['stream', 'pond'] },
-    { id: 'rocks', kind: 'props', after: ['stream'], budget: 110 },
-    { id: 'trees', kind: 'trees', after: ['meadow'] },
-  ],
-  // like a real sand castle: the moat is dug and its sand heaped in the middle, loaders top up the keep and towers,
-  // the mixer pours the towers, then the moat is filled
-  castle: [
-    { id: 'moat', kind: 'dig', zones: ['moat'], sel: 'cut', machines: ['excavator', 'backhoe'], n: 2, spoil: 'heap', kinds: ['moat'], budget: 120 },
-    { id: 'heap', kind: 'spoil', of: 'moat', zones: ['keep', 'tower'], sel: 'fill', kinds: ['keep'] },
-    { id: 'fill', kind: 'fill', zones: ['keep', 'tower'], sel: 'fill', machines: ['loader', 'skidsteer'], n: 1, after: ['moat'], kinds: ['keep', 'tower'], budget: 70 },
-    { id: 'towers', kind: 'pour', zones: ['tower'], machines: ['mixer'], after: ['moat'], budget: 70 },
-    { id: 'water', kind: 'water', zones: ['moat'], machines: ['watertruck'], after: ['fill', 'towers'], budget: 80 },
-    { id: 'rocks', kind: 'props', after: ['moat'], budget: 100 },
-  ],
-  quarry: [
-    { id: 'dig', kind: 'dig', zones: ['pit', 'ramp'], sel: 'cut', machines: ['excavator', 'backhoe'], n: 2, spoil: 'heap', kinds: ['pit'], budget: 190 },
-    { id: 'heap', kind: 'spoil', of: 'dig', zones: ['heap'], sel: 'fill', kinds: ['heap'] },
-    { id: 'ramp', kind: 'grade', how: 'area', zones: ['ramp'], machines: ['grader'], after: ['dig'], paint: 'top', kinds: ['ramp'], budget: 80 },
-    { id: 'water', kind: 'water', zones: ['pit'], machines: ['watertruck'], after: ['dig'], budget: 70 },
-    { id: 'rocks', kind: 'props', after: ['dig'], budget: 110 },
-  ],
-};
+export const RECIPES = Object.fromEntries(ALL.map((s) => [s.id, s.steps]));
 
 // the ghost's colours for each kind of part (soft, see-through)
 export const COLORS = {
@@ -346,7 +68,8 @@ export function makePlan(sand, id, area, rnd) {
   const rot = ((area.rot | 0) % 4 + 4) % 4, cs = [1, 0, -1, 0][rot], sn = [0, 1, 0, -1][rot];
   const ax = cs * AX + sn * BX, az = cs * AZ + sn * BZ, bx = -sn * AX + cs * BX, bz = -sn * AZ + cs * BZ;
   const ex = Math.hypot(ra * ax, rb * bx) * ext, ez = Math.hypot(ra * az, rb * bz) * ext;
-  const cx = clamp(area.x, -half + ex + 0.6, half - ex - 0.6) || 0, cz = clamp(area.z, -half + ez + 0.6, half - ez - 0.6) || 0;
+  const ox0 = sand.ox || 0, oz0 = sand.oz || 0;   // the preserve's sim window sits at (ox, oz); the sandbox's at 0, 0
+  const cx = ox0 + (clamp(area.x - ox0, -half + ex + 0.6, half - ex - 0.6) || 0), cz = oz0 + (clamp(area.z - oz0, -half + ez + 0.6, half - ez - 0.6) || 0);
   const sc = make(ra, rb, rnd);
   const [ci0, cj0] = sand.toCell(cx - ex, cz - ez), [ci1, cj1] = sand.toCell(cx + ex, cz + ez);
   const i0 = Math.max(0, Math.floor(ci0)), i1 = Math.min(n - 1, Math.ceil(ci1)), j0 = Math.max(0, Math.floor(cj0)), j1 = Math.min(n - 1, Math.ceil(cj1));
@@ -382,7 +105,7 @@ export function makePlan(sand, id, area, rnd) {
   };
   let bs = 0, bn = 0;
   for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
-    const x = (i + 0.5) * dx - half, z = (j + 0.5) * dx - half;
+    const x = (i + 0.5) * dx - half + ox0, z = (j + 0.5) * dx - half + oz0;
     const ox = x - cx, oz = z - cz, a = ox * ax + oz * az, b = ox * bx + oz * bz;
     if (Math.hypot(a / ra, b / rb) >= ext) continue;
     sc.cell(a, b, o);
@@ -484,14 +207,14 @@ export class Ghost {
     i0 = Math.max(0, i0 - 1); j0 = Math.max(0, j0 - 1); i1 = Math.min(RN - 1, i1 + 1); j1 = Math.min(RN - 1, j1 + 1);
     const W = i1 - i0 + 1, H = j1 - j0 + 1, NV = W * H;
     Object.assign(this, { i0, j0, W, H, NV });
-    this.bbox = { x0: i0 * CELL - plan.sand.size / 2, x1: (i1 + 1) * CELL - plan.sand.size / 2, z0: j0 * CELL - plan.sand.size / 2, z1: (j1 + 1) * CELL - plan.sand.size / 2 };
+    const gx = plan.sand.size / 2 - (plan.sand.ox || 0), gz = plan.sand.size / 2 - (plan.sand.oz || 0);   // world x + gx = distance from the grid's low edge
+    this.bbox = { x0: i0 * CELL - gx, x1: (i1 + 1) * CELL - gx, z0: j0 * CELL - gz, z1: (j1 + 1) * CELL - gz };
     const pos = new Float32Array(NV * 3), uv = new Float32Array(NV * 2);
     this.col = new Float32Array(NV * 4);       // shown colour and alpha
     this.want = new Float32Array(NV * 4);      // the colour and alpha it eases toward
     this.cell = new Int32Array(NV);
-    const half = plan.sand.size / 2;
     for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
-      const v = j * W + i, x = (i0 + i + 0.5) * CELL - half, z = (j0 + j + 0.5) * CELL - half;
+      const v = j * W + i, x = (i0 + i + 0.5) * CELL - gx, z = (j0 + j + 0.5) * CELL - gz;
       pos[v * 3] = x; pos[v * 3 + 2] = z; pos[v * 3 + 1] = plan.sand.surfaceAt(x, z) + 0.06;
       uv[v * 2] = (x + z) * 0.25; uv[v * 2 + 1] = (z - x) * 0.25;
       this.cell[v] = (j0 + j) * RN + (i0 + i);

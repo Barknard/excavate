@@ -36,7 +36,8 @@
 //   phaseStart(job, part, machines), phaseEnd(job, part, state) (buildjob.js)   order(kinds, near), cost(m, x, z)
 //   roleOf(truck) -> 'queue' | 'load' | 'haul' | null (tests)
 import { Region } from './region.js';
-import { isFree, greet, areasOf } from './team.js';
+import { isFree, greet, areasOf, YIELD } from './team.js';
+import { dropFor, sandSpots, showAuto, hideAuto, pileAxes } from './teamup.js';   // the team's unload flag, planted by the child (jobring.js Drop spot)
 
 const TICK = 0.25;                 // seconds between the foreman's looks at the site
 const SWING_R = 5.7;               // excavator reach (4.6) plus tail swing and a little room
@@ -170,11 +171,15 @@ export class Foreman {
       // the digging is over: the trucks take their last loads away by themselves (team.js); then the spoil is spread
       if (C.trucks.some((t) => t.load > 5 || (t.hauling && t.hauling()))) return;
       this.crews.delete(d);
+      hideAuto(d);
       if (!C.build && C.zone && C.loads >= 2) this.chain(this.spotsRegion(C.zone), ['spread', 'roll'], d, 'spoil');
       return;
     }
     // where the loads go: the quick build's pile cells as they are; otherwise low, firm ground a truck can reach
     const lead = C.trucks[0];
+    const fk = ((d.dropAt && d.dropAt.v) || 0) + ':' + ((lead && lead.dropAt && lead.dropAt.v) || 0);
+    if (C.flagKey !== undefined && C.flagKey !== fk && !C.build) C.zone = null;   // a flag planted, moved or taken away
+    C.flagKey = fk;
     if (lead && !C.zone) {
       C.build = !!lead.job.build;
       const z = C.build ? null : this.dumpSpots(d, lead);
@@ -251,8 +256,9 @@ export class Foreman {
     for (const s of zone) { x += s.x; z += s.z; }
     x /= zone.length; z /= zone.length;
     const p = d.root.position, dist = Math.hypot(x - p.x, z - p.z);
-    const cycle = LOAD_T + 2 * dist / TRUCK_V + 14;   // load, there and back, tip and turn
-    return clamp(Math.ceil(cycle / LOAD_T), 1, MAX_TRUCKS);
+    const load = LOAD_T * 46 / (YIELD[d.kind] || 46);   // a smaller bucket takes longer to fill a bed
+    const cycle = load + 2 * dist / TRUCK_V + 14;   // load, there and back, tip and turn
+    return clamp(Math.ceil(cycle / load), 1, MAX_TRUCKS);
   }
   role(C, t) {
     if (t.tilt > 0.02 || (t.hauling && t.hauling()) || t.load >= t.fillAt()) return 'haul';
@@ -408,6 +414,8 @@ export class Foreman {
   // where a digger's trucks tip: low ground a little way off the painted area, firm and flat enough for a truck,
   // three spots side by side so the loads spread instead of towering (like team.js haulAwaySpots, ground-aware)
   dumpSpots(d, truck) {
+    const F = dropFor(d, truck);
+    if (F) return sandSpots(F, this.sand);   // the child's flag: the loads go there
     const A = d.area;
     if (!A) return null;
     const I = A.info(), s = this.sand, avoid = areasOf(this.fleet);
@@ -428,6 +436,7 @@ export class Foreman {
       if (sc > bs) { bs = sc; best = { x, z }; }
     }
     if (!best) return null;
+    showAuto(d, pileAxes(best.x, best.z, I.cx, I.cz));   // the spot the crew picked shows as the team's flag (teamup.js)
     let ux = best.x - I.cx, uz = best.z - I.cz; const dl = Math.hypot(ux, uz) || 1; ux /= dl; uz /= dl;
     return [0, 2.4, -2.4].map((o) => ({ x: clamp(best.x - uz * o, -lim, lim), z: clamp(best.z + ux * o, -lim, lim), cells: null }));
   }

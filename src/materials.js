@@ -1,0 +1,83 @@
+// The material table: every kind of ground and everything about how it behaves, in one place. sim.js (slopes, water,
+// drying, erosion, slumps), terrain.js and grains.js (colours), travel.js (how machines feel it) and the cement mixer
+// all read their numbers from here. check.mjs makes sure every kind has every field before each push.
+//
+// The four kinds of ground. firm/grip are for the machines (see groundFeel); wetFirm/wetGrip when soaked.
+// Angles are resting angles in degrees: dry, at the dampest (mPeak moisture), fully soaked, and under standing water.
+// Those are for packed, undisturbed ground (trench walls, rolled roads, sandcastles), which holds steep faces.
+// loose: [dry, dampest, soaked] for freshly dumped or poured stuff, the real angle of repose of a heap: dry sand
+// about 34, damp sand about 44, soaked sand loses its grip and slumps flatter. A cell between loose and packed
+// (pack[]) holds an angle in between, so a dumped load slumps into a cone instead of standing as a tall dome.
+// Water soaking in (Eddie: "water penetration should vary based on compaction and material type"), per paced second
+// and slower where the ground is packed (PACK_SOAK): soak: how fast dry loose ground drinks a puddle (less and less as
+// it gets wet); hold: how much water (depth) it drinks before it is soaked through; drain: what still seeps on down
+// through soaked ground. Gravel drinks fast and drains on, sand drinks fast and drains a little, soil is slower, and
+// clay barely drinks at all, so water pools on it. dryRate: how fast it dries in the air; erode: how easily running
+// water lifts it.
+// grain: size of its loose grains; col: terrain colours dry, damp, soaked; gcol: the same for loose grains and loads.
+export const GROUND = [
+  { name: 'sand', firm: 0.35, grip: 0.7, wetFirm: 0.45, wetGrip: 0.75,
+    angDry: 38, angDamp: 68, mPeak: 0.55, angSoaked: 68, angSlurry: 14, loose: [34, 44, 30],
+    soak: 0.012, hold: 0.05, drain: 0.003, dryRate: 1, erode: 1, grain: 1,
+    coh: 2, chunk: 0.42, roll: 0, seep: 1, slump: 0.006, lump: 0.4,
+    col: ['#efd59c', '#c29c62', '#a17c4a'], gcol: ['#e3c487', '#b48f58', '#94703f'] },
+  { name: 'soil', firm: 0.55, grip: 0.85, wetFirm: 0.45, wetGrip: 0.68,
+    angDry: 40, angDamp: 62, mPeak: 0.5, angSoaked: 55, angSlurry: 18, loose: [37, 45, 30],
+    soak: 0.005, hold: 0.06, drain: 0.0008, dryRate: 0.55, erode: 0.75, grain: 1.05,
+    coh: 6, chunk: 0.5, roll: 0, seep: 0.3, slump: 0.025, lump: 1,
+    col: ['#9a7150', '#76543a', '#5c412c'], gcol: ['#8c6546', '#6b4b33', '#533a27'] },
+  { name: 'gravel', firm: 0.85, grip: 0.8, wetFirm: 0.85, wetGrip: 0.8,
+    angDry: 39, angDamp: 40, mPeak: 0.5, angSoaked: 40, angSlurry: 35, loose: [37, 39, 37],
+    soak: 0.04, hold: 0.025, drain: 0.045, dryRate: 3, erode: 0.12, grain: 1.35,
+    coh: 1.2, chunk: 0.42, roll: 0.38, seep: 3, slump: 0.003, lump: 0.5,
+    col: ['#b3aea4', '#94908a', '#7d7a75'], gcol: ['#a7a298', '#8a867f', '#75716b'] },
+  { name: 'clay', firm: 0.6, grip: 0.9, wetFirm: 0.35, wetGrip: 0.45,
+    angDry: 44, angDamp: 77, mPeak: 0.5, angSoaked: 52, angSlurry: 30, loose: [40, 50, 28],
+    soak: 0.0004, hold: 0.04, drain: 0, dryRate: 0.22, erode: 0.3, grain: 1.1,
+    coh: 20, chunk: 0.85, roll: 0, seep: 0.02, slump: 0.04, lump: 1.25,
+    col: ['#dc9566', '#bf7346', '#a35e38'], gcol: ['#d08a5a', '#b26a40', '#97552f'] },
+  // The Nature Preserve's kinds (the sandbox never has them): snow, mud, grey rock, red rock and grass (a thin skin
+  // on soil). Rock and red rock are what the mountain and the canyon are made of (Sand.rock holds their walls up);
+  // broken loose they lie like coarse rubble.
+  { name: 'snow', firm: 0.45, grip: 0.55, wetFirm: 0.35, wetGrip: 0.45,
+    angDry: 40, angDamp: 58, mPeak: 0.5, angSoaked: 45, angSlurry: 18, loose: [36, 44, 32],
+    soak: 0.01, hold: 0.06, drain: 0.003, dryRate: 0.3, erode: 0.6, grain: 0.95,
+    coh: 12, chunk: 0.7, roll: 0, seep: 0.3, slump: 0.03, lump: 1.1,
+    col: ['#f3f7fb', '#e2eaf2', '#cfdbe8'], gcol: ['#eef3f8', '#dbe4ee', '#c6d3e2'] },
+  { name: 'mud', firm: 0.3, grip: 0.5, wetFirm: 0.22, wetGrip: 0.38,
+    angDry: 38, angDamp: 44, mPeak: 0.4, angSoaked: 32, angSlurry: 14, loose: [33, 38, 28],
+    soak: 0.002, hold: 0.05, drain: 0, dryRate: 0.12, erode: 0.9, grain: 1,
+    coh: 3, chunk: 0.5, roll: 0, seep: 0.05, slump: 0.03, lump: 0.7,
+    col: ['#8a6d4f', '#6b5038', '#563e2a'], gcol: ['#7f6347', '#624833', '#4e3826'] },
+  { name: 'rock', firm: 1, grip: 0.85, wetFirm: 1, wetGrip: 0.75,
+    angDry: 50, angDamp: 52, mPeak: 0.5, angSoaked: 50, angSlurry: 40, loose: [40, 42, 40],
+    soak: 0.003, hold: 0.01, drain: 0.003, dryRate: 3, erode: 0.004, grain: 1.6,
+    coh: 4, chunk: 0.5, roll: 0.3, seep: 0, slump: 0, lump: 0.7,
+    col: ['#a29d94', '#8e8980', '#7c7870'], gcol: ['#99948a', '#86817a', '#76716a'] },
+  { name: 'red rock', firm: 1, grip: 0.85, wetFirm: 1, wetGrip: 0.75,
+    angDry: 50, angDamp: 52, mPeak: 0.5, angSoaked: 50, angSlurry: 40, loose: [40, 42, 40],
+    soak: 0.003, hold: 0.01, drain: 0.003, dryRate: 3, erode: 0.004, grain: 1.5,
+    coh: 4, chunk: 0.5, roll: 0.3, seep: 0, slump: 0, lump: 0.7,
+    col: ['#c8724a', '#b0603b', '#99512f'], gcol: ['#bd6a43', '#a65a37', '#8f4c2d'] },
+  { name: 'grass', firm: 0.6, grip: 0.9, wetFirm: 0.48, wetGrip: 0.7,
+    angDry: 40, angDamp: 62, mPeak: 0.5, angSoaked: 55, angSlurry: 18, loose: [37, 45, 30],
+    soak: 0.006, hold: 0.06, drain: 0.001, dryRate: 0.5, erode: 0.4, grain: 1.05,
+    coh: 6, chunk: 0.5, roll: 0, seep: 0.3, slump: 0.02, lump: 1,
+    col: ['#86b84f', '#6f9e40', '#5a8634'], gcol: ['#7b9c45', '#66843a', '#536d30'] },
+];
+
+// How each kind of ground lets go on a slope (settle), so a heap of each looks like that stuff and not one smooth cone:
+//   coh   cohesion, how far past its resting angle it can be pushed before it gives (in units of the dead band):
+//         clay and snow hang on and then let go in a lump, dry sand runs as soon as it is a hair too steep
+//   chunk how much of the excess goes at once when it does give (sand trickles, clay slumps off in a block)
+//   roll  share of what slides that rolls one cell further on (gravel and broken rock bounce past the foot)
+//   lump  how lumpy a fresh dump of it lands (clods of soil and clay, nearly none for dry sand)
+//   slump how often a big slide pulls a whole chunk of the flank down with it, leaving a scoop and a lobe at the foot
+// seep  how easily water soaks through a wall of it, from a pond to lower ground beyond (sand and gravel leak, clay
+//       and rock hold). Water seeping out at the far foot washes a little of it away (piping), so a leaky dam slowly
+//       slumps and breaks, while a rock or clay dam stays put.
+// (coh, chunk, roll, seep, slump and lump are the per-kind fields of that name above.)
+
+// every field a kind must have (check.mjs)
+export const MATERIAL_FIELDS = ['name', 'firm', 'grip', 'wetFirm', 'wetGrip', 'angDry', 'angDamp', 'mPeak', 'angSoaked', 'angSlurry',
+  'loose', 'soak', 'hold', 'drain', 'dryRate', 'erode', 'grain', 'coh', 'chunk', 'roll', 'seep', 'slump', 'lump', 'col', 'gcol'];
