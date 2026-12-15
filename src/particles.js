@@ -33,8 +33,9 @@ const DEAD = 0, GRAIN = 1, DUST = 2, SMOKE = 3, DROP = 4, SETTLE = 5, MIST = 6, 
 
 const C_SAND = [0.86, 0.72, 0.47], C_SAND_WET = [0.62, 0.48, 0.3];
 // fine specks per kind of ground (sand, soil, gravel, clay), dry and wet
-const C_FINE = [C_SAND, [0.55, 0.4, 0.28], [0.68, 0.66, 0.62], [0.82, 0.55, 0.37]];
-const C_FINE_WET = [C_SAND_WET, [0.4, 0.28, 0.19], [0.52, 0.5, 0.47], [0.6, 0.38, 0.24]];
+// sand, soil, gravel, clay, snow, mud, rock, red rock, grass
+const C_FINE = [C_SAND, [0.55, 0.4, 0.28], [0.68, 0.66, 0.62], [0.82, 0.55, 0.37], [0.93, 0.95, 0.98], [0.42, 0.31, 0.22], [0.58, 0.58, 0.6], [0.72, 0.4, 0.28], [0.47, 0.56, 0.3]];
+const C_FINE_WET = [C_SAND_WET, [0.4, 0.28, 0.19], [0.52, 0.5, 0.47], [0.6, 0.38, 0.24], [0.8, 0.84, 0.9], [0.3, 0.22, 0.15], [0.44, 0.44, 0.46], [0.55, 0.3, 0.2], [0.34, 0.42, 0.22]];
 const C_DUST = [0.9, 0.82, 0.66], C_DUST_LIGHT = [0.97, 0.92, 0.8];
 const C_SMOKE_LIGHT = [0.84, 0.83, 0.82];
 const C_WATER = [0.62, 0.86, 0.95], C_WATER_LIGHT = [0.8, 0.94, 1.0], C_MIST = [0.9, 0.97, 1.0];

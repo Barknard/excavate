@@ -5,6 +5,7 @@ import { Terrain } from './terrain.js';
 import { Excavator } from './excavator.js';
 import { Particles } from './particles.js';
 import { Audio } from './audio.js';
+import { Ambience } from './ambience.js';
 import { Scenery } from './scenery.js';
 import { createFleet } from './vehicles.js';
 import './feller.js';   // the feller buncher joins the preserve's machines (it lives in a file of its own)
@@ -92,6 +93,8 @@ scene.add(builder.group);
 const sitePlaying = () => daylight.running && !daylight.over && !daylight.paused && !input.asleep;
 const crew = new Crew({ sand, fleet, extras, view: viewInfo, playing: sitePlaying });
 const radio = new Radio({ audio, camera, canvas, fleet, crew, playing: () => sitePlaying() && !panel.isOpen });
+const ambience = new Ambience({ audio, sand, daylight, focus: () => cam.target, zoom: () => cam.span,
+  world: preserve ? preserve.store.world : null, base: preserve ? preserve.yard.y : BED });   // wind, water, sea, birds
 fleet.radio = radio;
 // the site boss: orders the work in phases, runs the trucks' line at the digger, keeps the swing zone clear (foreman.js)
 const foreman = new Foreman({ sand, fleet });
@@ -536,6 +539,7 @@ function frame(now) {
   busy = extras.update(dt, time) || busy;
   busy = builder.update(dt) || busy;
   busy = crew.update(dt, time) || busy;
+  ambience.update(dt);   // the place's own quiet sounds (never keeps the picture drawing)
   radio.update(dt);   // never keeps the picture drawing by itself
   foreman.update(dt);   // a look round the site four times a second (it never keeps the picture drawing either)
   busy = sand.busy() || busy;
@@ -587,4 +591,4 @@ if (/[?&]animals=1/.test(location.search || '')) import('./animals.js').then((m)
 if (preserve) import('./animals.js').then((m) => preserve.addAnimals(m, { scene, camera, fleet, audio, crew, input, view: viewInfo, playing: sitePlaying }));   // the preserve's animals, each in its area
 
 // for testing from the console
-window.excavate = { sand, excavator, fleet, select, toolbar, selBox, daylight, cam, audio, store, input, marker, terrain, particles, goodnight, extras, turnMe, fullScreen, crane, crew, radio, builder, buildArea, preserve };
+window.excavate = { ambience, sand, excavator, fleet, select, toolbar, selBox, daylight, cam, audio, store, input, marker, terrain, particles, goodnight, extras, turnMe, fullScreen, crane, crew, radio, builder, buildArea, preserve };

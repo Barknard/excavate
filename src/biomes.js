@@ -171,6 +171,8 @@ export class World {
     this.areas = BIOMES.map((b, q) => (q === 0 ? { kind: 'meadow', x: 0, z: 0, r: 34 } : { kind: b.name, x: b.x, z: b.z, r: b.r }));
   }
 
+  // how far (x, z) is from the river's middle line (ambience.js: the brook's sound)
+  riverDist(x, z) { return nearest(this.river, x, z, this._n)[0]; }
   // how much each area (index B) a spot belongs to, into w (sums to 1)
   weights(x, z, w = this._w) {
     const s = this.seed;
