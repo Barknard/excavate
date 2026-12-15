@@ -7,9 +7,10 @@
 //   plan.cells(zones, sel)                    the work-area cells (region.js grid, CELL units) of some zones:
 //                                             sel 'cut' (too high now), 'fill' (too low now), 'all', 'water'
 //   plan.curAt(c), plan.surfAt(c)             the sand (or sand and water) height of a work-area cell now
-//   new Ghost(plan, parts)                    the see-through overlay; .mesh (add it to the scene), .update(dt, sand)
+//   new Ghost(plan, parts, { fadeIn })       the see-through overlay; .mesh (add it to the scene), .update(dt, sand)
 //                                             -> true while it changes, .refresh() after part or cell states change,
-//                                             .fadeOut(), .dispose()
+//                                             .shift(ox, oz, sand) (slid while the player drags it), .fadeOut(), .dispose()
+//   area.rot (0 to 3)                         quarter turns of the scene (the player's turn button while placing)
 //
 // The shapes are the old quick-build scenes (build.js), made a little smaller and gentler so a fleet of toy machines
 // can really dig, haul and shape them in a few minutes. Each scene cell says how its height is meant:
@@ -339,7 +340,10 @@ export function makePlan(sand, id, area, rnd) {
   // a little smaller than the screen and never huge, so a fleet of toys can build it in a few minutes
   const ra = clamp(area.ra * 0.86, 4.5, 10), rb = clamp(area.rb * 0.8, 4.5, 9.5);
   const ext = 1 + MARGIN / Math.min(ra, rb);
-  const ex = Math.hypot(ra * AX, rb * BX) * ext, ez = Math.hypot(ra * AZ, rb * BZ) * ext;
+  // area.rot: quarter turns (clockwise on screen) of the scene's own axes from screen right (a) and screen down (b)
+  const rot = ((area.rot | 0) % 4 + 4) % 4, cs = [1, 0, -1, 0][rot], sn = [0, 1, 0, -1][rot];
+  const ax = cs * AX + sn * BX, az = cs * AZ + sn * BZ, bx = -sn * AX + cs * BX, bz = -sn * AZ + cs * BZ;
+  const ex = Math.hypot(ra * ax, rb * bx) * ext, ez = Math.hypot(ra * az, rb * bz) * ext;
   const cx = clamp(area.x, -half + ex + 0.6, half - ex - 0.6) || 0, cz = clamp(area.z, -half + ez + 0.6, half - ez - 0.6) || 0;
   const sc = make(ra, rb, rnd);
   const [ci0, cj0] = sand.toCell(cx - ex, cz - ez), [ci1, cj1] = sand.toCell(cx + ex, cz + ez);
@@ -369,7 +373,7 @@ export function makePlan(sand, id, area, rnd) {
   // every sand cell the scene shapes
   const cap = (i1 - i0 + 1) * (j1 - j0 + 1), o = {};
   const P = {
-    id, sc, cx, cz, ra, rb, ext, sand, RN, per,
+    id, sc, cx, cz, ra, rb, ext, ex, ez, rot, sand, RN, per,
     idx: new Int32Array(cap), rc: new Int32Array(cap), h0: new Float32Array(cap), hT: new Float32Array(cap), S: new Float32Array(cap),
     f: new Float32Array(cap), mode: new Uint8Array(cap), z: new Uint8Array(cap), g: new Int8Array(cap), u: new Uint8Array(cap), t: new Float32Array(cap),
     m: new Float32Array(cap), W: new Float32Array(cap), N: 0, base: 0,
@@ -377,7 +381,7 @@ export function makePlan(sand, id, area, rnd) {
   let bs = 0, bn = 0;
   for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
     const x = (i + 0.5) * dx - half, z = (j + 0.5) * dx - half;
-    const ox = x - cx, oz = z - cz, a = ox * AX + oz * AZ, b = ox * BX + oz * BZ;
+    const ox = x - cx, oz = z - cz, a = ox * ax + oz * az, b = ox * bx + oz * bz;
     if (Math.hypot(a / ra, b / rb) >= ext) continue;
     sc.cell(a, b, o);
     if (!o.mode && !o.z && o.g < 0) continue;
@@ -419,7 +423,7 @@ export function makePlan(sand, id, area, rnd) {
     if (e.wn > e.n * 0.5) WT[e.c] = e.w / e.wn;
     P.list.push(e.c);
   }
-  P.toWorld = (a, b) => [cx + a * AX + b * BX, cz + a * AZ + b * BZ];
+  P.toWorld = (a, b) => [cx + a * ax + b * bx, cz + a * az + b * bz];
   P.cells = (zones, sel = 'all') => {
     const zs = zones.map((k) => Z[k]), out = [];
     for (const c of P.list) {
@@ -466,7 +470,7 @@ function stripes() {
 export class Ghost {
   // parts: the job's parts in order, each { kind, def, pos (Int32Array over the grid: index + 1 of a cell in the part),
   //   done (Uint8Array per cell of the part), state ('wait' | 'run' | 'done' | 'skip') }
-  constructor(plan, parts) {
+  constructor(plan, parts, { fadeIn = true } = {}) {
     this.plan = plan; this.parts = parts;
     const RN = plan.RN;
     let i0 = RN, i1 = -1, j0 = RN, j1 = -1;
@@ -508,7 +512,15 @@ export class Ghost {
     this.tmp = new THREE.Color();
     this.refresh();
     this.col.set(this.want);
-    for (let v = 0; v < NV; v++) this.col[v * 4 + 3] = 0;   // it fades in
+    if (fadeIn) for (let v = 0; v < NV; v++) this.col[v * 4 + 3] = 0;   // it fades in (not when it is only laid again)
+  }
+  // slide the whole overlay by (ox, oz) on the ground (the plan being dragged), its heights at once on the sand there
+  shift(ox, oz, sand) {
+    if (this.empty) return;
+    this.mesh.position.set(ox, 0, oz);
+    const pos = this.mesh.geometry.attributes.position, a = pos.array;
+    for (let v = 0; v < this.NV; v++) a[v * 3 + 1] = sand.surfaceAt(a[v * 3] + ox, a[v * 3 + 2] + oz) + 0.06;
+    pos.needsUpdate = true;
   }
 
   // the part shown at a work-area cell: the first one that still has work to do there
@@ -564,9 +576,10 @@ export class Ghost {
     // heights: a slice of rows each frame while the sand moves (machines at work), so it never floats or sinks
     if (sand.busy() || this.row < this.H) {
       const pos = this.mesh.geometry.attributes.position, a = pos.array, W = this.W, rows = Math.max(1, Math.ceil(this.H / 12));
+      const ox = this.mesh.position.x, oz = this.mesh.position.z;
       for (let r = 0; r < rows; r++) {
         const j = this.row % this.H;
-        for (let i = 0; i < W; i++) { const v = j * W + i; a[v * 3 + 1] = sand.surfaceAt(a[v * 3], a[v * 3 + 2]) + 0.06; }
+        for (let i = 0; i < W; i++) { const v = j * W + i; a[v * 3 + 1] = sand.surfaceAt(a[v * 3] + ox, a[v * 3 + 2] + oz) + 0.06; }
         this.row++;
       }
       if (this.row > this.H * 1000) this.row = this.H;

@@ -1,0 +1,51 @@
+// The cement mixer's pour picker: what its drum pours, as big picture buttons on the job ring (jobring.js) round the
+// picked mixer. Each picture is the mixer's grey chute pouring onto a heap of that stuff, so no words are needed:
+//   cement  the drum's own wet mix (the default, what it always poured)
+//   sand, soil (with a sprout), gravel (pebbles), clay (a smooth orange heap): poured as that kind of ground,
+//           stacking on top of whatever is there
+//   water   a blue stream onto a puddle
+// The ring treats these as the mixer's jobs: the lit one is what the next tap or painted patch pours
+// (MixerTruck.setPour in vehicles.js; the drum's band and hopper show its colour).
+export const POUR_JOBS = ['cement', 'sand', 'soil', 'gravel', 'clay', 'water'];
+
+// where each sits round the mixer (degrees on screen, -90 is straight up where the STOP is)
+export const POUR_SLOT = { cement: -148, sand: -32, soil: 12, gravel: 58, clay: 122, water: 168 };
+export const POUR_LABEL = { cement: 'Cement', sand: 'Sand', soil: 'Soil', gravel: 'Gravel', clay: 'Clay', water: 'Water' };
+export const POUR_TIP = { cement: 'Pour cement', sand: 'Pour sand', soil: 'Pour soil', gravel: 'Pour gravel', clay: 'Pour clay', water: 'Pour water' };
+// button face and its shadow
+export const POUR_COLORS = {
+  cement: ['#e4e1da', '#8f8b84'], sand: ['#fbecc9', '#c99d5a'], soil: ['#e6d2bb', '#7a5636'],
+  gravel: ['#dfe3e7', '#7d8288'], clay: ['#fbd9c2', '#b8653a'], water: ['#cdeafc', '#3f8fc4'],
+};
+
+const O = '#2a2118';
+const wrap = (body) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><g stroke="${O}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round">${body}</g></svg>`;
+// the drum's striped back end and the chute, tipped down toward the middle
+const CHUTE = `<path d="M-4 -2 L16 -2 Q20 9 10 15 L-4 13 Z" fill="#ee7a22"/><path d="M3 -2 Q8 6 2 13" fill="none" stroke="#f1efe8" stroke-width="3"/>
+  <path d="M8 13 L33 22 L30 29 L5 20 Z" fill="#9aa3ab"/><path d="M10 15.5 L31 23.5" stroke="#d7dde2" stroke-width="1.6"/><path d="M28 21 L33 22 L30 29 L26 28 Z" fill="#f2b705"/>`;
+// the stream from the chute's lip to the top of the heap: an outline under the colour
+const stream = (c, w = 6) => `<path d="M31 27 Q35 32 35 41" fill="none" stroke-width="${w + 3.4}"/><path d="M31 27 Q35 32 35 41" fill="none" stroke="${c}" stroke-width="${w}"/>`;
+const heap = (c, hi) => `<path d="M6 61 Q19 39 35 39 Q50 39 61 61 Z" fill="${c}"/><path d="M20 50 Q27 44 34 43" fill="none" stroke="${hi}" stroke-width="2.4"/>`;
+
+export const POUR_PICS = {
+  // a smooth grey heap with a swirl, the mixer's own mix
+  cement: wrap(`${CHUTE}${stream('#b2afa8')}${heap('#bdbab3', '#e6e3dd')}<path d="M40 51 Q46 47 50 52 Q46 56 42 54" fill="none" stroke="#8f8c86" stroke-width="2"/>`),
+  // pale sand with a few grains
+  sand: wrap(`${CHUTE}${stream('#e8c58a')}${heap('#e8c58a', '#fff3d6')}
+    <circle cx="44" cy="51" r="1.8" fill="#c99d5a" stroke-width="1.2"/><circle cx="27" cy="55" r="1.6" fill="#c99d5a" stroke-width="1.2"/><circle cx="50" cy="57" r="1.6" fill="#c99d5a" stroke-width="1.2"/>`),
+  // dark brown soil with a little green sprout on top
+  soil: wrap(`${CHUTE}${stream('#8c6546')}${heap('#8c6546', '#b38a66')}
+    <path d="M46 41 L46 31" stroke-width="2.6"/><path d="M46 41 L46 31" stroke="#5ea53f" stroke-width="1.2"/>
+    <path d="M46 33 Q38 32 37 25 Q45 25 46 33 Z" fill="#7cc35a"/><path d="M46 31 Q53 29 55 23 Q47 23 46 31 Z" fill="#7cc35a"/>`),
+  // a heap of grey pebbles
+  gravel: wrap(`${CHUTE}${stream('#a7a298', 5)}<path d="M6 61 Q19 41 35 41 Q50 41 61 61 Z" fill="#a7a298"/>
+    <circle cx="35" cy="41" r="4.5" fill="#c3bfb6"/><circle cx="24" cy="50" r="5" fill="#8a867f"/><circle cx="35" cy="51" r="5.5" fill="#c3bfb6"/>
+    <circle cx="47" cy="50" r="4.8" fill="#9a968e"/><circle cx="15" cy="58" r="4.5" fill="#b0aca3"/><circle cx="29" cy="59" r="4.8" fill="#9a968e"/>
+    <circle cx="42" cy="59" r="4.5" fill="#8a867f"/><circle cx="54" cy="58" r="4.2" fill="#c3bfb6"/>`),
+  // a smooth orange clay heap, pressed into a round dome
+  clay: wrap(`${CHUTE}${stream('#d08a5a')}${heap('#d08a5a', '#f1b58c')}<path d="M24 56 Q35 51 47 56" fill="none" stroke="#a8603a" stroke-width="2"/>`),
+  // water pouring into a puddle with ripples
+  water: wrap(`${CHUTE}${stream('#5aa9e6', 5)}<ellipse cx="35" cy="53" rx="25" ry="8" fill="#5aa9e6"/>
+    <ellipse cx="35" cy="51" rx="10" ry="3" fill="none" stroke="#cdeafc" stroke-width="2"/><ellipse cx="35" cy="51" rx="17" ry="5.4" fill="none" stroke="#9fd3f5" stroke-width="1.6"/>
+    <circle cx="23" cy="38" r="2" fill="#9fd3f5" stroke-width="1.3"/><circle cx="47" cy="40" r="2.2" fill="#9fd3f5" stroke-width="1.3"/><circle cx="43" cy="32" r="1.6" fill="#9fd3f5" stroke-width="1.2"/>`),
+};

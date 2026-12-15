@@ -1,7 +1,8 @@
 // The job ring: a few big round picture buttons beside the picked machine (next to its STOP sign) that choose what
 // the next tap or painted patch asks that machine to do. Only the jobs a machine can really do are shown, the one in
-// use is lit, and a machine with only one natural job (bulldozer, grader, roller, mixer, water truck, crane) shows
-// none: its STOP stands alone.
+// use is lit, and a machine with only one natural job (bulldozer, grader, roller, water truck, crane) shows
+// none: its STOP stands alone. The cement mixer's ring is what it pours (pourpick.js): cement, sand, soil, gravel,
+// clay or water; the lit one is what its next tap or painted patch pours.
 //   Dig  : take sand away here (the machine's own dig; a dump truck calls a free digger over and carries the sand off)
 //   Fill : bring sand and drop it here (a loader or skid steer scoops it from high ground nearby; a dump truck brings a
 //          load, filled by a digger it calls over: what its tap always did)
@@ -14,6 +15,7 @@ import { Machine } from './vehicles.js';
 import { Region, PAINT_R } from './region.js';
 import { DIGGERS, recruit, letGo, sourceSpot, areasOf } from './team.js';
 import { machineCursorId } from './cursors.js';
+import { POUR_JOBS, POUR_SLOT, POUR_LABEL, POUR_TIP, POUR_COLORS, POUR_PICS } from './pourpick.js';
 
 // the jobs each kind of machine shows, its natural job first (that one is lit until another is picked)
 const JOBS = {
@@ -23,14 +25,15 @@ const JOBS = {
   skidsteer: ['dig', 'fill', 'load'],
   dumptruck: ['fill', 'dump', 'dig'],
   logtruck: ['load', 'dump'],   // Load: fetch the logs and sticks here onto the bunk; Dump: lay the load down here
+  mixer: POUR_JOBS,             // what it pours (cement, the drum's own mix, first)
 };
 export function jobsFor(m) { return (m && JOBS[m.kind]) || []; }
 
 // where each job sits round the machine (degrees on screen, -90 is straight up where the STOP is), so a job keeps
 // its place from machine to machine
-const SLOT = { dig: -150, fill: -30, load: 165, dump: 15 };
-const LABEL = { dig: 'Dig', fill: 'Fill', dump: 'Dump', load: 'Load' };
-const TIP = { dig: 'Dig: take sand away here', fill: 'Fill: bring sand here', dump: 'Dump: tip the load here', load: 'Load: put the sand in a truck' };
+const SLOT = { dig: -150, fill: -30, load: 165, dump: 15, ...POUR_SLOT };
+const LABEL = { dig: 'Dig', fill: 'Fill', dump: 'Dump', load: 'Load', ...POUR_LABEL };
+const TIP = { dig: 'Dig: take sand away here', fill: 'Fill: bring sand here', dump: 'Dump: tip the load here', load: 'Load: put the sand in a truck', ...POUR_TIP };
 const MAX_TAPS = 8;
 const FILL_TRIPS = { loader: 2, skidsteer: 3 };
 
@@ -40,6 +43,7 @@ const FILL_TRIPS = { loader: 2, skidsteer: 3 };
 // a tap (world point w) with job `job`
 export function tapJob(m, job, w, ctx) {
   const jobs = jobsFor(m);
+  if (m.setPour) { if (jobs.includes(job)) m.setPour(job); return m.command(w); }   // the mixer: pour that here
   if (!jobs.length || !jobs.includes(job) || job === jobs[0]) return m.command(w);
   if (job === 'load') return m.workArea(dab(m, w, ctx));
   if (job === 'fill') return fillHere(m, [{ x: w.x, z: w.z }], ctx, null, FILL_TRIPS[m.kind] || 2);
@@ -51,7 +55,8 @@ export function tapJob(m, job, w, ctx) {
 // a painted patch (a Region) with job `job`; looks after the paint (kept on show while it is worked, else faded)
 export function areaJob(m, job, reg, ctx) {
   const P = ctx.paint, jobs = jobsFor(m);
-  if (!jobs.length || !jobs.includes(job) || job === jobs[0] || job === 'load') {
+  if (m.setPour && jobs.includes(job)) m.setPour(job);   // the mixer: pour that over the patch
+  if (!jobs.length || !jobs.includes(job) || job === jobs[0] || job === 'load' || m.setPour) {
     if (!m.workArea(reg)) return false;
     if (P && m.area !== reg) P.forget(reg);   // joined an area it is already working: that one shows it
     return true;
@@ -176,7 +181,8 @@ const PICS = {
     <path d="M17 4 L45 4 Q52 12 43 20 L21 20 Q12 12 17 4 Z" fill="#f6b616"/><path d="M19 6 L43 6" stroke="#ffd863" stroke-width="2"/>
     ${grains([[28, 25, 2.2], [35, 28, 2.2], [31, 32, 1.8]])}`),
 };
-const COLORS = { dig: ['#ffc78a', '#d9822a'], fill: ['#b8e59a', '#5ea53f'], dump: ['#ffb3a6', '#d65a4a'], load: ['#aedcf8', '#3f8fc4'] };
+const COLORS = { dig: ['#ffc78a', '#d9822a'], fill: ['#b8e59a', '#5ea53f'], dump: ['#ffb3a6', '#d65a4a'], load: ['#aedcf8', '#3f8fc4'], ...POUR_COLORS };
+Object.assign(PICS, POUR_PICS);
 
 const CSS = `
 .job-ring{position:fixed;left:0;top:0;width:0;height:0;z-index:11;pointer-events:none}
@@ -272,7 +278,7 @@ export class JobRing {
   // the mouse cursor for m: its natural job's own picture, or the picked job's
   cursorId(m) {
     const j = this.job(m), jobs = jobsFor(m);
-    if (!j || j === jobs[0]) return machineCursorId(m.action);
+    if (!j || j === jobs[0] || m.setPour) return machineCursorId(m.action);
     return j;
   }
   tap(m, w) { return tapJob(m, this.job(m), w, this.ctx); }
@@ -284,6 +290,7 @@ export class JobRing {
     b.classList.add('pressed'); setTimeout(() => b.classList.remove('pressed'), 160);
     if (this.audio && this.audio.ready && this.audio.tock) this.audio.tock();
     this.jobOf.set(m, j);
+    if (m.setPour) m.setPour(j);   // the mixer's drum shows the pick at once
     this.light(m);
     if (this.onPick) this.onPick(m, j);
   }

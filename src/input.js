@@ -212,6 +212,7 @@ export class Input {
     // the mouse's right or middle button looks around
     if (e.pointerType === 'mouse' && (e.button === 1 || e.button === 2)) { p.mode = 'pan'; return; }
     if (this.asleep) return;
+    if (this.hooks.place && this.hooks.place.placing) { p.mode = 'place'; p.grab = this.hooks.place.grab(p.x, p.y); return; }   // a quick-build plan waiting to be placed (buildjob.js)
     p.machine = this.machineAt(p.x, p.y);
     if (p.machine) return;
     const w = this.worldAt(p.x, p.y);
@@ -245,6 +246,7 @@ export class Input {
       return;
     }
     if (p.mode === 'pan') { this.hooks.panBy(p.x - px, p.y - py); return; }
+    if (p.mode === 'place') { if (p.grab) this.hooks.place.dragTo(p.x, p.y); else if (p.moved && this.ptrs.size === 1) this.hooks.panBy(p.x - px, p.y - py); this.hooks.wake(); return; }
     if (!p.moved || p.machine || this.asleep || this.ptrs.size > 1 || !p.mode) return;
     const w = this.worldAt(p.x, p.y);
     if (!w || !this.sand.inside(w.x, w.z, 0.05)) { p.cur = null; return; }
@@ -281,6 +283,7 @@ export class Input {
     if (this.ptrs.size < 2) this.pinch = null;
     if (p.mode === 'pan' || p.mode === 'pan2') return;
     const quick = performance.now() - p.t0 < TAP_MS && !p.moved;
+    if (p.mode === 'place') { this.hooks.place.letGo(p.x, p.y, !p.moved); this.hooks.wake(); return; }
     if (this.asleep) { if (quick && this.ptrs.size === 0) this.sleepyTap(); return; }
     if (p.machine) { if (!p.moved) this.tapMachine(p.machine); return; }
     // toys hop, crabs hide, the gull flies off and the worker waves when tapped

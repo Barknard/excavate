@@ -16,8 +16,13 @@
 //
 //   new BuildWork(host)    host: the Builder (build.js): sand, extras, fleet, audio, group, camera, canvas,
 //                          plant(k, x, z, size), spring(x, z, rate, secs), toys, onChange(id | null)
-//   .start(id, area) -> true     .cancel()     .release(m, keepChild)     .update(dt) -> true while it runs
-//   .id (the scene being built, or null)
+//   .start(id, area, { place }) -> true     .cancel()     .release(m, keepChild)     .update(dt) -> true while it runs
+//   .id (the scene being built or placed, or null)
+//   placing (place: true): the ghost lies on the sand and nobody works yet. The player drags it with a finger (or taps
+//   a spot to move it there; a drag that starts off it looks around), turns it a quarter with the round arrow, and
+//   the big green check starts the build (.go()). It stays inside the sandbox (in the Nature Preserve: inside the sim
+//   window, and the check waits while the window is away from the world's middle). Input hooks (input.js):
+//   .placing, .grab(sx, sy) -> true on the ghost, .dragTo(sx, sy), .letGo(sx, sy, tap)
 //
 // A machine the child takes over (gives an order, or presses its stop sign) drops its build orders and is left alone
 // for the rest of the build. The ghost's cells fade as they are done; a soft chime when the whole scene is done.
@@ -59,29 +64,47 @@ export class BuildWork {
   constructor(host) {
     this.host = host;
     this.J = null;
-    this.xBtn = null;
+    this.btns = undefined;   // the buttons on the plan (made the first time they show)
     this._v = new THREE.Vector3();
   }
   get id() { return this.J && !this.J.ending ? this.J.id : null; }
   get active() { return !!this.J; }
 
   // ------------------------------------------------------------------ start
-  start(id, area) {
-    const H = this.host, sand = H.sand;
-    if (this.J) this.cancel();
-    const recipe = RECIPES[id];
-    if (!recipe) return false;
-    // a lake, hill, castle or quarry has its middle shifted off the crane's base (no crane standing in the lake,
-    // and the fleet is not wedged against it)
-    const crane = H.fleet.find((m) => m.kind === 'crane' && m.home), core = CORE[id];
+  start(id, area, { place = false } = {}) {
+    const H = this.host;
+    if (this.J) this.drop();
+    if (!RECIPES[id] || !area) return false;
+    const J = this.lay(id, { ...area, rot: area.rot | 0 }, (Math.random() * 2147483646 + 1) | 0, true);
+    if (!J) return false;
+    this.J = J;
+    J.placing = place;
+    if (H.onChange) H.onChange(id);
+    this.showX(true);
+    if (place) this.showPlace(true);
+    return true;
+  }
+
+  // a lake, hill, castle or quarry has its middle shifted off the crane's base (no crane standing in the lake,
+  // and the fleet is not wedged against it)
+  offCrane(id, x, z) {
+    const crane = this.host.fleet.find((m) => m.kind === 'crane' && m.home), core = CORE[id];
     if (crane && core) {
-      const hx = crane.home.x, hz = crane.home.z, ox = area.x - hx, oz = area.z - hz, d = Math.hypot(ox, oz);
-      if (d < core) area = { ...area, x: hx + (d > 0.01 ? ox / d : -1) * core, z: hz + (d > 0.01 ? oz / d : 0) * core };
+      const hx = crane.home.x, hz = crane.home.z, ox = x - hx, oz = z - hz, d = Math.hypot(ox, oz);
+      if (d < core) return [hx + (d > 0.01 ? ox / d : -1) * core, hz + (d > 0.01 ? oz / d : 0) * core];
     }
-    let seed = (Math.random() * 2147483646 + 1) | 0;
+    return [x, z];
+  }
+
+  // the plan, its parts and its ghost for scene id in area (seed: the same seed lays out the same scene)
+  lay(id, area, seed0, fadeIn) {
+    const H = this.host, sand = H.sand, recipe = RECIPES[id];
+    const [ax, az] = this.offCrane(id, area.x, area.z);
+    area = { ...area, x: ax, z: az };
+    let seed = seed0;
     const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
     const P = makePlan(sand, id, area, rnd);
-    if (!P || !P.list.length) return false;
+    if (!P || !P.list.length) return null;
     const RN = P.RN;
     // the plan's sand cells grouped by work-area cell (for laying ground where a machine passes)
     const cnt = new Int32Array(RN * RN + 1);
@@ -89,10 +112,11 @@ export class BuildWork {
     for (let q = 1; q <= RN * RN; q++) cnt[q] += cnt[q - 1];
     const ord = new Int32Array(P.N), fillAt = cnt.slice(0, RN * RN);
     for (let c = 0; c < P.N; c++) ord[fillAt[P.rc[c]]++] = c;
-    const J = this.J = {
+    const J = {
       id, P, t: 0, tick: 0, parts: [], owner: new Map(), claimed: new Set(), ending: false, endT: 0,
       start: cnt, ord, painted: new Uint8Array(P.N), wave: [], props: [], toysMade: [], dirty: null,
       sceneReg: regionOf(sand.size, P.list), measureAt: 0, refresh: false,
+      area, seed: seed0, placing: false, at: [P.cx, P.cz], moved: false, grabbed: null,
     };
     const sc = P.sc;
     for (const def of recipe) {
@@ -123,14 +147,113 @@ export class BuildWork {
       J.parts.push(p);
     }
     for (const p of J.parts) if (p.kind === 'spoil') p.of = J.parts.find((q) => q.id === p.def.of) || null;
+    // where a finger picks the plan up while placing: its cells, and a finger's width round them
+    const hit = J.hit = new Uint8Array(RN * RN);
+    for (const p of J.parts) for (const c of p.cells) {
+      const i = c % RN, j = (c / RN) | 0;
+      for (let b = Math.max(0, j - 2); b <= Math.min(RN - 1, j + 2); b++) for (let a = Math.max(0, i - 2); a <= Math.min(RN - 1, i + 2); a++) hit[b * RN + a] = 1;
+    }
     // the ghost
-    J.ghost = new Ghost(P, J.parts);
+    J.ghost = new Ghost(P, J.parts, { fadeIn });
     H.group.add(J.ghost.mesh);
     J.refresh = true;
-    if (H.onChange) H.onChange(id);
-    this.showX(true);
+    return J;
+  }
+
+  // ------------------------------------------------------------------ placing
+  get placing() { return !!(this.J && this.J.placing && !this.J.ending); }
+  // lay the scene being placed again at (x, z), turned rot quarters (the same scene, the sand as it is now)
+  relay(x, z, rot) {
+    const old = this.J;
+    const J = this.lay(old.id, { ...old.area, x, z, rot }, old.seed, false);
+    if (!J) return false;
+    J.placing = old.placing;
+    this.host.group.remove(old.ghost.mesh);
+    old.ghost.dispose();
+    this.J = J;
+    J.moved = true;
     return true;
   }
+  // where the plan's middle may be for a wish of (x, z): off the crane's base and inside the sandbox
+  fit(x, z) {
+    const J = this.J, P = J.P, half = this.host.sand.size / 2;
+    [x, z] = this.offCrane(J.id, x, z);
+    return [clamp(x, -half + P.ex + 0.6, half - P.ex - 0.6) || 0, clamp(z, -half + P.ez + 0.6, half - P.ez - 0.6) || 0];
+  }
+  // the point on the ground (a level plane at the plan's height) under screen point (sx, sy)
+  groundAt(sx, sy) {
+    const H = this.host, J = this.J;
+    if (!H.camera || !H.canvas) return null;
+    const r = H.canvas.getBoundingClientRect();
+    if (!r.width || !r.height) return null;
+    this._ndc = this._ndc || new THREE.Vector2();
+    this._ray = this._ray || new THREE.Raycaster();
+    this._ndc.set((sx - r.left) / r.width * 2 - 1, -((sy - r.top) / r.height) * 2 + 1);
+    this._ray.setFromCamera(this._ndc, H.camera);
+    const [x, z] = J.at, s = H.sand, y = s.inside(x, z) ? s.surfaceAt(x, z) : 0;
+    const ro = this._ray.ray.origin, rd = this._ray.ray.direction;
+    if (Math.abs(rd.y) < 1e-4) return null;
+    const t = (y - ro.y) / rd.y;
+    return t > 0 ? [ro.x + rd.x * t, ro.z + rd.z * t] : null;
+  }
+  // a finger (or the mouse) went down while placing: true when it is on the plan (then it drags it)
+  grab(sx, sy) {
+    if (!this.placing) return false;
+    let J = this.J;
+    J.grabbed = null;
+    if (J.at[0] !== J.P.cx || J.at[1] !== J.P.cz) { this.relay(J.at[0], J.at[1], J.P.rot); J = this.J; }   // a drag a second finger broke off
+    const g = this.groundAt(sx, sy);
+    if (!g) return false;
+    const P = J.P, [cx, cz] = J.at, half = this.host.sand.size / 2;
+    // the cell under the finger, on the plan as it was laid (before the drag that slid it)
+    const i = Math.floor((g[0] - cx + P.cx + half) / CELL), j = Math.floor((g[1] - cz + P.cz + half) / CELL);
+    if (i < 0 || j < 0 || i >= P.RN || j >= P.RN || !J.hit[j * P.RN + i]) return false;
+    J.grabbed = [cx - g[0], cz - g[1]];
+    return true;
+  }
+  dragTo(sx, sy) {
+    const J = this.J;
+    if (!this.placing || !J.grabbed) return;
+    const g = this.groundAt(sx, sy);
+    if (!g) return;
+    const at = this.fit(g[0] + J.grabbed[0], g[1] + J.grabbed[1]);
+    if (Math.abs(at[0] - J.at[0]) + Math.abs(at[1] - J.at[1]) < 1e-3) return;
+    J.at = at; J.moved = true; J.slid = true;
+  }
+  // the finger lifted: the plan is laid again where it was dragged; a tap off the plan moves it there
+  letGo(sx, sy, tap) {
+    const J = this.J;
+    if (!this.placing) return;
+    if (tap && !J.grabbed) {
+      const g = this.groundAt(sx, sy);
+      if (g) J.at = this.fit(g[0], g[1]);
+    }
+    J.grabbed = null;
+    const P = J.P;
+    if (Math.hypot(J.at[0] - P.cx, J.at[1] - P.cz) > 0.02) { this.relay(J.at[0], J.at[1], P.rot); this.tock(); }
+  }
+  // the round arrow: a quarter turn where it lies
+  turn() {
+    const J = this.J;
+    if (!this.placing) return;
+    J.grabbed = null;
+    if (this.relay(J.at[0], J.at[1], (J.P.rot + 1) % 4)) this.tock();
+  }
+  // the green check: the fleet builds it (laid once more on the sand as it is now)
+  go() {
+    const J = this.J;
+    if (!this.placing || !this.canGo()) return false;
+    if (!this.relay(J.at[0], J.at[1], J.P.rot)) return false;
+    this.J.placing = false;
+    this.showPlace(false);
+    this.showX(true);
+    const a = this.host.audio;
+    if (a && a.ready && a.whoosh) a.whoosh();
+    return true;
+  }
+  // the Nature Preserve: plans are laid on the sim window's grid round the world's middle, so only while it is there
+  canGo() { const s = this.host.sand; return !s.ox && !s.oz; }
+  tock() { const a = this.host.audio; if (a && a.ready && a.tock) a.tock(); }
 
   // the work-area cells within r of (x, z)
   disc(x, z, r) {
@@ -665,6 +788,7 @@ export class BuildWork {
     const J = this.J;
     if (!J) return false;
     dt = Math.min(dt, 0.1);
+    if (J.placing && !J.ending) return this.updatePlace(dt);
     J.t += dt;
     const H = this.host, sand = H.sand;
     if (!J.ending) {
@@ -691,6 +815,18 @@ export class BuildWork {
     return true;
   }
 
+  // while placing nobody works: the ghost follows the finger and the sand; true only while something changes
+  updatePlace(dt) {
+    const J = this.J, sand = this.host.sand;
+    let busy = J.moved;
+    J.moved = false;
+    if (J.slid) { J.slid = false; J.ghost.shift(J.at[0] - J.P.cx, J.at[1] - J.P.cz, sand); }
+    if (J.refresh) { J.refresh = false; J.ghost.refresh(); }
+    busy = J.ghost.update(dt, sand) || busy;
+    this.placeX();
+    return busy;
+  }
+
   // the whole scene is done (or ran out of time): a soft chime, the ghost fades, the machines are free again
   finish() {
     const J = this.J;
@@ -714,6 +850,7 @@ export class BuildWork {
     J.ending = true;
     J.ghost.fadeOut();
     this.showX(false);
+    this.showPlace(false);
     if (this.host.onChange) this.host.onChange(null);
   }
   // gone at once (the sandbox was reset)
@@ -726,6 +863,7 @@ export class BuildWork {
     J.ghost.dispose();
     this.J = null;
     this.showX(false);
+    this.showPlace(false);
   }
 
   chime() {
@@ -745,40 +883,77 @@ export class BuildWork {
     } catch (e) { /* no sound */ }
   }
 
-  // ------------------------------------------------------------------ the little "x" that stops the build
-  showX(on) {
-    if (typeof document === 'undefined' || !this.host.camera || !this.host.canvas) return;
-    if (!this.xBtn) {
-      const st = document.createElement('style');
-      st.textContent = `.build-x { position: fixed; left: 0; top: 0; width: 46px; height: 46px; margin: -23px 0 0 -23px; padding: 0;
-  border: 3px solid rgba(255,138,61,.9); border-radius: 50%; background: rgba(255,255,255,.88); cursor: pointer; z-index: 11;
-  touch-action: none; -webkit-tap-highlight-color: transparent; box-shadow: 0 2px 6px rgba(0,0,0,.25); }
-.build-x[hidden] { display: none; }
-.build-x svg { width: 100%; height: 100%; display: block; }
-.build-x:active { transform-origin: center; filter: brightness(.9); }`;
-      document.head.appendChild(st);
-      const b = this.xBtn = document.createElement('button');
-      b.className = 'build-x'; b.type = 'button'; b.hidden = true;
-      b.setAttribute('aria-label', 'Stop building');
-      b.innerHTML = '<svg viewBox="0 0 40 40" aria-hidden="true"><path d="M13 13 L27 27 M27 13 L13 27" stroke="#6b6b6b" stroke-width="4.5" stroke-linecap="round"/></svg>';
-      b.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); this.cancel(); });
+  // ------------------------------------------------------------------ the buttons on the plan
+  // the little x stops the build (or the placing); while placing, the big green check builds it and the round arrow
+  // turns it. They float over the plan's corner and the middle of its near edge, kept on the screen.
+  buttons() {
+    if (this.btns !== undefined) return this.btns;
+    if (typeof document === 'undefined' || !this.host.camera || !this.host.canvas) return null;
+    const st = document.createElement('style');
+    st.textContent = `.build-x, .build-go, .build-turn { position: fixed; left: 0; top: 0; padding: 0; border-radius: 50%; cursor: pointer;
+  z-index: 11; touch-action: none; -webkit-tap-highlight-color: transparent; -webkit-user-select: none; user-select: none; }
+.build-x { width: 46px; height: 46px; margin: -23px 0 0 -23px; border: 3px solid rgba(255,138,61,.9); background: rgba(255,255,255,.88);
+  box-shadow: 0 2px 6px rgba(0,0,0,.25); }
+.build-go { width: 88px; height: 88px; margin: -44px 0 0 -44px; border: 5px solid #fff; background: #3dbb55;
+  box-shadow: 0 5px 0 #23853a, 0 6px 14px rgba(0,0,0,.3); animation: build-pop .35s ease-out, build-beat 1.4s ease-in-out .5s 3; }
+.build-turn { width: 56px; height: 56px; margin: -28px 0 0 -28px; border: 4px solid #3f9a6a; background: rgba(255,255,255,.92);
+  box-shadow: 0 3px 0 #2c6f4c, 0 4px 8px rgba(0,0,0,.25); animation: build-pop .35s ease-out; }
+.build-x[hidden], .build-go[hidden], .build-turn[hidden] { display: none; }
+.build-go.wait { opacity: .35; filter: grayscale(.8); animation: none; }
+.build-x svg, .build-go svg, .build-turn svg { width: 100%; height: 100%; display: block; pointer-events: none; }
+.build-x:active, .build-go:active, .build-turn:active { filter: brightness(.9); }
+@keyframes build-pop { from { transform: scale(.3); opacity: 0; } 70% { transform: scale(1.1); opacity: 1; } to { transform: scale(1); } }
+@keyframes build-beat { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.09); } }`;
+    document.head.appendChild(st);
+    const make = (cls, label, svg, act) => {
+      const b = document.createElement('button');
+      b.className = cls; b.type = 'button'; b.hidden = true;
+      b.setAttribute('aria-label', label);
+      b.innerHTML = svg;
+      b.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); act(); });
       for (const t of ['pointerup', 'click', 'contextmenu']) b.addEventListener(t, (e) => { e.preventDefault(); e.stopPropagation(); });
       document.body.appendChild(b);
-      this.xs = [-1, -1];
-    }
-    this.xBtn.hidden = !on;
+      b.pos = [-1, -1];
+      return b;
+    };
+    this.btns = {
+      x: make('build-x', 'Stop building', '<svg viewBox="0 0 40 40" aria-hidden="true"><path d="M13 13 L27 27 M27 13 L13 27" stroke="#6b6b6b" stroke-width="4.5" stroke-linecap="round"/></svg>', () => this.cancel()),
+      go: make('build-go', 'Build it here', '<svg viewBox="0 0 40 40" aria-hidden="true"><path d="M10.5 20.5 L17.5 27.5 L29.5 12.5" stroke="#fff" stroke-width="5" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>', () => this.go()),
+      turn: make('build-turn', 'Turn it', '<svg viewBox="0 0 40 40" aria-hidden="true"><path d="M11.3 25 A10 10 0 1 1 28.4 22.4" stroke="#3f9a6a" stroke-width="4.5" fill="none" stroke-linecap="round"/><path d="M33.8 24.4 L24.6 21 L27.6 29.6 Z" fill="#3f9a6a" stroke="#3f9a6a" stroke-width="2" stroke-linejoin="round"/></svg>', () => this.turn()),
+    };
+    return this.btns;
   }
+  showX(on) { const B = this.buttons(); if (B) B.x.hidden = !on; }
+  showPlace(on) { const B = this.buttons(); if (B) { B.go.hidden = !on; B.turn.hidden = !on; } }
+  // the buttons follow the plan on the screen (the camera moves, the plan is dragged)
   placeX() {
-    const b = this.xBtn, J = this.J;
-    if (!b || b.hidden || !J) return;
-    const P = J.P, [x, z] = P.toWorld(P.ra * 0.82, -P.rb * 0.82);
-    const v = this._v.set(x, this.host.sand.inside(x, z) ? this.host.sand.surfaceAt(x, z) + 0.4 : 0.4, z).project(this.host.camera);
-    const r = this.host.canvas.getBoundingClientRect();
-    const sx = Math.max(r.left + 34, Math.min(r.right - 34, r.left + (v.x + 1) / 2 * r.width));
-    const sy = Math.max(r.top + 34, Math.min(r.bottom - 130, r.top + (1 - v.y) / 2 * r.height));
-    if (Math.abs(sx - this.xs[0]) > 0.5 || Math.abs(sy - this.xs[1]) > 0.5) {
-      this.xs = [sx, sy];
-      b.style.transform = `translate(${sx.toFixed(1)}px, ${sy.toFixed(1)}px)`;
+    const B = this.btns, J = this.J;
+    if (!B || !J) return;
+    const P = J.P, [cx, cz] = J.placing ? J.at : [P.cx, P.cz];
+    const odd = P.rot & 1, sa = odd ? P.rb : P.ra, sb = odd ? P.ra : P.rb;   // the plan's reach along screen right, down
+    const R = Math.SQRT1_2, r = this.host.canvas.getBoundingClientRect();
+    // above the tool tray when it is out (the tray covers the bottom of the screen)
+    const tray = this.tray || (this.tray = typeof document !== 'undefined' && document.getElementById ? document.getElementById('tools') : null);
+    const tb = tray && tray.getBoundingClientRect && !(tray.classList && tray.classList.contains('tucked')) ? tray.getBoundingClientRect() : null;
+    const low = tb && tb.top > r.top + r.height * 0.4 ? Math.min(r.bottom, tb.top) : r.bottom - 90;   // (tucked: clear of its handle)
+    const put = (b, a, d, m, mb, dx = 0, mt = m) => {
+      if (b.hidden) return null;
+      const x = cx + (a + d) * R, z = cz + (d - a) * R, s = this.host.sand;
+      const v = this._v.set(x, s.inside(x, z) ? s.surfaceAt(x, z) + 0.4 : 0.4, z).project(this.host.camera);
+      const sx = Math.max(r.left + m, Math.min(r.right - m, r.left + (v.x + 1) / 2 * r.width + dx));
+      const sy = Math.max(r.top + mt, Math.min(low - mb, r.top + (1 - v.y) / 2 * r.height));
+      if (Math.abs(sx - b.pos[0]) > 0.5 || Math.abs(sy - b.pos[1]) > 0.5) this.moveBtn(b, sx, sy);
+      return b.pos;
+    };
+    put(B.x, sa * 0.82, -sb * 0.82, 34, 40, 0, 100);   // kept below the full screen button in the top corner
+    const g = put(B.go, 0, sb * 0.5, 60, 62);
+    if (g && !B.turn.hidden) {
+      // the round arrow just left of the check (right of it when the check sits against the left edge)
+      const tx = g[0] - 104 < r.left + 40 ? g[0] + 104 : g[0] - 104, ty = g[1] + 8, b = B.turn;
+      if (Math.abs(tx - b.pos[0]) > 0.5 || Math.abs(ty - b.pos[1]) > 0.5) this.moveBtn(b, tx, ty);
     }
+    if (!B.go.hidden) B.go.classList.toggle('wait', !this.canGo());
   }
+  // by left and top, so the buttons' little pop and beat (transform: scale) never move them
+  moveBtn(b, x, y) { b.pos = [x, y]; b.style.left = `${x.toFixed(1)}px`; b.style.top = `${y.toFixed(1)}px`; }
 }

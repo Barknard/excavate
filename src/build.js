@@ -1,14 +1,18 @@
 // Quick build: a little scene (a lake, a road, a hill, a nature corner, a sand castle or a quarry) in front of the
-// camera. A scene card lays the plan on the sand as a soft see-through ghost and the fleet builds it for real
-// (buildplan.js, buildjob.js): diggers dig, trucks haul, the bulldozer, grader and roller shape, the water truck fills
-// and the crane sets the rocks. Tapping the same card again (or the little x on the plan) stops the build.
+// camera. A scene card lays the plan on the sand as a soft see-through ghost; the player drags it where they want it
+// and presses the big green check, and the fleet builds it for real (buildplan.js, buildjob.js): diggers dig, trucks
+// haul, the bulldozer, grader and roller shape, the water truck fills and the crane sets the rocks. Tapping the same
+// card again (or the little x on the plan) stops the build.
 //
 // Public API: new Builder({ sand, extras, fleet, audio, depth, camera, canvas }), .group (the plan, trees and bushes:
 //   add it to the scene)
-//   .build(id, area, { instant })  id one of SCENES; area { x, z, ra, rb }: the middle of the view and how far the
-//                     scene may reach along screen right (ra) and screen down (rb), in world units (see buildArea in
-//                     main.js). The machines build it; instant: true (a hidden grown-up option, from the console)
-//                     morphs the sand into it at once instead, as quick build used to.
+//   .build(id, area, { instant, go })  id one of SCENES; area { x, z, ra, rb }: the middle of the view and how far
+//                     the scene may reach along screen right (ra) and screen down (rb), in world units (see buildArea
+//                     in main.js). The plan first waits on the sand for the player to drag it where they want it (or
+//                     tap a spot), turn it with the round arrow and press the big green check (.go()); only then do
+//                     the machines build it. go: true builds it at once where it lies (tests, the console);
+//                     instant: true (a hidden grown-up option) morphs the sand into it at once instead.
+//   .placing (the plan waits for the check)     .go() the check     .turn() the round arrow
 //   .release(m, keepChild)  the child took machine m over: it drops its build work     .cancel() stops the build
 //   .onChange(id | null)    set it to hear when a build starts or ends (the picker marks the card)
 //   .update(dt) -> true while anything moves     .clear() (the sandbox was reset)     .busy (a scene is growing)
@@ -309,13 +313,13 @@ export class Builder {
   }
 
   // build scene id in area { x, z, ra, rb } (see the top of this file): the same scene again stops the build
-  build(id, area, { instant = false } = {}) {
+  build(id, area, { instant = false, go = false } = {}) {
     const make = MAKERS[id];
     if (!make || !area) return false;
     if (!instant) {
       if (this.work.id === id) { this.work.cancel(); return false; }
       if (id === 'nature') plantTemplates();   // made once now, not in the frame the trees go in
-      const ok = this.work.start(id, area);
+      const ok = this.work.start(id, area, { place: !go });
       this.busy = this.work.active;
       return ok;
     }
@@ -412,6 +416,10 @@ export class Builder {
   // the child took machine m over (an order of its own, or its stop sign): it drops its part of the build
   release(m, keepChild = true) { this.work.release(m, keepChild); }
   cancel() { this.work.cancel(); }
+  // placing (see buildjob.js): the plan waits on the sand for the player to move it, turn it and press the check
+  get placing() { return this.work.placing; }
+  go() { return this.work.go(); }
+  turn() { this.work.turn(); }
   // for the build job: a tree or bush grows in at (x, z); a spring wells up there for a while
   plant(k, x, z, sz) {
     const T = plantTemplates(), s = this.sand;

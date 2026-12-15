@@ -450,6 +450,7 @@ const input = new Input({
       wakeRender();
     },
     wake: () => wakeRender(),
+    place: builder.work,   // quick build's plan waiting to be dragged into place (buildjob.js)
     openParent: () => panel.open(),
     newDay: () => { panel.actions.newSession(); wakeRender(); },
     panelOpen: () => panel.isOpen,
