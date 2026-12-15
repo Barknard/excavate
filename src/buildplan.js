@@ -285,7 +285,9 @@ export const RECIPES = {
     { id: 'grade', kind: 'grade', how: 'area', zones: ['road', 'shoulder'], machines: ['grader'], paint: 'under', kinds: ['shoulder'], budget: 120 },
     { id: 'fill', kind: 'fill', zones: ['road', 'shoulder'], sel: 'fill', machines: ['loader', 'skidsteer'], n: 2, budget: 100 },
     { id: 'bring', kind: 'bring', zones: ['road'], sel: 'fill', machines: ['dumptruck'], budget: 100 },
-    { id: 'roll', kind: 'roll', zones: ['road'], machines: ['roller'], after: ['fill', 'bring'], paint: 'top', kinds: ['road'], budget: 110 },
+    // the water truck damps the new fill first, as real crews do, so the roller packs it hard (skipped without one)
+    { id: 'wet', kind: 'wet', zones: ['road'], machines: ['watertruck'], after: ['fill', 'bring'], budget: 45 },
+    { id: 'roll', kind: 'roll', zones: ['road'], machines: ['roller'], after: ['fill', 'bring', 'wet'], paint: 'top', kinds: ['road'], budget: 110 },
     { id: 'rocks', kind: 'props', after: ['fill'], budget: 120 },
   ],
   hill: [
@@ -328,7 +330,7 @@ export const RECIPES = {
 // the ghost's colours for each kind of part (soft, see-through)
 export const COLORS = {
   dig: 0xff8a3d, spoil: 0xffd23f, fill: 0xffd23f, bring: 0xffd23f, push: 0xe9b36a, grade: 0xb7bdc4, roll: 0x6f7a85,
-  water: 0x3fa7f0, pour: 0xf2a3c0, props: 0xffffff, trees: 0x3f9a3a, spring: 0x3fa7f0,
+  water: 0x3fa7f0, pour: 0xf2a3c0, props: 0xffffff, trees: 0x3f9a3a, spring: 0x3fa7f0, wet: 0x7cc3ee,
 };
 const MEADOW = 0x8fd46a;
 

@@ -1042,7 +1042,8 @@ export class Machine {
       }
       return 0;
     }
-    if (k <= 0) {
+    // never into a swinging excavator's reach: stop at the edge until it holds its swing (foreman.js)
+    if (k <= 0 || (this.fleet.foreman && this.fleet.foreman.swingGate(this, d, dh) <= 0)) {
       this.v = 0; this.turn = 0; this._spd = 0;
       return 0;
     }
@@ -2930,6 +2931,7 @@ class TruckBase extends Machine {
     if (this.helpT > 0) return;
     this.helpT = 1;
     for (const o of this.fleet) if (o.dockWith === this) { this.idle = 0; return; }
+    if (this.fleet.foreman && this.fleet.foreman.holdTruck(this)) return;   // waiting in line for its turn (foreman.js)
     if (this.load >= this.fillAt()) {
       if (this.haulNext && this.job) this.haulNext();
       else if (this.dumpZone && this.dumpZone.length) {
@@ -2957,7 +2959,9 @@ class TruckBase extends Machine {
     if (this.job && this.job.mate === dig) this.helpTries = (this.helpTries || 0) + 1;
     this.state = 'driving';
     this.steps = [];
-    if (spot.pre) this.steps.push({ k: 'drive', x: spot.pre[0], z: spot.pre[1], tol: 0.6 });
+    // (the lead-in point only from further off: a truck waiting in the foreman's line a few metres away drives straight in)
+    const pos0 = this.root.position;
+    if (spot.pre && !(this.job && this.job.side && Math.hypot(spot.x - pos0.x, spot.z - pos0.z) < 7)) this.steps.push({ k: 'drive', x: spot.pre[0], z: spot.pre[1], tol: 0.6 });
     this.steps.push({ k: 'drive', x: spot.x, z: spot.z, tol: 0.4 });
   }
   findDigger() {
@@ -3009,6 +3013,9 @@ class TruckBase extends Machine {
     let sx = dz, sz = -dx;
     const R = Z || p;
     if ((R.x - E.x) * sx + (R.z - E.z) * sz < 0) { sx = -sx; sz = -sz; }
+    // the foreman's loading side (double-side loading: one truck each side of the digger, foreman.js)
+    const sd = team && this.job.side;
+    if (sd && sx * sd.x + sz * sd.z < 0) { sx = -sx; sz = -sz; }
     // bodies now touch instead of passing through: close enough that the bed stays in the arm's dump reach (under 4 m
     // from the excavator's swing) even when the truck comes in nose first the other way, but clear of its tracks
     // the truck's middle goes level with the swing: it may drive in or back in, and either way the bed (a metre behind
@@ -3325,6 +3332,7 @@ export const MIX_POURS = {
   soil: { mat: 1, moist: 0.45, col: GROUND[1].gcol[0] },
   gravel: { mat: 2, moist: 0.3, col: GROUND[2].gcol[0] },
   clay: { mat: 3, moist: 0.45, col: GROUND[3].gcol[0] },
+  rock: { mat: 6, moist: 0.1, col: GROUND[6].gcol[0] },   // coarse rubble, nearly dry
   water: { water: true, col: '#4b9fe0' },
 };
 const MIX_WATER = 6;   // water poured per second
@@ -5210,3 +5218,9 @@ export function mergeMachine(m) {
   const M = mats(), own = new Set([m.loadMesh, m.hload, ...(m.looks || [])].filter(Boolean));
   return mergeRig(m.root, { exclude: (o) => own.has(o) || o.material === M.sand || o.material === M.wet || (LOOKS && LOOKS.includes(o.material)) }) || true;
 }
+
+// The model builders and helpers above, for machines that live in files of their own (feller.js): one export, so a
+// new machine is built from the very same parts, paints and arm maths as the rest of the fleet.
+export const MACHINE_KIT = { CB, mats, rbox, box, cyl, pin, rod, sphere, profile, tube, torus, marker, cab, lamp, stack, precleaner,
+  rails, Ram, lampMarker, solve2, poseStep, propsOf, HEFT, AX_X, AX_Y, ease, lerp, clamp, wrapAngle, lerpAngle,
+  palette: { Y, YD, DK, BK, ST, RD, WH, OR, BL, GR, CH, AMB, LR, RB } };

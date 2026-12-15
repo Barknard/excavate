@@ -70,11 +70,11 @@ export const GROUND = [
     col: ['#8a6d4f', '#6b5038', '#563e2a'], gcol: ['#7f6347', '#624833', '#4e3826'] },
   { name: 'rock', firm: 1, grip: 0.85, wetFirm: 1, wetGrip: 0.75,
     angDry: 50, angDamp: 52, mPeak: 0.5, angSoaked: 50, angSlurry: 40, loose: [40, 42, 40],
-    soak: 0.003, hold: 0.01, drain: 0.003, dryRate: 3, erode: 0.03, grain: 1.6,
+    soak: 0.003, hold: 0.01, drain: 0.003, dryRate: 3, erode: 0.004, grain: 1.6,
     col: ['#a29d94', '#8e8980', '#7c7870'], gcol: ['#99948a', '#86817a', '#76716a'] },
   { name: 'red rock', firm: 1, grip: 0.85, wetFirm: 1, wetGrip: 0.75,
     angDry: 50, angDamp: 52, mPeak: 0.5, angSoaked: 50, angSlurry: 40, loose: [40, 42, 40],
-    soak: 0.003, hold: 0.01, drain: 0.003, dryRate: 3, erode: 0.03, grain: 1.5,
+    soak: 0.003, hold: 0.01, drain: 0.003, dryRate: 3, erode: 0.004, grain: 1.5,
     col: ['#c8724a', '#b0603b', '#99512f'], gcol: ['#bd6a43', '#a65a37', '#8f4c2d'] },
   { name: 'grass', firm: 0.6, grip: 0.9, wetFirm: 0.48, wetGrip: 0.7,
     angDry: 40, angDamp: 62, mPeak: 0.5, angSoaked: 55, angSlurry: 18, loose: [37, 45, 30],
@@ -110,6 +110,10 @@ const G_ERODE = Float32Array.from(GROUND, (g) => g.erode);
 const G_COH   = [   2,   6,  1.2,  20,  12,   3,   4,   4,    6 ];
 const G_CHUNK = [ 0.42, 0.5, 0.42, 0.85, 0.7, 0.5, 0.5, 0.5, 0.5 ];
 const G_ROLL  = [   0,   0,  0.38,   0,   0,   0,  0.3, 0.3,   0 ];
+// seep  how easily water soaks through a wall of it, from a pond to lower ground beyond (sand and gravel leak, clay
+//       and rock hold). Water seeping out at the far foot washes a little of it away (piping), so a leaky dam slowly
+//       slumps and breaks, while a rock or clay dam stays put.
+const G_SEEP  = [   1,  0.3,   3,  0.02, 0.3, 0.05,  0,   0,  0.3 ];
 const G_SLUMP = [ 0.006, 0.025, 0.003, 0.04, 0.03, 0.03,  0,   0,  0.02 ];   // chance a big slide takes a chunk of the flank with it
 const G_LUMP  = [ 0.4,  1,   0.5,  1.25, 1.1, 0.7, 0.7, 0.7,  1 ];
 const JIT_MIN = 0.65, JIT_SPAN = 0.6;   // resting angles vary 0.65x to 1.25x over the ground's patches and lumps
@@ -159,11 +163,29 @@ const W_THIN = 5;          // extra drag on thin sheets (fading out by W_STICK_D
 const W_SOAK_KEEP = 4e-5;  // water soaking in per wet cell per frame that keeps a block going until it has soaked in
 const PACK_SOAK = 0.75;    // fully packed ground drinks this much slower (1 - PACK_SOAK of the loose rate)
 const PACK_MID = 128;      // a fresh sandbox is half packed (pack[] is 0 loose .. 255 rolled hard)
+// ground packed harder than a fresh sandbox's stands up to running water better: rolled hard (255), water cuts it at
+// 1 - PACK_HOLD of the rate (so a rolled dam holds, and a spillway over it cuts slowly); looser ground is as before
+const PACK_HOLD = 0.7;
+const packHold = (p) => (p > PACK_MID ? 1 - PACK_HOLD * (p - PACK_MID) / (255 - PACK_MID) : 1);
 const ROCK_CUT = 0.22;     // the preserve's rock: a bite into it takes this share of what it would take of loose ground
 // the beach (see makeBeach): the sea strip holds its water level, topped up gently when water runs off along a trench
 const SEA_TOL = 0.003;     // the sea is topped up only when it has dropped more than this (so it can sleep)
 const SEA_RATE = 0.06;     // how fast a low sea cell is topped up (depth per paced second): calm, not a flood
 const SEA_CAP = 9000;      // the most water the box may hold before the sea stops topping up (keeps the step cheap)
+// the Nature Preserve's river (preserve.js tells setRiver where it comes into the window and where it leaves): it runs
+// from its spring down to the lake, so river water a dam has cut off from the way out is pushed up behind the dam, as
+// if the river kept flowing in, until it spills over the dam's lowest point (and cuts a spillway) or fills the hollow
+const SEEP_EVERY = 8;      // frames between seepage steps (see seep)
+const SEEP_K = 1.0;        // seepage pace: depth per paced second through sand for a head of 1 across a wall 1 unit thick
+const SEEP_SPAN = 10;      // the thickest wall (cells) water can seep through
+const SEEP_PIPE = 0.6;     // how much ground the seeping water washes out of the dam's far foot, per unit of water
+const RIVER_EVERY = 15;    // frames between looks at which of the river's water is backed up
+const RIVER_SEED = 2.5;    // the river's water this close to where it comes in and where it goes out
+const RIVER_WET = 0.003;   // water at least this deep joins the river's water to its neighbours'
+const POOL_TOL = 0.04;     // water standing this far above the river's level is backed up (not just a ripple)
+const PUSH_RATE = 0.03;    // how fast the river water behind a dam rises (depth per paced second, while it is all river)...
+const PUSH_MAX = 140;      // ...but the river brings in no more than this (cells x depth per paced second, a few hoses)
+const POOL_MAX = 1.0;      // the highest the river backs up above its level
 const BEACH_DROP = 0.25;   // the sea's surface sits this far below a fresh sandbox's sand
 const BEACH_W = 4.2;       // the cove reaches this far out from the wall at its middle...
 const BEACH_L = 12.5;      // ...and this far along the wall each way from the middle
@@ -239,6 +261,8 @@ export class Sand {
     this.rock = null;
     this.seaLevel = -1;
     this.seaIn = 0; this.seaOut = 0;   // water the sea has topped up and taken back (bookkeeping, for tests)
+    // the preserve's river (see setRiver): its ends in the window, which cells are backed up behind a dam (riverMark 2)
+    this.river = null; this.riverMark = null; this.riverQ = null; this.pushN = 0;
     this.seepShow = false; this.seepFrame = -1e9;   // a resting puddle soaked back a little: worth one redraw
     this._gs = new Float64Array(GROUND.length);
     const NB = this.nb * this.nb;
@@ -265,7 +289,8 @@ export class Sand {
     this.pours = [];                       // x, z, r of water poured since the renderer last looked
     this.slides = new Float32Array(4 * 32); // x, z, dirx, dirz of sand that just slid down a steep slope
     this.slideN = 0;
-    this.slumpQ = new Float32Array(4 * 3); this.slumpN = 0;   // slumps found by settle, done after its sweep
+    this.slumpQ = new Float32Array(4 * 3); this.slumpN = 0;
+    this.seeped = 0;                       // water that has soaked through walls so far (for tests)   // slumps found by settle, done after its sweep
   }
 
   idx(i, j) { return j * this.n + i; }
@@ -579,7 +604,7 @@ export class Sand {
           const soft = Math.max(0, this.h[k] - rock[k]);
           hard = (take - soft) * ROCK_CUT;
           take = soft + hard;
-        }
+        } else if (rock === null && (this.mat[k] === 6 || this.mat[k] === 7)) take *= 0.4;   // poured rock: chunky and slow to dig
         this.h[k] -= take;
         got += take;
         mo += take * this.m[k];
@@ -840,6 +865,7 @@ export class Sand {
   step(dt) {
     this.frame++;
     if (this.waterOn) this.stepWater(dt * WATER_PACE);
+    if (this.frame % SEEP_EVERY === 0) this.seep(dt * WATER_PACE * SEEP_EVERY);
     this.stepMoisture(dt);
     this.lastMoved = this.settle();
   }
@@ -992,6 +1018,72 @@ export class Sand {
     return total;
   }
 
+  // Seepage: water standing against a wall of loose ground (a dam, a trench bank) soaks through it to lower ground on
+  // the far side, faster for a higher pond, a thinner wall and a leakier kind (G_SEEP: gravel and sand leak, clay and
+  // rock hold, packing tightens it). Where it comes out at the far foot it washes a little ground away (piping), so a
+  // sand dam slowly undercuts and breaks while a rock or clay dam holds. Looks only from water cells at a pond's edge
+  // in the four grid directions, every few frames; conserves water and ground.
+  seep(dt) {
+    const n = this.n, nb = this.nb, B = BLOCK, NB = nb * nb, h = this.h, w = this.w, mat = this.mat, pack = this.pack;
+    const wetB = this.wetBlock, dx = this.dx, sea = this.shore;
+    let any = false;
+    for (let b = 0; b < NB; b++) {
+      if (!wetB[b]) continue;
+      const bi = b % nb, bj = (b / nb) | 0;
+      const iS = bi * B, iE = Math.min(n, iS + B), jS = bj * B, jE = Math.min(n, jS + B);
+      for (let j = jS; j < jE; j++) for (let i = iS, k = j * n + iS; i < iE; i++, k++) {
+        const wk = w[k];
+        if (wk < 0.03) continue;
+        const sk = h[k] + wk;
+        for (let q = 0; q < 4; q++) {
+          const di = q === 0 ? 1 : q === 1 ? -1 : 0, dj = q === 2 ? 1 : q === 3 ? -1 : 0;
+          const i1 = i + di, j1 = j + dj;
+          if (i1 < 0 || j1 < 0 || i1 >= n || j1 >= n) continue;
+          const k1 = j1 * n + i1;
+          if (h[k1] <= sk) continue;          // not a wall of dry ground standing above the water: the flow sees to it
+          // walk through the wall: the leakiest it can be is its tightest cell (a clay core stops it)
+          let kk = 1e9, L = 0, out = -1, last = -1;
+          for (let t = 1; t <= SEEP_SPAN; t++) {
+            const it = i + di * t, jt = j + dj * t;
+            if (it < 0 || jt < 0 || it >= n || jt >= n) break;
+            const kt = jt * n + it;
+            if (sea !== null && sea !== undefined && sea[kt] === 255) break;
+            if (h[kt] + w[kt] < sk - 0.03) { out = kt; L = t; break; }
+            if (h[kt] <= sk) break;            // more water at about the same level: no wall here
+            const g = mat[kt];
+            const kc = (g < G_SEEP.length ? G_SEEP[g] : 0) * (1 - pack[kt] * (0.75 / 255));
+            if (kc < kk) kk = kc;
+            if (kk <= 0) break;
+            last = kt;
+          }
+          if (out < 0 || last < 0 || kk <= 0) continue;
+          const head = sk - (h[out] + w[out]);
+          let qv = SEEP_K * kk * head / (L * dx) * dt;
+          const cap = Math.min(wk * 0.2, head * 0.25);
+          if (qv > cap) qv = cap;
+          if (qv < 1e-6) continue;
+          w[k] -= qv; w[out] += qv; this.seeped += qv;
+          const bo = (((out / n) | 0) / B | 0) * nb + (((out % n) / B) | 0);
+          this.blockW[b] -= qv; this.blockW[bo] += qv; wetB[bo] = 1;
+          this.wake[bo] = W_WAKE; this.wake[b] = W_WAKE; this.wdirty[bo] = 1;
+          // piping: the seep washes a little of the wall's far foot out onto the ground beyond
+          const g = mat[last];
+          const wash = qv * SEEP_PIPE * G_ERODE[g] * packHold(pack[last]);
+          const avail = this.rock !== null ? h[last] - this.rock[last] : h[last];
+          const take = Math.min(wash, avail > 0 ? avail : 0, 0.01);
+          if (take > 1e-6) {
+            h[last] -= take; this.lose(last, take); pack[last] = 0;
+            h[out] += take; this.cover(out, g, take);
+            this.wakeCells(last % n, (last / n) | 0, last % n, (last / n) | 0);
+            this.wakeCells(out % n, (out / n) | 0, out % n, (out / n) | 0);
+          }
+          any = true;
+        }
+      }
+    }
+    if (any) this.waterOn = true;
+  }
+
   // A slump: a scoop of the flank just above cell (i, j) lets go and slides down as one lump, leaving a curved scar
   // and a lobe at the foot. Both stand gentler than the angle of repose, so they stay, and a heap built up dump by
   // dump ends up with dents and bulges instead of a perfect cone. Conserves the ground like every other edit.
@@ -1020,7 +1112,7 @@ export class Sand {
     const h = this.h, w = this.w, m = this.m, ux = this.ux, uz = this.uz, fx = this.fx, fz = this.fz;
     const sc = this.wd, sed = this.sed, vx = this.vx, vz = this.vz, mat = this.mat, sedMat = this.sedMat;
     const inR = this.inR, prevR = this.prevR, wake = this.wake, list = this.rlist, act = this.act;
-    const rough = this.rough;
+    const rough = this.rough, shore = this.shore;
 
     // 1. the region: moving blocks and their neighbours
     inR.fill(0);
@@ -1044,6 +1136,7 @@ export class Sand {
     }
     prevR.set(inR);
     if (!any) { this.sleepWater(); return; }
+    if ((this.river !== null || this.pushN > 0) && this.frame % RIVER_EVERY === 0) this.stepRiver();
 
     // 2. substeps: enough that waves and flow cross under half a cell per substep
     const speed = Math.sqrt(W_G * Math.min(maxD, W_DCAP)) + this.maxU;
@@ -1064,13 +1157,18 @@ export class Sand {
         for (let j = jS; j < jE; j++) {
           for (let i = iS, k = j * n + iS; i < iE; i++, k++) {
             const wk = w[k], hk = h[k], sk = hk + wk;
+            // the small lumps act on shallow water as a little extra height under it, fading out as it deepens. It is
+            // each cell's own (not shared by an edge), so still water can come to rest against it instead of
+            // circling for ever (a pool behind a dam stays calm, and stays put)
+            // (not in the sea, the lake or the river, which hold their own level: there it would only pump water round)
+            const mk = wk < W_MICRO_D && shore[k] !== 255 ? rough[k] * W_MICRO * (1 - wk / W_MICRO_D) : 0;
             if (i < iLast) {
               const k2 = k + 1, w2 = w[k2];
               if (wk < W_DRY && w2 < W_DRY) { ux[k] = 0; fx[k] = 0; }
               else {
                 const h2 = h[k2], s2 = h2 + w2, bed = hk > h2 ? hk : h2;
                 let ds = sk - s2, u = ux[k];
-                { const dd = wk > w2 ? wk : w2; if (dd < W_MICRO_D) ds += (rough[k] - rough[k2]) * W_MICRO * (1 - dd / W_MICRO_D); }   // the ground's small lumps steer shallow water
+                if (w2 < W_MICRO_D && shore[k2] !== 255) ds += mk - rough[k2] * W_MICRO * (1 - w2 / W_MICRO_D); else ds += mk;   // the ground's small lumps steer shallow water
                 const dg = (ds > 0 ? sk : s2) - bed;
                 if (dg < W_STICK_D) {
                   const thr = W_STICK * (1 - dg / W_STICK_D) * (0.35 + rough[k] * 0.0051);   // uneven ground: the wet edge creeps out in fingers
@@ -1093,7 +1191,7 @@ export class Sand {
               else {
                 const h2 = h[k2], s2 = h2 + w2, bed = hk > h2 ? hk : h2;
                 let ds = sk - s2, u = uz[k];
-                { const dd = wk > w2 ? wk : w2; if (dd < W_MICRO_D) ds += (rough[k] - rough[k2]) * W_MICRO * (1 - dd / W_MICRO_D); }
+                if (w2 < W_MICRO_D && shore[k2] !== 255) ds += mk - rough[k2] * W_MICRO * (1 - w2 / W_MICRO_D); else ds += mk;
                 const dg = (ds > 0 ? sk : s2) - bed;
                 if (dg < W_STICK_D) {
                   const thr = W_STICK * (1 - dg / W_STICK_D) * (0.35 + rough[k] * 0.0051);   // uneven ground: the wet edge creeps out in fingers
@@ -1163,8 +1261,11 @@ export class Sand {
     const film = 0.0004 * dt;
     const smooth = 1 - Math.exp(-dt * 8); // the drawn flow eases, so nothing flickers
     const eroMax = W_ERODE_MAX * dt;
-    const sea = this.seaLevel, shore = this.shore, pack = this.pack, packK = PACK_SOAK / 255;
+    const sea = this.seaLevel, pack = this.pack, packK = PACK_SOAK / 255;
     const seaUp = this.waterTotal < SEA_CAP ? SEA_RATE * dt : 0, seaDown = SEA_RATE * dt;
+    // the river backed up behind a dam: each of its cells gets an even share of what the river brings in
+    const pushMark = this.pushN > 0 ? this.riverMark : null, pushTop = sea + POOL_MAX;
+    const pushA = this.pushN > 0 ? Math.min(PUSH_RATE, PUSH_MAX / this.pushN) * dt : 0;
     let newMaxD = 0, newMaxU = 0;
     for (let q = 0; q < L; q++) {
       const b = list[q], bi = b % nb, bj = (b / nb) | 0;
@@ -1173,7 +1274,10 @@ export class Sand {
       for (let j = jS; j < jE; j++) {
         for (let i = iS, k = j * n + iS; i < iE; i++, k++) {
           let wk = w[k];
-          if (shore[k] === 255) {
+          if (shore[k] === 255 && pushMark !== null && pushMark[k] === 2) {
+            // river water held back by a dam: the river keeps coming in, so it rises (and is never let down)
+            if (h[k] + wk < pushTop) { wk += pushA; w[k] = wk; this.seaIn += pushA; topped += pushA; }
+          } else if (shore[k] === 255) {
             // the sea holds its level: topped up gently where water has run off along a trench, let down again where
             // something pushed it up (a dump, a wading wheel), so it neither drains away nor floods the beach
             const dl = sea - h[k] - wk;
@@ -1237,7 +1341,7 @@ export class Sand {
                 Math.abs(hk - h[i > 0 ? k - 1 : k]), Math.abs(hk - h[i < n - 1 ? k + 1 : k]),
                 Math.abs(hk - h[j > 0 ? k - n : k]), Math.abs(hk - h[j < n - 1 ? k + n : k])) / dx;
               // gravel barely budges, clay and soil hold together better than sand
-              const ge = G_ERODE[gk] * soft;
+              const ge = G_ERODE[gk] * soft * packHold(this.pack[k]);
               let take = Math.min((cap - sk) * dt * 3 * (0.4 + Math.min(1.5, g)) * ge, eroMax * ge, hk - 0.1);
               if (this.rock !== null && hk - take < this.rock[k]) take = Math.max(0, hk - this.rock[k]);   // bare rock holds
               if (take > 0) {
@@ -1289,6 +1393,65 @@ export class Sand {
     if (!anyWake && this.frame - this.pourFrame > 30) this.sleepWater();
   }
 
+  // The preserve's river in the window (preserve.js, after every slide): { sx, sz } where it comes in (or its spring),
+  // { ex, ez } where it goes out (or the lake), world units; null when the window holds no river.
+  setRiver(r) {
+    this.river = r;
+    this.pushN = 0;
+    if (this.riverMark) this.riverMark.fill(0);
+  }
+
+  // Which of the river's water is backed up behind a dam, every RIVER_EVERY frames while the water is awake: two floods
+  // over the wet cells. The first, from where the river goes out, marks the water still joined to the way out at the
+  // river's own level (1: it flows on as before). The second, from where the river comes in, marks the rest of the
+  // water joined to it (2): held back by a dam, so the river's own cells there are topped up (stepWater) and the pool
+  // rises. Their blocks are kept awake while it rises. Water joined to neither (a puddle, a dug pond) holds its level.
+  stepRiver() {
+    const n = this.n, N = n * n, w = this.w, h = this.h, shore = this.shore, R = this.river, L = this.seaLevel;
+    if (this.riverMark === null) { this.riverMark = new Uint8Array(N); this.riverQ = new Int32Array(N); }
+    const mark = this.riverMark, Q = this.riverQ;
+    mark.fill(0);
+    this.pushN = 0;
+    if (R === null || L <= 0) return;
+    const top = L + POOL_TOL;
+    // flood from the river's wet cells within RIVER_SEED of (x, z), over wet neighbours (low ones only, for the way out)
+    const flood = (x, z, v, low) => {
+      const [ci, cj] = this.toCell(x, z), rc = RIVER_SEED / this.dx;
+      const i0 = Math.max(0, Math.floor(ci - rc)), i1 = Math.min(n - 1, Math.ceil(ci + rc));
+      const j0 = Math.max(0, Math.floor(cj - rc)), j1 = Math.min(n - 1, Math.ceil(cj + rc));
+      let qe = 0;
+      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+        const k = j * n + i;
+        if (mark[k] || shore[k] !== 255 || w[k] < RIVER_WET || (low && h[k] + w[k] > top)) continue;
+        if ((i - ci) * (i - ci) + (j - cj) * (j - cj) > rc * rc) continue;
+        mark[k] = v; Q[qe++] = k;
+      }
+      for (let q = 0; q < qe; q++) {
+        const k = Q[q], i = k % n;
+        for (let e = 0; e < 4; e++) {
+          if ((e === 0 && i === n - 1) || (e === 1 && i === 0)) continue;
+          const k2 = e === 0 ? k + 1 : e === 1 ? k - 1 : e === 2 ? k + n : k - n;
+          if (k2 < 0 || k2 >= N || mark[k2] || w[k2] < RIVER_WET || (low && h[k2] + w[k2] > top)) continue;
+          mark[k2] = v; Q[qe++] = k2;
+        }
+      }
+      return qe;
+    };
+    flood(R.ex, R.ez, 1, true);
+    const fed = flood(R.sx, R.sz, 2, false);
+    // the river's own cells held back (and not yet at the top) keep their blocks awake
+    const nb = this.nb, B = BLOCK, ptop = L + POOL_MAX;
+    let cnt = 0;
+    for (let q = 0; q < fed; q++) {
+      const k = Q[q];
+      if (shore[k] !== 255) continue;
+      cnt++;
+      if (h[k] + w[k] < ptop) { const b = (((k / n) | 0) / B | 0) * nb + ((k % n) / B | 0); if (this.wake[b] < W_WAKE) this.wake[b] = W_WAKE; }
+    }
+    this.pushN = cnt;
+    if (cnt) this.waterOn = true;
+  }
+
   // running water in cell k (flow direction ux, uz) bites into its dry, higher neighbours: up to `amt` of each, more
   // from the side the flow runs at and from softer ground, carried off as sediment. Returns how much it took.
   cutBanks(k, i, j, ux, uz, amt) {
@@ -1306,13 +1469,14 @@ export class Sand {
       const push = toward > 0 ? 0.25 + toward : 0.25 + toward * 0.2;
       if (push <= 0) continue;
       const g2 = this.mat[k2];
-      let take = amt * push * G_ERODE[g2] * (0.2 + rough[k2] * 0.0063);
+      const p2 = this.pack[k2];
+      let take = amt * push * G_ERODE[g2] * (0.2 + rough[k2] * 0.0063) * packHold(p2);
       if (this.rock && h[k2] - take < this.rock[k2]) take = Math.max(0, h[k2] - this.rock[k2]);   // rock banks hold
       if (take > rise * 0.35) take = rise * 0.35;
       if (take <= 1e-6) continue;
       h[k2] -= take;
       if (g2 !== this.under[k2] || this.fresh[k2] > 0) this.lose(k2, take);
-      if (this.pack[k2]) this.pack[k2] = 0;          // the slumped bank is loose
+      if (p2) this.pack[k2] = take >= 0.02 ? 0 : p2 * (1 - take * 50);   // the slumped bank loosens, bite by bite
       if (take > this.sed[k]) this.sedMat[k] = g2;
       this.sed[k] += take;
       got += take;
@@ -1471,6 +1635,7 @@ export class Sand {
     for (const a of [this.ux, this.uz, this.fx, this.fz, this.vx, this.vz]) a.fill(0);
     this.wake.fill(0); this.prevR.fill(0); this.inR.fill(0); this.act.fill(0);
     this.blockW.fill(0); this.wetBlock.fill(0);
+    this.pushN = 0;   // which river water is backed up is looked at again (stepRiver)
     let t = 0;
     for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
       const v = w[j * n + i];

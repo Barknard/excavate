@@ -3,7 +3,8 @@
 // this for every coarse lattice point and cell once at the start; flora.js and the animals ask it where things grow.
 //
 // Layout (north is -z, east is +x), round the gravel yard in the middle:
-//   north: snowy mountain (rock under snow, bare rock where it is steep, gravel scree at its foot)
+//   north: a mountain range: three tall rocky peaks (bare rock faces, snowy tops) standing on a broad snowfield with a
+//          clear snow line round it, and a gravel scree apron below that down to the meadow
 //   north east: red rock canyon (flat topped mesas with sheer walls, a rubble floor the track runs along)
 //   east: desert dunes        south east: lake with a sandy beach        south: swamp (mud and puddles)
 //   south west: jungle        west: forest        round the yard: meadow
@@ -44,7 +45,7 @@ export const BIOMES = [
   { name: 'meadow' },                                   // whatever is left, round the yard
   { name: 'forest', x: -68, z: 2, r: 34 },
   { name: 'jungle', x: -62, z: 66, r: 32 },
-  { name: 'mountain', x: -6, z: -62, r: 40 },
+  { name: 'mountain', x: -6, z: -63, r: 44 },
   { name: 'canyon', x: 62, z: -54, r: 34 },
   { name: 'desert', x: 76, z: 12, r: 30 },
   { name: 'beach', x: 48, z: 66, r: 30 },
@@ -57,6 +58,20 @@ const LAKE = { x: 50, z: 68, rx: 22, rz: 15, depth: 1.3 };
 const POND = { x: -22, z: -36, r: 4.6, depth: 0.55 };
 const RIVER_HW = 2.4, RIVER_DEPTH = 0.36;
 const VALLEY = 2.6;   // the water's valleys reach up this far above the water, no higher (the mountain stays whole)
+
+// The mountain range (heights above the yard). A broad snowfield (an oval, wider east to west) rises gently from the
+// meadow, so machines can drive up onto it, and out of it stand three steep peaks with ridges running down them, the
+// middle one the tallest. The snowfield is all snow above SNOW_UP (a clean line that only wobbles a little), with a
+// gravel scree band just below it; the peaks are bare rock where steep, with snow caps above CAP_UP.
+const MT = { x: -6, z: -62, sx: 1.5, rim: 38, mid: 16, apron: 4.4, top: 2.6 };
+const PEAKS = [
+  { x: -6, z: -70, sx: 1.15, r: 12.5, h: 30, k: 0.3 },   // the big one in the middle
+  { x: -29, z: -66, sx: 1.1, r: 8.5, h: 18, k: 4.1 },    // west
+  { x: 16, z: -69, sx: 1.1, r: 9.5, h: 21, k: 7.7 },     // east
+];
+const SNOW_UP = 3.4;   // the snow line, above the yard
+const SCREE = 1.2;     // the gravel scree band just under the snow line
+const CAP_UP = 18;     // above this even the steep rock wears snow (the peaks' caps)
 
 // the river's course (smoothed into a curve below), from the pond at the mountain's foot to the lake
 const RIVER_KEYS = [[-22, -36], [-27, -25], [-34, -13], [-37, 0], [-35, 13], [-29, 27], [-19, 41], [-7, 52], [5, 60], [18, 65], [30, 67], [42, 67]];
@@ -203,13 +218,7 @@ export class World {
       case B.MEADOW: return (fbm(x / 26, z / 26, s + 3) - 0.5) * 0.7 + (vnoise(x / 7, z / 7, s + 4) - 0.5) * 0.12;
       case B.FOREST: return 0.9 + (fbm(x / 19, z / 19, s + 5) - 0.5) * 2.6;
       case B.JUNGLE: return 0.7 + (fbm(x / 14, z / 14, s + 7) - 0.5) * 2.6;
-      case B.MOUNTAIN: {
-        const M = BIOMES[B.MOUNTAIN];
-        const dx = (x - M.x) / 1.35, dz = z - M.z + 3;
-        const m = clamp(1 - Math.hypot(dx, dz) / 34, 0, 1);
-        const ridge = 1 - Math.abs(vnoise(x / 8, z / 8, s + 9) * 2 - 1);
-        return 15 * Math.pow(m, 1.7) + 4 * m * m * ridge + (vnoise(x / 4, z / 4, s + 10) - 0.5) * 0.6 * m;
-      }
+      case B.MOUNTAIN: return this.mountain(x, z);
       case B.CANYON: return 0.25 + this.mesa(x, z) * 5.2 + (vnoise(x / 6, z / 6, s + 11) - 0.5) * 0.25;
       case B.DESERT: {
         const warp = vnoise(x / 21, z / 21, s + 13) * 5;
@@ -221,6 +230,33 @@ export class World {
       case B.SWAMP: return L - this.base + 0.22 + (vnoise(x / 6, z / 6, s + 16) - 0.5) * 0.1;
     }
     return 0;
+  }
+
+  // the mountain range's height above the yard at (x, z) (see MT and PEAKS). Also leaves in this._peak how far into
+  // the nearest peak's foot the spot is (0 at the foot, 1 at the summit, below 0 outside), for the scree and rock
+  mountain(x, z) {
+    const s = this.seed;
+    // the snowfield: a gentle apron up from the rim, then a gentle rise to the middle
+    const d = Math.hypot((x - MT.x) / MT.sx, z - MT.z);
+    const a = smooth((MT.rim - d) / (MT.rim - MT.mid));
+    let h = MT.apron * a + MT.top * smooth((MT.mid - d) / 10) + (fbm(x / 12, z / 12, s + 9) - 0.5) * 0.8 * a;
+    // the peaks: each a steep cone whose reach varies round it (by direction, so there is no seam), which makes spurs
+    // and gullies run down from the summit; the tallest of them wins where they meet, so saddles lie between them
+    let pk = 0, near = -9;
+    for (const P of PEAKS) {
+      const dx = (x - P.x) / P.sx, dz = z - P.z, r = Math.hypot(dx, dz) + 1e-6;
+      const ux = dx / r, uz = dz / r;
+      const reach = P.r * (0.74 + 0.4 * vnoise(ux * 1.7 + P.k, uz * 1.7 - P.k, s + 90) + 0.1 * vnoise(ux * 4 + P.k, uz * 4, s + 91));
+      const t = 1 - r / reach;
+      if (t > near) near = t;
+      if (t <= 0) continue;
+      // chunky faces: ridged noise cuts gullies, stronger toward the foot where the faces are tallest
+      const rid = 1 - Math.abs(vnoise(x / 4.5, z / 4.5, s + 92) * 2 - 1);
+      const v = P.h * Math.pow(t, 1.2) * (0.9 + 0.2 * rid) + (vnoise(x / 2.2, z / 2.2, s + 93) - 0.5) * 1.2 * smooth(t * 4);
+      if (v > pk) pk = v;
+    }
+    this._peak = near;
+    return h + pk;
   }
 
   // the land before the water and the tracks are cut into it (and the yard levelled)
@@ -245,6 +281,7 @@ export class World {
   // slope: how steep the land is there (for snow and bare rock); heightOnly: stop once out.h is known
   sample(x, z, out, slope = 0, heightOnly = false) {
     const base = this.base, s = this.seed, w = this.weights(x, z);
+    this._peak = -9;   // (the mountain's height sets it, where the mountain reaches)
     let h = this.base;
     for (let q = 0; q < NB; q++) if (w[q] > 1e-4) h += w[q] * this.biomeHeight(q, x, z);
     const m = this.map, e = Math.min(x - m.x0, m.x1 - x, z - m.z0, m.z1 - z);
@@ -323,8 +360,9 @@ export class World {
       g = dr < hw + 0.7 ? G.SAND : G.SOIL; u = G.SOIL; wet = 0.55 * (1 - smooth((dr - hw) / 1.6)); shore = Math.round(wet * 254);
     } else if (dpd < POND.r + 1.6 + rag) { g = G.GRAVEL; u = G.GRAVEL; wet = 0.3; }
     else if (slope > 0.55 + rag * 0.1 && Math.max(w[B.MOUNTAIN], w[B.CANYON]) > 0.02) {
-      // a steep face near the mountain or the canyon is bare rock, whichever area it leans to
-      g = u = w[B.CANYON] > w[B.MOUNTAIN] ? G.RED : G.ROCK; depth = 0; wet = 0;
+      // a steep face near the mountain or the canyon is bare rock, whichever area it leans to; the mountain's highest
+      // faces wear a snow cap, held like the rock it lies on (too steep to drive or slide)
+      g = u = w[B.CANYON] > w[B.MOUNTAIN] ? G.RED : dry - base > CAP_UP + rag * 4 ? G.SNOW : G.ROCK; depth = 0; wet = 0;
     } else {
       switch (b) {
         case B.MEADOW:
@@ -339,10 +377,16 @@ export class World {
           if (vnoise(x / 3, z / 3, s + 84) > 0.74) { g = G.SOIL; u = G.SOIL; }
           break;
         case B.MOUNTAIN: {
-          const up = dry - base;
+          // the snow line: one clean edge round the snowfield that only wobbles gently (no speckled border), deep snow
+          // over the rock above it, a band of gravel scree below it, then the meadow's grass with a few gravel fans
+          const up = dry - base, line = SNOW_UP + (vnoise(x / 11, z / 11, s + 87) - 0.5) * 1.4;
           if (slope > 0.62 + rag * 0.2) { g = G.ROCK; u = G.ROCK; depth = 0; }
-          else if (up > 2 + rag * 1.5) { g = G.SNOW; u = G.ROCK; depth = 0.35; wet = 0.1; }
-          else if (up > 0.5 + rag) { g = G.GRAVEL; u = G.ROCK; depth = 0.45; }
+          else if (up > line) {
+            g = G.SNOW; u = G.ROCK; depth = 1; wet = 0.1;
+            // grey scree fans spill onto the snow at the foot of the peaks' faces
+            if (this._peak > -0.14 && vnoise(x / 2.6, z / 2.6, s + 88) > 0.56) { g = G.GRAVEL; depth = 0.6; wet = 0; }
+          } else if (up > line - SCREE + rag * 0.5) { g = G.GRAVEL; u = G.ROCK; depth = 0.6; wet = 0; }
+          else if (vnoise(x / 5, z / 5, s + 89) > 0.74) { g = G.GRAVEL; u = G.SOIL; depth = 2; }
           else { g = G.GRASS; u = G.SOIL; depth = 2; }
           break;
         }

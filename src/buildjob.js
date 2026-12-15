@@ -34,7 +34,7 @@ import { makePlan, Ghost, RECIPES, Z, TOL } from './buildplan.js';
 const TAU = Math.PI * 2;
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const MEASURE = { dig: 1, spoil: 1, fill: 1, bring: 1, water: 1 };
-const PASSES = { push: 1, grade: 1, roll: 1, pour: 1 };
+const PASSES = { push: 1, grade: 1, roll: 1, pour: 1, wet: 1 };   // wet: the water truck damps the fill before the roller (foreman.js)
 const WAIT_MAX = 18;      // seconds a part waits for a machine before it is skipped
 const STALL = 40;         // seconds without progress before a part gives up
 const CORE = { lake: 6.5, hill: 5.5, castle: 7, quarry: 5.5 };   // how far a scene's middle stays from the crane's base
@@ -274,6 +274,8 @@ export class BuildWork {
   }
   pick(kinds, n, near) {
     const out = [], fleet = this.host.fleet;
+    // the foreman puts the kinds that suit this ground first (tracks on mud and snow, see foreman.js)
+    if (fleet.foreman) kinds = fleet.foreman.order(kinds, near);
     for (const k of kinds) {
       if (out.length >= n) break;
       let best = null, bd = Infinity;
@@ -359,6 +361,7 @@ export class BuildWork {
   finishPart(p, state = 'done') {
     const J = this.J;
     if (p.state === 'done' || p.state === 'skip') return;
+    if (this.host.fleet.foreman) this.host.fleet.foreman.phaseEnd(J, p, state);   // before its machines are let go
     p.state = state;
     for (const m of p.machines) { this.strip(m, true); J.owner.delete(m); }
     for (const m of p.helpers) { if (J.owner.get(m) === p) { this.strip(m, false); J.owner.delete(m); } }
@@ -390,6 +393,7 @@ export class BuildWork {
         p.need = need; p.added = 0;
       }
       for (const m of got) this.own(m, p);
+      if (this.host.fleet.foreman) this.host.fleet.foreman.phaseStart(J, p, got);   // logs the step and calls the hand-over on the radio
       this.firstIssue(p);
       return;
     }

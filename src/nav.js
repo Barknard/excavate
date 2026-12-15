@@ -117,6 +117,9 @@ export function* routeSearch(m, goal, opts = {}) {
   const ks = [0, 0.5 / R, -0.5 / R, 1 / R, -1 / R];
   const rearKs = [0, 0.25 / R, -0.25 / R, 0.5 / R, -0.5 / R, 0.75 / R, -0.75 / R, 1 / R, -1 / R];
   const revW = opts.revW ?? 1.35, flipC = opts.flipC ?? 1.6;
+  // ground that slows wheels (mud, snow, soft or steep) costs extra, so a wheeled route bends round it (foreman.js)
+  const F = m.fleet && m.fleet.foreman;
+  const GC = opts.groundCost !== undefined ? opts.groundCost : F ? F.groundCost(m) : null;
   const start = { x: p.x, z: p.z, h: m.heading, g: 0, f: 0, dir: 0, k: 0, d: 0, run: 0, up: null, pen: pen(p.x, p.z, m.heading) };
   start.f = heur(start.x, start.z, start.h) * 1.4;
   const open = new Heap();
@@ -195,6 +198,7 @@ export function* routeSearch(m, goal, opts = {}) {
       const run = n.dir === dir ? n.run + STEP : STEP;
       if (dir < 0 && run > 10) continue;
       let g = n.g + STEP * (dir < 0 ? (run > 4.5 ? revW * 2.6 : revW) : 1) + Math.abs(k) * R * 0.08;
+      if (GC) g += STEP * GC(x, z);
       if (n.dir && n.dir !== dir) g += flipC;
       // a steady hand on the wheel: swinging the steering from side to side costs, so routes come out smooth
       else if (n.dir) g += Math.abs(n.k - k) * R * 0.45;

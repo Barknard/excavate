@@ -95,5 +95,5 @@ export function cursorFor(id) {
 
 // which cursor a machine's job uses
 export function machineCursorId(action) {
-  return { dig: 'dig', push: 'push2', grade: 'grade', scoop: 'scoop', haul: 'haul', pour: 'pour', roll: 'roll', spray: 'spray', lift: 'lift', carry: 'carry', logs: 'logs', break: 'break', plow: 'plow' }[action] || 'dig';
+  return { dig: 'dig', push: 'push2', grade: 'grade', scoop: 'scoop', haul: 'haul', pour: 'pour', roll: 'roll', spray: 'spray', lift: 'lift', carry: 'carry', logs: 'logs', fell: 'logs', break: 'break', plow: 'plow' }[action] || 'dig';
 }

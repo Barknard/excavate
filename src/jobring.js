@@ -2,7 +2,7 @@
 // the next tap or painted patch asks that machine to do. Only the jobs a machine can really do are shown, the one in
 // use is lit, and a machine with only one natural job (bulldozer, grader, roller, water truck, crane) shows
 // none: its STOP stands alone. The cement mixer's ring is what it pours (pourpick.js): cement, sand, soil, gravel,
-// clay or water; the lit one is what its next tap or painted patch pours.
+// clay, rock or water; the lit one is what its next tap or painted patch pours.
 //   Dig  : take sand away here (the machine's own dig; a dump truck calls a free digger over and carries the sand off)
 //   Fill : bring sand and drop it here (a loader or skid steer scoops it from high ground nearby; a dump truck brings a
 //          load, filled by a digger it calls over: what its tap always did)
@@ -26,14 +26,16 @@ const JOBS = {
   dumptruck: ['fill', 'dump', 'dig'],
   logtruck: ['load', 'dump'],   // Load: fetch the logs and sticks here onto the bunk; Dump: lay the load down here
   mixer: POUR_JOBS,             // what it pours (cement, the drum's own mix, first)
+  feller: ['fell', 'stack'],    // Cut: fell the trees here and stack the logs; Stack: only gather the logs lying here
 };
 export function jobsFor(m) { return (m && JOBS[m.kind]) || []; }
 
 // where each job sits round the machine (degrees on screen, -90 is straight up where the STOP is), so a job keeps
 // its place from machine to machine
-const SLOT = { dig: -150, fill: -30, load: 165, dump: 15, ...POUR_SLOT };
-const LABEL = { dig: 'Dig', fill: 'Fill', dump: 'Dump', load: 'Load', ...POUR_LABEL };
-const TIP = { dig: 'Dig: take sand away here', fill: 'Fill: bring sand here', dump: 'Dump: tip the load here', load: 'Load: put the sand in a truck', ...POUR_TIP };
+const SLOT = { dig: -150, fill: -30, load: 165, dump: 15, fell: -150, stack: 165, ...POUR_SLOT };
+const LABEL = { dig: 'Dig', fill: 'Fill', dump: 'Dump', load: 'Load', fell: 'Cut', stack: 'Stack', ...POUR_LABEL };
+const TIP = { dig: 'Dig: take sand away here', fill: 'Fill: bring sand here', dump: 'Dump: tip the load here', load: 'Load: put the sand in a truck',
+  fell: 'Cut: fell the trees here and stack the logs', stack: 'Stack: gather the logs lying here', ...POUR_TIP };
 const MAX_TAPS = 8;
 const FILL_TRIPS = { loader: 2, skidsteer: 3 };
 
@@ -44,6 +46,7 @@ const FILL_TRIPS = { loader: 2, skidsteer: 3 };
 export function tapJob(m, job, w, ctx) {
   const jobs = jobsFor(m);
   if (m.setPour) { if (jobs.includes(job)) m.setPour(job); return m.command(w); }   // the mixer: pour that here
+  if (m.ringTap && jobs.includes(job) && job !== jobs[0]) return m.ringTap(job, w);   // a machine that does its own jobs (feller.js)
   if (!jobs.length || !jobs.includes(job) || job === jobs[0]) return m.command(w);
   if (job === 'load') return m.workArea(dab(m, w, ctx));
   if (job === 'fill') return fillHere(m, [{ x: w.x, z: w.z }], ctx, null, FILL_TRIPS[m.kind] || 2);
@@ -56,6 +59,11 @@ export function tapJob(m, job, w, ctx) {
 export function areaJob(m, job, reg, ctx) {
   const P = ctx.paint, jobs = jobsFor(m);
   if (m.setPour && jobs.includes(job)) m.setPour(job);   // the mixer: pour that over the patch
+  if (m.ringArea && jobs.includes(job) && job !== jobs[0]) {   // a machine that does its own jobs (feller.js)
+    if (!m.ringArea(job, reg)) return false;
+    if (P && m.area !== reg) P.forget(reg);
+    return true;
+  }
   if (!jobs.length || !jobs.includes(job) || job === jobs[0] || job === 'load' || m.setPour) {
     if (!m.workArea(reg)) return false;
     if (P && m.area !== reg) P.forget(reg);   // joined an area it is already working: that one shows it
@@ -181,7 +189,21 @@ const PICS = {
     <path d="M17 4 L45 4 Q52 12 43 20 L21 20 Q12 12 17 4 Z" fill="#f6b616"/><path d="M19 6 L43 6" stroke="#ffd863" stroke-width="2"/>
     ${grains([[28, 25, 2.2], [35, 28, 2.2], [31, 32, 1.8]])}`),
 };
-const COLORS = { dig: ['#ffc78a', '#d9822a'], fill: ['#b8e59a', '#5ea53f'], dump: ['#ffb3a6', '#d65a4a'], load: ['#aedcf8', '#3f8fc4'], ...POUR_COLORS };
+// a tree with the felling head hugging its trunk (the head's round saw under it)
+PICS.fell = wrap(`<rect x="3" y="55" width="58" height="7" rx="3.5" fill="#9fd07a"/>
+    <path d="M24 56 L24 30" stroke-width="7"/><path d="M24 56 L24 30" stroke="#a8743f" stroke-width="3.6"/>
+    <path d="M24 3 L39 26 L31 26 L42 38 L6 38 L17 26 L9 26 Z" fill="#5ea53f"/>
+    <path d="M62 12 L40 24" stroke-width="7"/><path d="M62 12 L40 24" stroke="#f6b616" stroke-width="3.6"/>
+    <rect x="31" y="22" width="13" height="27" rx="3" fill="#f6b616"/>
+    <path d="M32 30 Q20 30 21 36 M32 41 Q20 41 21 47" fill="none" stroke-width="3.4"/>
+    <ellipse cx="31" cy="52" rx="10" ry="3" fill="#c3cad1"/>`);
+// three logs lying side by side, their round ends showing
+PICS.stack = wrap(`<rect x="3" y="55" width="58" height="7" rx="3.5" fill="#9fd07a"/>
+    <path d="M10 51 L40 51 M18 37 L48 37 M26 51 L56 51" stroke-width="13"/><path d="M10 51 L40 51 M18 37 L48 37 M26 51 L56 51" stroke="#a8743f" stroke-width="9"/>
+    <circle cx="40" cy="51" r="7" fill="#e7c28a"/><circle cx="48" cy="37" r="7" fill="#e7c28a"/><circle cx="56" cy="51" r="7" fill="#e7c28a"/>
+    <circle cx="40" cy="51" r="2.5" fill="none" stroke-width="1.4"/><circle cx="48" cy="37" r="2.5" fill="none" stroke-width="1.4"/><circle cx="56" cy="51" r="2.5" fill="none" stroke-width="1.4"/>`);
+const COLORS = { dig: ['#ffc78a', '#d9822a'], fill: ['#b8e59a', '#5ea53f'], dump: ['#ffb3a6', '#d65a4a'], load: ['#aedcf8', '#3f8fc4'],
+  fell: ['#b8e59a', '#5ea53f'], stack: ['#f3d3a5', '#b9803f'], ...POUR_COLORS };
 Object.assign(PICS, POUR_PICS);
 
 const CSS = `

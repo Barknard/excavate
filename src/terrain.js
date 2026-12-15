@@ -14,10 +14,13 @@ GROUND.forEach((g, q) => {
 
 export class Terrain {
   // opts.kinds: draw every kind of ground in GROUND (the Nature Preserve's snow, mud, rock, red rock and grass too,
-  // read from two more vertex attributes, gmat2 and gmat3); without it the sandbox's four kinds only
+  // read from two more vertex attributes, gmat2 and gmat3); without it the sandbox's four kinds and rock (the bucket
+  // and the mixer pour it as rubble), rock read from gmat2.z alone (the other kinds' terms are constant zero there, so
+  // the shader compiler drops them and the sandbox pays only for the rock)
   constructor(sand, opts = {}) {
     this.sand = sand;
-    const XK = !!opts.kinds, NK = XK ? GROUND.length : 4;
+    const XK = !!opts.kinds, XR = !XK, NK = GROUND.length;
+    this.rockKind = XR;
     const n = sand.n;
     const N = n * n;
     const pos = new Float32Array(N * 3), nrm = new Float32Array(N * 3), col = new Float32Array(N * 3), uv = new Float32Array(N * 2);
@@ -58,6 +61,8 @@ export class Terrain {
     // ground is (sim.js pack), so rolled ground looks a touch smoother and darker.
     this.gmat = new THREE.BufferAttribute(new Uint8Array(N * 4), 4, true).setUsage(THREE.DynamicDrawUsage);
     geo.setAttribute('gmat', this.gmat);
+    // the sandbox's rock: 255 in the third byte (the same place the preserve's gmat2 keeps it), four bytes for alignment
+    if (XR) { this.gmat2 = new THREE.BufferAttribute(new Uint8Array(N * 4), 4, true).setUsage(THREE.DynamicDrawUsage); geo.setAttribute('gmat2', this.gmat2); }
 
     // track prints and finger marks live in a texture laid over the sand; they wear away where sand moves
     this.marksPx = 1024;
@@ -77,29 +82,52 @@ export class Terrain {
     this.contour = { value: 1 };   // elevation lines on (1) or off (0)
     const mat = new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: toonGradient(), map: this.marks });
     // the preserve's extra kinds: snow, mud, rock, red rock (gmat2) and grass (gmat3.x), blended like the others
-    const xV = XK ? '\nattribute vec4 gmat2;\nattribute vec4 gmat3;\nvarying vec4 vMat2;\nvarying float vGrass;' : '';
-    const xVm = XK ? '\nvMat2 = gmat2;\nvGrass = gmat3.x;' : '';
-    const xF = XK ? '\nvarying vec4 vMat2;\nvarying float vGrass;' : '';
+    const xV = XK ? '\nattribute vec4 gmat2;\nattribute vec4 gmat3;\nvarying vec4 vMat2;\nvarying float vGrass;' : '\nattribute vec4 gmat2;\nvarying float vRock;';
+    const xVm = XK ? '\nvMat2 = gmat2;\nvGrass = gmat3.x;' : '\nvRock = gmat2.z;';
+    const xF = XK ? '\nvarying vec4 vMat2;\nvarying float vGrass;' : '\nvarying float vRock;';
     const xW = XK ? `
           vec4 gm2 = clamp(vMat2 + (gs2 - 0.5) * 2.4 * vMat2 * (1.0 - vMat2), 0.0, 1.0);
           float gg = clamp(vGrass + (gs2 - 0.5) * 2.4 * vGrass * (1.0 - vGrass), 0.0, 1.0);
-          float gx = gm2.x + gm2.y + gm2.z + gm2.w + gg;` : '';
-    const xC = XK ? ` + gm2.x * (uGD[4] + uGE[4] * gt1 + uGF[4] * gt2) + gm2.y * (uGD[5] + uGE[5] * gt1 + uGF[5] * gt2)
-            + gm2.z * (uGD[6] + uGE[6] * gt1 + uGF[6] * gt2) + gm2.w * (uGD[7] + uGE[7] * gt1 + uGF[7] * gt2) + gg * (uGD[8] + uGE[8] * gt1 + uGF[8] * gt2)` : '';
-    const xG = XK ? `
+          float gx = gm2.x + gm2.y + gm2.z + gm2.w + gg;` : `
+          vec4 gm2 = vec4(0.0, 0.0, clamp(vRock + (gs2 - 0.5) * 2.4 * vRock * (1.0 - vRock), 0.0, 1.0), 0.0);
+          float gg = 0.0;
+          float gx = gm2.z;`;
+    const xC = ` + gm2.x * (uGD[4] + uGE[4] * gt1 + uGF[4] * gt2) + gm2.y * (uGD[5] + uGE[5] * gt1 + uGF[5] * gt2)
+            + gm2.z * (uGD[6] + uGE[6] * gt1 + uGF[6] * gt2) + gm2.w * (uGD[7] + uGE[7] * gt1 + uGF[7] * gt2) + gg * (uGD[8] + uGE[8] * gt1 + uGF[8] * gt2)`;
+    const xG = `
             // snow: smooth, with a few sparkles
             sp += gm2.x * (0.985 + 0.02 * gs2 + 0.06 * step(0.993, gs));
             // mud: smooth, a little blotchy
             sp += gm2.y * (0.93 + 0.07 * gs2 + 0.02 * gs);
-            // rock: chunky faces; red rock in bands too, like the canyon's layers
+            // rock: chunky blocks, each its own grey, in rows like bedded stone: the seams between the rows run level
+            // with the height on a steep face (strata on a cliff), the joints across them crack only here and there,
+            // and the top of each block catches the light. Rock is a cool grey, red rock has bands too, like the
+            // canyon's layers, and fainter cracks. The cracks fade out when zoomed far out, where they would only
+            // darken the rock.
             if (gm2.z + gm2.w > 0.001) {
-              float rh = sandHash(floor(vXZ * 2.2 + vec2(vH * 1.3, -vH * 0.9)) + 31.0);
+              vec2 rc = vec2(dot(vXZ, vec2(-0.75, 0.95)) * 1.3 + vH * 0.25, dot(vXZ, vec2(0.95, 0.75)) * 1.3 + vH * 1.9);
+              rc.x += 3.0 * sandHash(vec2(floor(rc.y), 3.0));
+              vec2 rid = floor(rc), rf = fract(rc), rw = fwidth(rc);
+              float rh = sandHash(rid + 31.0);
+              float jx = (1.0 - smoothstep(rw.x * 0.8, rw.x * 1.8 + 0.05, rf.x)) * step(0.4, sandHash(rid + 17.0));
+              float jy = (1.0 - smoothstep(rw.y * 0.8, rw.y * 1.8 + 0.04, rf.y)) * (0.55 + 0.45 * sandHash(rid + 7.0));
+              float crack = max(jx, jy) * (1.0 - smoothstep(0.3, 0.7, rw.x + rw.y));
+              float ledge = smoothstep(0.72, 0.97, rf.y);
               float band = 0.5 + 0.5 * sin(vH * 6.5 + 3.0 * sandHash(floor(vXZ * 0.4) + 5.0));
-              sp += gm2.z * (0.87 + 0.15 * rh + 0.03 * gs) + gm2.w * (0.84 + 0.09 * rh + 0.11 * band + 0.03 * gs);
+              sp += gm2.z * (0.8 + 0.2 * rh + 0.07 * ledge + 0.03 * gs - 0.36 * crack) + gm2.w * (0.84 + 0.09 * rh + 0.11 * band + 0.03 * gs - 0.16 * crack);
+              gl_FragColor.rgb *= mix(vec3(1.0), vec3(0.95, 0.98, 1.04), gm2.z);
             }
             // grass: fine blades, a few darker tufts
-            if (gg > 0.001) sp += gg * (0.91 + 0.13 * sandHash(floor(vXZ * 26.0) + 9.0) - 0.08 * step(0.88, gs2) + 0.03 * gs);` : '';
-    const xL = XK ? ' * (1.0 - 0.85 * (gm2.z + gm2.w))' : '';
+            if (gg > 0.001) sp += gg * (0.91 + 0.13 * sandHash(floor(vXZ * 26.0) + 9.0) - 0.08 * step(0.88, gs2) + 0.03 * gs);`;
+    // elevation lines fade on rock (its cracks are enough) and on snow (clean white reads as snow)
+    const xL = ' * max(0.0, 1.0 - 0.85 * (gm2.z + gm2.w) - 0.7 * gm2.x)';
+    // snow: bright white in the sun, cool blue where it turns from the sun or lies in a shadow, so it reads as snow
+    // at a glance (how lit a spot is: the light it gets over its own colour)
+    const xS = XK ? `
+          if (gm2.x > 0.001) {
+            float lit = dot(outgoingLight, vec3(1.0)) / max(dot(diffuseColor.rgb, vec3(1.0)), 1e-3);
+            gl_FragColor.rgb *= mix(vec3(1.0), vec3(0.8, 0.9, 1.12), gm2.x * clamp((1.1 - lit) * 2.2, 0.0, 1.0));
+          }` : '';
     mat.onBeforeCompile = (sh) => {
       sh.vertexShader = sh.vertexShader
         .replace('#include <common>', '#include <common>\nattribute vec4 gmat;\nvarying float vH;\nvarying vec2 vXZ;\nvarying vec3 vMat;\nvarying float vPack;' + xV)
@@ -113,11 +141,11 @@ export class Terrain {
           float gs = sandHash(floor(vXZ * 34.0));
           float gs2 = sandHash(floor(vXZ * 13.0) + 7.0);
           vec3 gm = clamp(vMat + (gs2 - 0.5) * 2.4 * vMat * (1.0 - vMat), 0.0, 1.0);${xW}
-          float sw = max(0.0, 1.0 - gm.x - gm.y - gm.z${XK ? ' - gx' : ''});
+          float sw = max(0.0, 1.0 - gm.x - gm.y - gm.z - gx);
           float gt1 = min(vColor.r * 2.0, 1.0), gt2 = max(vColor.r * 2.0 - 1.0, 0.0);
           vec3 gcol = sw * (uGD[0] + uGE[0] * gt1 + uGF[0] * gt2) + gm.x * (uGD[1] + uGE[1] * gt1 + uGF[1] * gt2)
             + gm.y * (uGD[2] + uGE[2] * gt1 + uGF[2] * gt2) + gm.z * (uGD[3] + uGE[3] * gt1 + uGF[3] * gt2)${xC};
-          gcol /= max(1.0, sw + gm.x + gm.y + gm.z${XK ? ' + gx' : ''});
+          gcol /= max(1.0, sw + gm.x + gm.y + gm.z + gx);
           diffuseColor.rgb *= mix(gcol, uFloor, vColor.g) * (1.0 + vColor.b);
           // packed ground (the roller) is a touch darker, freshly dug ground a touch lighter
           diffuseColor.rgb *= 1.03 - 0.1 * vPack * vPack;`)
@@ -154,12 +182,12 @@ export class Terrain {
           float dd5 = abs(fract(cv5 + 0.5) - 0.5);
           float ln5 = 1.0 - smoothstep(fw5 * 0.8, fw5 * 2.4, dd5);
           float c = max(ln * 0.28, ln5 * 0.5) * smoothstep(0.02, 0.08, vH) * uContour${xL};
-          gl_FragColor.rgb = mix(gl_FragColor.rgb, gl_FragColor.rgb * vec3(0.55, 0.42, 0.3), c);`);
+          gl_FragColor.rgb = mix(gl_FragColor.rgb, gl_FragColor.rgb * vec3(0.55, 0.42, 0.3), c);${xS}`);
       sh.uniforms.uContour = this.contour;
       sh.uniforms.uGD = { value: G_D.subarray(0, NK * 3) }; sh.uniforms.uGE = { value: G_E.subarray(0, NK * 3) }; sh.uniforms.uGF = { value: G_F.subarray(0, NK * 3) };
       sh.uniforms.uFloor = { value: FLOOR };
     };
-    mat.customProgramCacheKey = () => 'sand-contours-ground' + (XK ? '-kinds' : '');
+    mat.customProgramCacheKey = () => 'sand-contours-ground' + (XK ? '-kinds' : '-rock');
     this.mesh = new THREE.Mesh(geo, mat);
     this.mesh.receiveShadow = true;
 
@@ -328,7 +356,7 @@ export class Terrain {
   update(force = false) {
     const s = this.sand, n = s.n, nb = s.nb, B = BLOCK;
     let rowMin = n, rowMax = -1;
-    const h = s.h, m = s.m, w = s.w, dx = s.dx, gmat = s.mat, ga = this.gmat.array, pk = s.pack;
+    const h = s.h, m = s.m, w = s.w, dx = s.dx, gmat = s.mat, ga = this.gmat.array, pk = s.pack, g2 = this.gmat2 ? this.gmat2.array : null;
     const pos = this.pos.array, nrm = this.nrm.array, col = this.col.array;
     const wpos = this.wpos.array, wdep = this.wdep.array, wflow = this.wflow.array, vx = s.vx, vz = s.vz;
     let anyWater = false;
@@ -362,6 +390,7 @@ export class Terrain {
         col[k * 3 + 2] = this.grain[k];
         const q = gmat[k], k4 = k * 4;
         ga[k4] = q === 1 ? 255 : 0; ga[k4 + 1] = q === 2 ? 255 : 0; ga[k4 + 2] = q === 3 ? 255 : 0; ga[k4 + 3] = pk ? pk[k] : 128;
+        if (g2) g2[k4 + 2] = q === 6 ? 255 : 0;
         const wk = w[k];
         // hide dry vertices just under the sand so the water edge meets the sand cleanly
         wpos[k * 3 + 1] = wk > 0.004 ? hk + wk : hk - 0.03;
@@ -375,6 +404,7 @@ export class Terrain {
       // send the GPU only the bands of rows that changed (a digger at the top and a truck at the bottom are two small
       // uploads, not the whole sandbox between them)
       const arrs = [[this.pos, 3], [this.nrm, 3], [this.col, 3], [this.gmat, 4], [this.wpos, 3], [this.wdep, 1], [this.wflow, 2]];
+      if (this.gmat2) arrs.push([this.gmat2, 4]);
       for (const [a] of arrs) { a.clearUpdateRanges(); a.needsUpdate = true; }
       for (let bj = 0; bj < nb; bj++) {
         if (!bands[bj]) continue;

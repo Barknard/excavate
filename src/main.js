@@ -7,6 +7,7 @@ import { Particles } from './particles.js';
 import { Audio } from './audio.js';
 import { Scenery } from './scenery.js';
 import { createFleet } from './vehicles.js';
+import './feller.js';   // the feller buncher joins the preserve's machines (it lives in a file of its own)
 import { Toolbar } from './toolbar.js';
 import { Daylight } from './daylight.js';
 import { Input, SIZES, TOOLS } from './input.js';
@@ -22,6 +23,7 @@ import { TowerCrane } from './crane.js';
 import { Builder } from './build.js';
 import { Crew } from './crew.js';
 import { Radio } from './radio.js';
+import { Foreman } from './foreman.js';
 import { track as trackRegions } from './region.js';
 import { PRESERVE, PRESERVE_SPAN, Preserve } from './preserve.js';   // the Nature Preserve (hidden address ?preserve=1)
 
@@ -91,6 +93,9 @@ const sitePlaying = () => daylight.running && !daylight.over && !daylight.paused
 const crew = new Crew({ sand, fleet, extras, view: viewInfo, playing: sitePlaying });
 const radio = new Radio({ audio, camera, canvas, fleet, crew, playing: () => sitePlaying() && !panel.isOpen });
 fleet.radio = radio;
+// the site boss: orders the work in phases, runs the trucks' line at the digger, keeps the swing zone clear (foreman.js)
+const foreman = new Foreman({ sand, fleet });
+fleet.foreman = foreman;
 scene.add(crew.group);
 
 scene.add(terrain.mesh, terrain.water, scenery.group, particles.points, particles.grains.mesh, particles.waterfx.group, marker.group, extras.group);
@@ -478,13 +483,13 @@ const toolbar = new Toolbar({
   onReset() { audio.unlock(); resetSandbox(); if (audio.ready) audio.tock(); },
   tucked: !!store.data.trayTucked,
   onTuck(v) { store.data.trayTucked = v; store.save(); },
-  // the ground picker: the next kind for the bucket (sand, soil, gravel, clay), and the bucket in hand
-  onGround() { audio.unlock(); setGround((input.bucketMat + 1) % 4, true); select('bucket'); },
+  // the ground picker: the next kind for the bucket (sand, soil, gravel, clay, rock), and the bucket in hand
+  onGround() { audio.unlock(); setGround(Toolbar.nextGround(input.bucketMat), true); select('bucket'); },
   onBuild(id) { audio.unlock(); if (!started) { started = true; daylight.start(); } if (!preserve || preserve.canBuild()) builder.build(id, buildArea()); wakeRender(); },
 });
 builder.onChange = (id) => { if (toolbar.markBuild) toolbar.markBuild(id); wakeRender(); };   // the card of the scene being built
 function setGround(g, save) {
-  input.bucketMat = g >= 0 && g < 4 ? g | 0 : 0;
+  input.bucketMat = Toolbar.groundOk(g) ? g : 0;
   if (save) { store.data.ground = input.bucketMat; store.save(); }
   toolbar.showGround(input.bucketMat);
 }
@@ -532,6 +537,7 @@ function frame(now) {
   busy = builder.update(dt) || busy;
   busy = crew.update(dt, time) || busy;
   radio.update(dt);   // never keeps the picture drawing by itself
+  foreman.update(dt);   // a look round the site four times a second (it never keeps the picture drawing either)
   busy = sand.busy() || busy;
   busy = updateRing() || busy;
   busy = marker.update(input.machine || excavator, fleet) || busy;

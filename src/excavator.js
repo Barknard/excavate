@@ -727,7 +727,12 @@ export class Excavator {
   // at the dig: a helper waits (arm up) for the truck it is helping to be ready beside it
   arriveDig() {
     const T = this.target;
+    this.waitTruck = false;
     if (T && T.help && !(T.help.readyForLoad && T.help.readyForLoad(this))) { this.state = 'holding'; this.t = 0; return; }
+    // the foreman (foreman.js): hold the scoop for a truck backing in rather than spill the sand, for a rock still being
+    // broken, or for a machine going by through the swing
+    const F = this.fleet && this.fleet.foreman;
+    if (F && F.holdDigger(this)) { this.waitTruck = true; this.state = 'holding'; this.t = 0; return; }
     this.beginDig();
   }
 
@@ -844,6 +849,12 @@ export class Excavator {
         const T = this.target;
         this.idle = 0;
         if (this.parkWanted) { this.target = null; this.startPark(); break; }
+        if (this.waitTruck) {   // the foreman's hold: dig as soon as it says so (never longer than 45 s)
+          const F = this.fleet && this.fleet.foreman;
+          if (!T) { this.waitTruck = false; this.state = 'ready'; break; }
+          if (!F || this.t > 45 || !F.holdDigger(this)) { this.waitTruck = false; this.beginDig(); }
+          break;
+        }
         if (!T || !T.help || this.helping !== T.help) { this.target = null; this.state = 'ready'; break; }
         if ((T.help.readyForLoad && T.help.readyForLoad(this)) || this.t > 90) this.beginDig();
         break;
@@ -1107,8 +1118,9 @@ export class Excavator {
     const T = this.target;
     const pol = this.toLowerPolar(T);
     const gT = this.lower.worldToLocal(new THREE.Vector3(T.x, this.ground(T.x, T.z), T.z)).y - UPPER_Y;
-    // a dump truck waiting within reach gets the sand
-    if (this.fleet) for (const o of this.fleet) {
+    // a dump truck waiting within reach gets the sand (the foreman's order: the fuller truck first, so it fills and goes)
+    const F = this.fleet && this.fleet.foreman;
+    if (this.fleet) for (const o of (F ? F.trucksFor(this) : this.fleet)) {
       if (o === this || typeof o.canReceive !== 'function' || !o.canReceive()) continue;
       const b = o.bedWorld();
       const bp = this.toLowerPolar(b);

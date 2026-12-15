@@ -11,6 +11,12 @@
 //   dump   a dump truck tips its bed where the load goes
 //   hook   the tower crane hooks something on, drop: it lets it down (the radio man on the ground answers when near)
 //   check  nobody has said anything for a while and two machines are busy: an ambient check-in
+// and the foreman's calls (foreman.js), each tied to a real moment of the crew's work:
+//   backin the digger calls the first truck in line to back in beside it      turn   "your turn": the next truck in
+//   wait   a machine is about to drive into a swinging excavator's reach        line, or the next phase's machine
+//   clear  the digger has stopped swinging: "all clear", go on through
+// Each bubble shows a tiny picture and a short word or two under it (for the grown-ups; the picture is for the
+// child), and the machine that answers gives a little nod (a jiggle and a rev) as it says "roger".
 //
 // Calm by design: at most one exchange every 4 to 8 s across the whole site, quieter than the machines, nothing while
 // the day has not started, after sunset, with the sound off, the phone upright, or when nobody is working, and only
@@ -26,7 +32,7 @@ import * as THREE from 'three';
 const VOICE = {
   excavator: 1.0, crane: 0.92, bulldozer: 0.8, grader: 1.06, loader: 0.9, skidsteer: 1.38, backhoe: 1.16,
   dumptruck: 0.76, mixer: 0.86, watertruck: 1.0, roller: 1.24, worker: 1.3,
-  logtruck: 0.82, rockbreaker: 1.2, snowplow: 0.9,
+  logtruck: 0.82, rockbreaker: 1.2, snowplow: 0.9, feller: 0.95,
 };
 const GAP = [4, 8];           // seconds of quiet after an exchange, across the whole site
 const AMBIENT = [9, 15];      // a check-in when nobody has said anything for this long
@@ -42,19 +48,25 @@ const working = (m) => up(m) && m.kind !== 'worker' && !!m.root.userData.busy &&
   (m.state === 'working' || m.state === 'driving' || !!m.target || !!(m.orders && m.orders.length));
 
 // what each kind of talk sounds like: [speaker icon, tone, syllables min, max], the answer is always a short "roger"
+// the fifth entry: the short words under the picture ('' for none)
 const TALK = {
-  call: ['sand', 'ask', 5, 7], bye: ['wave', 'tell', 4, 5], load: ['scoop', 'tell', 3, 5], full: ['truck', 'tell', 5, 7],
-  dump: ['pile', 'tell', 4, 6], hook: ['hook', 'tell', 4, 6], drop: ['down', 'tell', 4, 5], check: ['ask', 'ask', 4, 6],
-  go: ['truck', 'tell', 3, 5],
+  call: ['sand', 'ask', 5, 7, 'come help'], bye: ['wave', 'tell', 4, 5, 'thanks'], load: ['scoop', 'tell', 3, 5, ''],
+  full: ['truck', 'tell', 5, 7, 'loaded'], dump: ['pile', 'tell', 4, 6, 'dumping'], hook: ['hook', 'tell', 4, 6, 'hooked'],
+  drop: ['down', 'tell', 4, 5, 'lowering'], check: ['ask', 'ask', 4, 6, ''], go: ['truck', 'tell', 3, 5, 'on my way'],
+  backin: ['backin', 'tell', 3, 5, 'back in'], turn: ['turn', 'tell', 3, 4, 'your turn'],
+  wait: ['stop', 'tell', 2, 3, 'wait'], clear: ['clear', 'tell', 3, 4, 'all clear'],
 };
 // which talk wins the waiting slot when two come close together
-const RANK = { call: 5, full: 4, hook: 3, drop: 3, dump: 3, bye: 2, go: 2, load: 1, check: 0 };
+const RANK = { wait: 7, backin: 6, turn: 6, call: 5, clear: 5, full: 4, hook: 3, drop: 3, dump: 3, bye: 2, go: 2, load: 1, check: 0 };
+// what the one who answers says back: a check mark, or a little hand up for "I'll wait"
+const ANSWER = { wait: 'hold' };
 
 // ------------------------------------------------------------------ the bubble
 const CSS = `
 .radio-bubble { position: fixed; left: 0; top: 0; width: 66px; height: 50px; margin: -50px 0 0 -33px; pointer-events: none;
   z-index: 11; opacity: 0; transform-origin: 50% 100%; transition: opacity .18s ease-out; filter: drop-shadow(0 2px 2px rgba(0,0,0,.25)); }
 .radio-bubble.on { opacity: 1; }
+.radio-bubble.cap { width: 80px; height: 62px; margin: -62px 0 0 -40px; }
 .radio-bubble svg { width: 100%; height: 100%; display: block; transform: scale(.7); transition: transform .2s ease-out; }
 .radio-bubble.on svg { transform: scale(1); }
 .radio-bubble .sq { opacity: .35; animation: radio-sq 0.9s ease-in-out infinite; }
@@ -84,10 +96,36 @@ const ICON = {
     C15 11 17 10.5 18 11.5 C16 14 15 18 13 21 Z" fill="#f1c19a" stroke="${INK}" stroke-width="1.3" stroke-linejoin="round"/>`,
   ask: `<path d="M8 8 C8 4.5 16 4 16 8.5 C16 11.5 12 11.5 12 15" fill="none" stroke="${INK}" stroke-width="2.6" stroke-linecap="round"/>
     <circle cx="12" cy="19.5" r="1.7" fill="${INK}"/>`,
+  // the foreman's calls: a truck backing (arrow behind it), a pointing arrow for "your turn", a red stop hand, a
+  // green "all clear" check with a little road
+  backin: `<path d="M8 8 H20 L21 15 H8 Z" fill="#f2b705" stroke="${INK}" stroke-width="1.5" stroke-linejoin="round"/>
+    <path d="M9 8 C11 5 16 5 18 8" fill="#e8c27a" stroke="${INK}" stroke-width="1.2"/>
+    <circle cx="11" cy="17" r="2.2" fill="${INK}"/><circle cx="18" cy="17" r="2.2" fill="${INK}"/>
+    <path d="M6.5 11.5 H1.5 M4 9 L1.5 11.5 L4 14" fill="none" stroke="#3b7fd0" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>`,
+  turn: `<path d="M3 12 H17 M12 6 L18 12 L12 18" fill="none" stroke="#3b7fd0" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="21" cy="12" r="1.8" fill="${INK}"/>`,
+  stop: `<path d="M8 21 C5 18 5 14 6 11 L6 7 C6 5.6 8 5.6 8 7 V11 V4.5 C8 3 10 3 10 4.5 V11 V3.5 C10 2 12 2 12 3.5 V11 V5 C12 3.6 14 3.6 14 5 V13
+    C15 11 17 10.5 18 11.5 C16 14 15 18 13 21 Z" fill="#e8574a" stroke="${INK}" stroke-width="1.3" stroke-linejoin="round"/>`,
+  hold: `<path d="M8 21 C5 18 5 14 6 11 L6 7 C6 5.6 8 5.6 8 7 V11 V4.5 C8 3 10 3 10 4.5 V11 V3.5 C10 2 12 2 12 3.5 V11 V5 C12 3.6 14 3.6 14 5 V13
+    C15 11 17 10.5 18 11.5 C16 14 15 18 13 21 Z" fill="#f1c19a" stroke="${INK}" stroke-width="1.3" stroke-linejoin="round"/>`,
+  clear: `<path d="M2 19 L8 9 H16 L22 19 Z" fill="#b7bdc4" stroke="${INK}" stroke-width="1.2" stroke-linejoin="round"/>
+    <path d="M12 11 V12.5 M12 14.5 V16.5" stroke="#fff" stroke-width="1.4" stroke-linecap="round"/>
+    <circle cx="17" cy="7" r="5.6" fill="#7bc95a" stroke="${INK}" stroke-width="1.3"/>
+    <path d="M14.3 7.2 L16.3 9 L19.6 5.4" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>`,
   ok: `<circle cx="12" cy="12" r="9" fill="#7bc95a" stroke="${INK}" stroke-width="1.5"/>
     <path d="M7.5 12.5 L10.8 15.5 L16.5 9" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>`,
 };
-function bubbleSVG(icon) {
+function bubbleSVG(icon, cap = '') {
+  // with words: a taller bubble, the picture and squiggles on top and the words underneath
+  if (cap) return `<svg viewBox="0 0 80 62" aria-hidden="true">
+  <path d="M10 3 H70 C75 3 77 5 77 10 V42 C77 47 75 49 70 49 H46 L40 58 L34 49 H10 C5 49 3 47 3 42 V10 C3 5 5 3 10 3 Z"
+    fill="#fffdf6" stroke="${INK}" stroke-width="2.2" stroke-linejoin="round"/>
+  <g fill="none" stroke="#3b7fd0" stroke-width="2.4" stroke-linecap="round">
+    <path class="sq" d="M20 13 Q17 18 20 23"/><path class="sq b" d="M25 10 Q20.5 18 25 26"/><path class="sq c" d="M30 7 Q24 18 30 29"/>
+  </g>
+  <g transform="translate(37 5) scale(1.0)">${ICON[icon] || ICON.ok}</g>
+  <text x="40" y="43" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="11" font-weight="700" fill="${INK}">${cap}</text>
+</svg>`;
   // a round white bubble with a tail at the bottom middle, radio squiggles on the left, the picture on the right
   return `<svg viewBox="0 0 66 50" aria-hidden="true">
   <path d="M10 3 H56 C61 3 63 5 63 10 V30 C63 35 61 37 56 37 H39 L33 46 L27 37 H10 C5 37 3 35 3 30 V10 C3 5 5 3 10 3 Z"
@@ -108,8 +146,9 @@ class Bubble {
     document.body.appendChild(el);
     this.who = null; this.icon = ''; this.on = false; this.x = -1e4; this.y = -1e4; this.hideT = 0;
   }
-  show(who, icon) {
-    if (this.icon !== icon) { this.el.innerHTML = bubbleSVG(icon); this.icon = icon; }
+  show(who, icon, cap = '') {
+    const key = icon + '|' + cap;
+    if (this.icon !== key) { this.el.innerHTML = bubbleSVG(icon, cap); this.icon = key; this.el.classList.toggle('cap', !!cap); }
     this.who = who; this.hideT = 0;
     this.x = this.y = -1e4;
     this.el.style.display = '';
@@ -134,7 +173,7 @@ export class Radio {
     this.talk = null;                    // the exchange under way
     this.pollT = 0;
     this.seen = new Map();               // per machine: load, tilt, what the crane holds (to notice changes)
-    this.stats = { exchanges: 0, lines: 0, dropped: 0, byKind: {}, starts: [] };
+    this.stats = { exchanges: 0, lines: 0, dropped: 0, byKind: {}, starts: [], log: [] };
     const st = document.createElement('style'); st.textContent = CSS; document.head.appendChild(st);
     this.bubbles = [new Bubble(), new Bubble()];
     this.v = new THREE.Vector3();
@@ -247,12 +286,14 @@ export class Radio {
     if (!P) return;
     this.pending = null;
     if (P.until < this.time || !up(P.a) || !P.b || P.b.parked || !(this.onScreen(P.a) || this.onScreen(P.b))) { this.stats.dropped++; return; }
-    const [icon, tone, s0, s1] = TALK[P.kind];
-    const ic = P.kind === 'call' && DIGGERS.includes(P.a.kind) ? 'truck' : P.kind === 'call' && P.a.kind === 'mixer' ? 'scoop' : icon;
+    const [icon, tone, s0, s1, cap] = TALK[P.kind];
+    const ic = P.kind === 'call' && (DIGGERS.includes(P.a.kind) || P.a.kind === 'feller') ? 'truck' : P.kind === 'call' && P.a.kind === 'mixer' ? 'scoop' : icon;
     this.talk = { kind: P.kind, lines: [
-      { who: P.a, icon: ic, tone, syl: Math.round(rnd(s0, s1 + 0.49)) },
-      { who: P.b, icon: 'ok', tone: 'ok', syl: 2 },
+      { who: P.a, icon: ic, tone, syl: Math.round(rnd(s0, s1 + 0.49)), cap },
+      { who: P.b, icon: ANSWER[P.kind] || 'ok', tone: 'ok', syl: 2, cap: P.kind === 'wait' ? 'ok, waiting' : '', nod: true },
     ], i: -1, t: 0.01 };
+    this.stats.log.push(`${this.time.toFixed(1)} ${P.kind} ${P.a.kind}>${P.b.kind}`);
+    if (this.stats.log.length > 80) this.stats.log.shift();
     this.stats.exchanges++;
     this.stats.byKind[P.kind] = (this.stats.byKind[P.kind] || 0) + 1;
     this.stats.starts.push(+this.time.toFixed(2));
@@ -268,7 +309,9 @@ export class Radio {
     const dur = this.audio.radioTalk({ pitch: VOICE[L.who.kind] || 1, syl: L.syl, tone: L.tone, gain: 1 });
     if (!dur) { this.finish(); return; }
     this.stats.lines++;
-    this.bubbles[T.i].show(L.who, L.icon);
+    this.bubbles[T.i].show(L.who, L.icon, L.cap);
+    // the one who answers nods: a little jiggle on its springs and a rev (the radio man just lifts his walkie-talkie)
+    if (L.nod && L.who.kind !== 'worker') { L.who.shake = Math.max(L.who.shake || 0, 0.3); if (L.who.voice && L.who.voice.rev) L.who.voice.rev(); }
     T.t = dur;
     if (this.crew && this.crew.heard) { const p = L.who.root.position; this.crew.heard(p.x, p.z, dur, L.who); }
   }
@@ -295,6 +338,7 @@ export class Radio {
   }
   place(dt) {
     let R = null;   // the canvas box, read only when a bubble is shown
+    let S;          // the stop sign's box (null: not showing), read only when a bubble is shown
     for (const b of this.bubbles) {
       if (!b.on) {
         if (b.hideT > 0 && (b.hideT -= dt) <= 0) { b.el.style.display = 'none'; b.who = null; }
@@ -304,7 +348,15 @@ export class Radio {
       if (!R) R = this.canvas.getBoundingClientRect();
       const x = R.left + (v.x + 1) / 2 * R.width, y = R.top + (1 - v.y) / 2 * R.height;
       const out = Math.abs(v.x) > 1.1 || Math.abs(v.y) > 1.1;
-      const cx = Math.max(R.left + 36, Math.min(R.right - 36, x)), cy = Math.max(R.top + 54, Math.min(R.bottom - 8, y));
+      const cx = Math.max(R.left + 36, Math.min(R.right - 36, x));
+      let cy = Math.max(R.top + 54, Math.min(R.bottom - 8, y));
+      // the picked machine wears the stop sign just where its bubble would go (and the sign sits on top): the bubble
+      // floats above the sign instead, so a child who picked the digger still sees what it says
+      if (S === undefined) {
+        if (!this.stopEl || !this.stopEl.isConnected) this.stopEl = document.querySelector('.stop-sign');
+        S = this.stopEl && !this.stopEl.hidden ? this.stopEl.getBoundingClientRect() : null;
+      }
+      if (S && S.width && Math.abs(cx - (S.left + S.right) / 2) < 56 && cy > S.top && cy - 62 < S.bottom) cy = Math.max(R.top + 54, S.top + 4);
       if (Math.abs(cx - b.x) > 0.3 || Math.abs(cy - b.y) > 0.3) {
         b.x = cx; b.y = cy;
         b.el.style.transform = `translate(${cx.toFixed(1)}px, ${cy.toFixed(1)}px)`;

@@ -1,10 +1,11 @@
 // The tool tray along the bottom: four hand tools, the tool size, a hold-to-reset button, and one button for every
 // machine, with big buttons for small fingers. A round handle at the bottom left tucks the tray away and brings it back.
 // Tapping a machine button selects it and brings the camera to it; tapping a machine in the world does the same.
-// Beside the bucket sits the ground picker: each tap moves on to the next kind the bucket pours (sand, soil, gravel, clay).
+// Beside the bucket sits the ground picker: each tap moves on to the next kind the bucket pours (sand, soil, gravel, clay,
+// rock).
 // Beside the reset sits quick build: it opens a picker of picture cards (lake, road, hill, nature, castle, quarry), and a
 // tapped card grows that scene in the sand in front of the camera (build.js). A tap outside the cards closes it.
-import { TRAY, HANDLE, HANDLE_UP, GROUND_ICONS, GROUND_COLORS, bucketIcon, BUILD_ICON, SCENE_CARDS } from './tbicons.js';
+import { TRAY, HANDLE, HANDLE_UP, GROUND_ICONS, GROUND_COLORS, GROUND_PICK, bucketIcon, BUILD_ICON, SCENE_CARDS } from './tbicons.js';
 const src = (svg) => 'data:image/svg+xml,' + encodeURIComponent(svg);
 
 const CSS = `
@@ -122,7 +123,9 @@ const HOLD = 1.2;   // seconds to hold the reset button, so a stray toddler tap 
 const TOOLS = [['shovel', 'Shovel: drag to scoop up sand, let go to drop it'], ['push', 'Push: drag to shove sand along'],
   ['bucket', 'Bucket: drag to pour new ground, tap for a tower'], ['water', 'Water: drag or hold to pour water']];
 const SIZES = ['S', 'M', 'L', 'XL'];
-const GROUND_TIPS = ['Sand', 'Soil', 'Gravel', 'Clay'].map((n) => `Bucket ground: ${n} (tap for the next one)`);
+// by kind of ground (an index into GROUND in sim.js)
+const GROUND_TIPS = { 0: 'Sand', 1: 'Soil', 2: 'Gravel', 3: 'Clay', 6: 'Rock' };
+for (const k in GROUND_TIPS) GROUND_TIPS[k] = `Bucket ground: ${GROUND_TIPS[k]} (tap for the next one)`;
 
 export class Toolbar {
   // onGround(): the ground picker was tapped (the caller picks the next kind and calls showGround)
@@ -279,7 +282,7 @@ export class Toolbar {
   // the ball on the slider grows with the size
   knob() { if (this.sizer.style.setProperty) this.sizer.style.setProperty('--k', Math.round(26 + 0.24 * +this.sizeInput.value) + 'px'); }
 
-  // g: the kind the bucket pours (0 sand, 1 soil, 2 gravel, 3 clay). The picker and the bucket both show it.
+  // g: the kind the bucket pours (0 sand, 1 soil, 2 gravel, 3 clay, 6 rock). The picker and the bucket both show it.
   showGround(g) {
     g = GROUND_ICONS[g] ? g : 0;
     if (!this.groundBtn || g === this.ground) return;
@@ -293,6 +296,10 @@ export class Toolbar {
   refreshAwake() { for (const [m, b] of this.machineButtons) b.classList.toggle('awake', m.isAwake()); }
   setVisible(v) { this.el.classList.toggle('hide', !v); this.handle.classList.toggle('hide', !v); }
   static nextSize(cur) { return SIZES[(SIZES.indexOf(cur) + 1) % SIZES.length]; }
+  // the kinds the bucket can pour (sand, soil, gravel, clay, rock), in the picker's order: the one after g, and whether
+  // g is one of them (a saved choice from an older version may not be)
+  static nextGround(g) { return GROUND_PICK[(GROUND_PICK.indexOf(g) + 1) % GROUND_PICK.length]; }
+  static groundOk(g) { return GROUND_PICK.includes(g); }
   // slider 0..100 <-> brush radius 0.25..1.6 world units (even steps on a log scale, so small sizes get room)
   static sizeOf(v) { return 0.25 * Math.pow(1.6 / 0.25, Math.max(0, Math.min(100, v)) / 100); }
   static slideOf(r) { return 100 * Math.log(Math.max(0.25, Math.min(1.6, r)) / 0.25) / Math.log(1.6 / 0.25); }

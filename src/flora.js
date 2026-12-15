@@ -294,6 +294,8 @@ export class Flora {
       if (g === G.ROCK || g === G.RED) { if (!ROCKY.has(pick)) continue; }
       if (slope > (ROCKY.has(pick) ? 0.9 : 0.45)) continue;
       if (pick === 'snowpine' && g !== G.SNOW && g !== G.GRAVEL) pick = g === G.GRASS ? 'pine' : null;
+      // the snowfield stays mostly open (a few snowy pines dotted over it), so it reads as one white area
+      if (pick === 'snowpine' && g === G.SNOW && hash2(gx * 3.1, gz * 1.3, seed + 313) < 0.6) continue;
       if (pick === 'palm' && g !== G.SAND) continue;
       if (pick === 'reeds' && g === G.SNOW) continue;
       if (!pick) continue;

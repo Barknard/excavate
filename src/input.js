@@ -32,7 +32,7 @@ export const TOOLS = ['shovel', 'push', 'bucket', 'water'];
 const COMBO = ['R', 'L', 'R', 'L'], COMBO_GAP = 1500;
 const TAP_MS = 450, TAP_PX = 12, HOLD_MS = 2000, CORNER_PX = 140, EDGE_PX = 34, PALM_PX = 75;
 const SAND_COLOR = new THREE.Color(0xe3c286), WET_COLOR = new THREE.Color(0xb08f5c);
-// the shovel's load, dry and wet, for each kind of ground (sand, soil, gravel, clay)
+// the shovel's load, dry and wet, for each kind of ground (sand, soil, gravel, clay, and the rest of GROUND)
 const LOAD_COLOR = GROUND.map((g, q) => q === 0 ? [SAND_COLOR, WET_COLOR] : [new THREE.Color(g.gcol[0]), new THREE.Color(g.gcol[2])]);
 
 export class Input {
@@ -54,8 +54,9 @@ export class Input {
     this.keys = new Set();
     // the shovel's load
     this.carry = 0; this.carryMoist = 0; this.carryAt = null;
-    // kind of ground on the shovel, and the kind the bucket pours (0 sand, 1 soil, 2 gravel, 3 clay)
-    this.carryMat = 0; this.bucketMat = 0; this.carryK = new Float32Array(4);
+    // kind of ground on the shovel, and the kind the bucket pours (0 sand, 1 soil, 2 gravel, 3 clay, 6 rock); carryK:
+    // how much of each kind the shovel holds (every kind, so the preserve's snow or a scoop of rock counts too)
+    this.carryMat = 0; this.bucketMat = 0; this.carryK = new Float32Array(GROUND.length);
     this.load = this.makeLoad();
     this.updateCursor(null);
     const opt = { passive: false };

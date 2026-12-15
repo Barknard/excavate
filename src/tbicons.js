@@ -205,6 +205,24 @@ export const TRAY = {
     <path d="M2 41 L62 41" stroke-width="3.2"/>
     ${wheel(13, 48, 8)}${wheel(30, 48, 8)}${wheel(51, 48, 8)}`),
 
+  // the feller buncher: a tracked yellow machine with a guarded cab, its long boom holding the felling head round a
+  // green tree's trunk (the round saw under the head)
+  feller: wrap(`
+    ${track(2, 32, 49, 60)}
+    <path d="M4 49 L6 44 L28 44 L30 49 Z" fill="${YD}"/>
+    <rect x="2" y="33" width="28" height="12" rx="3" fill="${Y}"/>
+    <path d="M12 33 L12 17 Q12 15 14 15 L24 15 Q27 15 28 18 L29 33 Z" fill="${Y}"/>
+    ${glass('M15 18 L24 18 Q26 18 26.4 20 L27 29 L15 29 Z')}${shine(18, 20, 16.5, 26)}
+    <path d="M19 18 L19 29 M23 18 L23 29" stroke="#3a3e45" stroke-width="1.4"/>
+    ${beacon(19, 15)}
+    <path d="M26 36 L39 13 L45 16 L32 39 Z" fill="${Y}"/><path d="M29 35 L40 15" stroke="${YL}" stroke-width="1.6"/>
+    <path d="M40 13 L50 21 L47 24 L38 18 Z" fill="${Y}"/>
+    <path d="M57 58 L57 30" stroke-width="6"/><path d="M57 58 L57 30" stroke="#a8743f" stroke-width="3"/>
+    <path d="M57 4 L64 22 L59 22 L64 32 L50 32 L55 22 L50 22 Z" fill="#5ea53f"/>
+    <rect x="44" y="24" width="9" height="24" rx="2" fill="${Y}"/><path d="M44 30 L53 30" stroke="#c8452f" stroke-width="2.2"/>
+    <path d="M53 34 Q61 34 60 38 M53 42 Q61 42 60 46" fill="none" stroke-width="2.6"/>
+    <path d="M42 51 L58 51" stroke-width="3.4"/><path d="M42 51 L58 51" stroke="${HUB}" stroke-width="1.6"/>`),
+
   // the rock breaker: a little tracked digger with a black hammer on its arm, tapping a grey rock
   rockbreaker: wrap(`
     ${track(3, 35, 47, 58)}
@@ -280,23 +298,25 @@ export const TRAY = {
 };
 
 // ---------------------------------------------------------------- kinds of ground
-// The ground picker shows a heap of the kind the bucket pours (0 sand, 1 soil, 2 gravel, 3 clay), with four
-// little dots underneath, the chosen one big, so it reads as "one of four" even before anyone can read.
-export const GROUND_COLORS = [['#e8c58a', '#c99d5a'], ['#8a5a3a', '#5e3a22'], ['#b8b3aa', '#7f7b75'], ['#e08a55', '#b0582e']];
+// The ground picker shows a heap of the kind the bucket pours (0 sand, 1 soil, 2 gravel, 3 clay, 6 rock: indices into
+// GROUND in sim.js), with a little dot for each kind underneath, the chosen one big, so it reads as "one of five" even
+// before anyone can read. Colours, heaps and icons are keyed by the kind; GROUND_PICK is the order a tap steps through.
+export const GROUND_PICK = [0, 1, 2, 3, 6];
+export const GROUND_COLORS = { 0: ['#e8c58a', '#c99d5a'], 1: ['#8a5a3a', '#5e3a22'], 2: ['#b8b3aa', '#7f7b75'], 3: ['#e08a55', '#b0582e'], 6: ['#8f8b86', '#55514c'] };
 const HEAP = 'M4 52 Q10 33 22 29 Q32 24 42 29 Q54 33 60 52 Z';
-const dots = (k) => GROUND_COLORS.map(([c], q) => `<circle cx="${17 + q * 10}" cy="58.5" r="${q === k ? 4.4 : 2.6}" fill="${c}" stroke-width="${q === k ? 2 : 1.4}"/>`).join('');
-const HEAPS = [
+const dots = (k) => GROUND_PICK.map((q, i) => `<circle cx="${12 + i * 10}" cy="58.5" r="${q === k ? 4.4 : 2.6}" fill="${GROUND_COLORS[q][0]}" stroke-width="${q === k ? 2 : 1.4}"/>`).join('');
+const HEAPS = {
   // sand: a smooth soft heap with a few grains
-  `<path d="${HEAP}" fill="#e8c58a"/><path d="M14 40 Q20 33 28 31" fill="none" stroke="#fff3d6" stroke-width="2.4"/>
+  0: `<path d="${HEAP}" fill="#e8c58a"/><path d="M14 40 Q20 33 28 31" fill="none" stroke="#fff3d6" stroke-width="2.4"/>
    <circle cx="30" cy="40" r="1.4" fill="#c99d5a" stroke="none"/><circle cx="42" cy="44" r="1.2" fill="#c99d5a" stroke="none"/><circle cx="21" cy="47" r="1.2" fill="#c99d5a" stroke="none"/>`,
   // soil: dark crumbly earth with clods and a little sprout
-  `<path d="M32 28 Q32 20 33 14" fill="none" stroke="#3f8a2c" stroke-width="2.6"/>
+  1: `<path d="M32 28 Q32 20 33 14" fill="none" stroke="#3f8a2c" stroke-width="2.6"/>
    <path d="M33 18 Q40 10 46 14 Q41 21 33 18 Z" fill="#6cc04a" stroke-width="1.8"/><path d="M32 21 Q25 14 20 18 Q25 24 32 21 Z" fill="#6cc04a" stroke-width="1.8"/>
    <path d="${HEAP}" fill="#8a5a3a"/>
    <circle cx="20" cy="43" r="3.2" fill="#6b4329" stroke-width="1.4"/><circle cx="36" cy="38" r="2.8" fill="#6b4329" stroke-width="1.4"/>
    <circle cx="46" cy="46" r="3" fill="#6b4329" stroke-width="1.4"/><circle cx="29" cy="48" r="2" fill="#a87a55" stroke="none"/><circle cx="41" cy="33" r="1.5" fill="#a87a55" stroke="none"/>`,
   // gravel: a pile of round grey pebbles
-  `<path d="${HEAP}" fill="#9a958d"/>
+  2: `<path d="${HEAP}" fill="#9a958d"/>
    <ellipse cx="13" cy="47" rx="5.5" ry="4.2" fill="#c9c4ba" stroke-width="1.8"/><ellipse cx="25" cy="47" rx="6" ry="4.6" fill="#a9a49b" stroke-width="1.8"/>
    <ellipse cx="38" cy="47.5" rx="5.6" ry="4.3" fill="#d4cfc5" stroke-width="1.8"/><ellipse cx="51" cy="47" rx="5.4" ry="4.2" fill="#b3aea4" stroke-width="1.8"/>
    <ellipse cx="19" cy="38" rx="5.4" ry="4.2" fill="#b8b3aa" stroke-width="1.8"/><ellipse cx="32" cy="38.5" rx="6" ry="4.5" fill="#cdc8be" stroke-width="1.8"/>
@@ -304,11 +324,17 @@ const HEAPS = [
    <ellipse cx="38" cy="30" rx="5" ry="3.9" fill="#aaa59c" stroke-width="1.8"/>
    <path d="M30 36.5 L33 36" stroke="#ffffff" stroke-width="1.4"/><path d="M17 36 L20 35.5" stroke="#ffffff" stroke-width="1.4"/>`,
   // clay: a smooth, shiny orange lump with a finger poke
-  `<path d="${HEAP}" fill="#e08a55"/><path d="M13 42 Q19 32 29 30" fill="none" stroke="#f8c29a" stroke-width="3"/>
+  3: `<path d="${HEAP}" fill="#e08a55"/><path d="M13 42 Q19 32 29 30" fill="none" stroke="#f8c29a" stroke-width="3"/>
    <ellipse cx="38" cy="40" rx="4.2" ry="2.6" fill="#b0582e" stroke-width="1.6"/>
    <path d="M20 48 Q32 45 46 48" fill="none" stroke="#c46a3c" stroke-width="1.6"/>`,
-];
-export const GROUND_ICONS = HEAPS.map((h, k) => wrap(h + dots(k)));
+  // rock: a pile of big chunky grey blocks with sharp corners, one with a crack
+  6: `<path d="${HEAP}" fill="#7c7873"/>
+   <path d="M6 51 L10 41 L20 39 L24 50 Z" fill="#a19d97" stroke-width="1.8"/><path d="M23 51 L26 38 L38 36 L42 49 L34 52 Z" fill="#c2beb8" stroke-width="1.8"/>
+   <path d="M41 50 L44 40 L54 41 L58 51 Z" fill="#96928b" stroke-width="1.8"/><path d="M15 39 L21 29 L31 28 L33 37 L24 39 Z" fill="#b3afa9" stroke-width="1.8"/>
+   <path d="M33 36 L37 26 L46 29 L48 39 L41 40 Z" fill="#8b8781" stroke-width="1.8"/>
+   <path d="M30 40 L33 44 L31 48" fill="none" stroke-width="1.5"/><path d="M27 39 L31 38" stroke="#ffffff" stroke-width="1.4"/><path d="M18 31 L22 30" stroke="#ffffff" stroke-width="1.4"/>`,
+};
+export const GROUND_ICONS = Object.fromEntries(GROUND_PICK.map((k) => [k, wrap(HEAPS[k] + dots(k))]));
 // the bucket full of the chosen kind
 export const bucketIcon = (k) => { const [c, d] = GROUND_COLORS[k] || GROUND_COLORS[0]; return TRAY.bucket.split(SAND).join(c).split(SANDD).join(d); };
 

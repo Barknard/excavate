@@ -112,6 +112,7 @@ export class Preserve {
     }
     // stage 4: long drives across the map, and the convoy
     this.travel = new Travel({ sand: this.sand, store: this.store, fleet, flora: this.flora });
+    fleet.travel = this.travel;   // machines that send a friend far (feller.js calls the log truck over by it)
     this.convoy = new Convoy({ travel: this.travel, fleet });
     this.convoy.onChange = (on) => this.showConvoy(on);
     // the ground back as the world made it (the mixer filled its drum from round its first spot)
@@ -360,6 +361,20 @@ export class Preserve {
     return cam.target;
   }
 
+  // The river in the sim window, for sim.js (setRiver): it runs from the pond at the mountain's foot, its spring, down
+  // to the lake, so the first point of its course inside the window is where it comes in and the last where it goes
+  // out. A dam across it then backs the water up on the spring's side, and it pools behind the dam.
+  riverEnds() {
+    const s = this.sand, P = this.store.world.river.pts, e = s.size / 2 - 1.5;
+    let a = -1, b = -1;
+    for (let k = 0; k < P.length; k++) {
+      if (Math.abs(P[k][0] - s.ox) > e || Math.abs(P[k][1] - s.oz) > e) continue;
+      if (a < 0) a = k;
+      b = k;
+    }
+    s.setRiver(a < 0 || a === b ? null : { sx: P[a][0], sz: P[a][1], ex: P[b][0], ez: P[b][1] });
+  }
+
   // every frame, before the terrain updates (main.js). Returns true while something is still changing.
   update() {
     const t0 = now();
@@ -377,6 +392,8 @@ export class Preserve {
     let busy = W.update(f ? f.x : undefined, f ? f.z : undefined) || this.terrain.pending.length > 0;
     // the frame of a slide does nothing else heavy: the new chunks' meshes and the far ground follow in the next frames
     const slid = W.stats.slides !== slides;
+    // where the river comes into the window and goes out, again whenever the window has moved (see riverEnds)
+    if (this.riverAt !== W.midX * 4096 + W.midZ) { this.riverAt = W.midX * 4096 + W.midZ; this.riverEnds(); }
     this.terrain.holdBuild = slid;
     // what is on screen, for the far terrain's detail
     let view, ppu = 50;
