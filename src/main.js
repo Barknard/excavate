@@ -573,6 +573,7 @@ try {
 
 // hidden test address ?animals=1: the Nature Preserve's small animals, a mix of them in the sandbox (animals.js)
 if (/[?&]animals=1/.test(location.search || '')) import('./animals.js').then((m) => m.sandboxTest({ scene, camera, sand, fleet, audio, crew, input, view: viewInfo, playing: sitePlaying }));
+if (preserve) import('./animals.js').then((m) => preserve.addAnimals(m, { scene, camera, fleet, audio, crew, input, view: viewInfo, playing: sitePlaying }));   // the preserve's animals, each in its area
 
 // for testing from the console
 window.excavate = { sand, excavator, fleet, select, toolbar, selBox, daylight, cam, audio, store, input, marker, terrain, particles, goodnight, extras, turnMe, fullScreen, crane, crew, radio, builder, buildArea, preserve };

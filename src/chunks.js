@@ -1,12 +1,15 @@
 // The Nature Preserve's ground, kept for the whole map: a coarse height grid (0.5 units a cell) that always exists,
 // the kind of ground and its wetness per coarse cell, and the full 0.125 unit detail of every chunk that has been
 // played on (dug, driven over, poured on). Chunks never played on are rebuilt from the coarse grid when needed, so
-// the same seed always gives the same world. Stage 1 ground is placeholder: gentle rolling land, a flat gravel yard
-// in the middle and rough height zones where the biomes will go (see nature-preserve-plan.md).
+// the same seed always gives the same world (biomes.js lays the land out: the yard, the nine areas, the river, the
+// lake and the tracks). Beside the heights it keeps the rock under the loose ground (mountain and canyon: rock holds
+// any slope), the kind of ground on top and under it, how packed and how wet it is, and where the water lies.
 //
 // Map: x from -96 to 96, z from -80 to 96 (192 x 176 units), cut into 16 x 16 unit chunks (12 x 11 of them).
 // The yard sits round the world's middle (0, 0), which is a chunk corner, so a 64 x 64 sim window centred on the
 // yard lines up with whole chunks. North is -z, east is +x.
+
+import { World, WATER_LEVEL, G, B, hash2 } from './biomes.js';
 
 export const CHUNK = 16;              // world units a chunk
 export const FINE = 128;              // fine cells a chunk side (0.125 units, the sandbox's own cell)
@@ -20,80 +23,11 @@ export const YARD = 20;               // the gravel yard: a square this far each
 export const PACK_MID = 128;
 const SUB = FINE / CN;                // fine cells a coarse cell side (4)
 
-// ---------------- the placeholder world (a smooth function of x, z) ----------------
-function hash2(i, j, s) {
-  let x = (Math.imul(i, 374761393) + Math.imul(j, 668265263) + Math.imul(s, 1442695041)) | 0;
-  x = Math.imul(x ^ (x >>> 13), 1274126177);
-  return ((x ^ (x >>> 16)) >>> 0) / 4294967296;
-}
-function vnoise(x, z, s) {
-  const i = Math.floor(x), j = Math.floor(z);
-  let fx = x - i, fz = z - j;
-  fx = fx * fx * (3 - 2 * fx); fz = fz * fz * (3 - 2 * fz);
-  const a = hash2(i, j, s), b = hash2(i + 1, j, s), c = hash2(i, j + 1, s), d = hash2(i + 1, j + 1, s);
-  return (a + (b - a) * fx) * (1 - fz) + (c + (d - c) * fx) * fz;   // 0..1
-}
-const smooth = (t) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
-// a soft round hill (or hollow) of height 1 in the middle, 0 at radius r: a cosine, so its steepest slope is pi/(2r)
-const bump = (d, r) => (d >= r ? 0 : 0.5 + 0.5 * Math.cos(Math.PI * d / r));
-
-// the rough height zones, where stage 2's biomes go. g: kind of ground (0 sand, 1 soil, 2 gravel, 3 clay),
-// lift: height at the middle, rough: how lumpy, wet: how damp the ground is
-export const ZONES = [
-  { name: 'mountain', x: -10, z: -56, r: 30, lift: 7.0, rough: 0.9, g: 2, wet: 0 },
-  { name: 'canyon', x: 56, z: -50, r: 24, lift: 3.6, rough: 1.1, g: 3, wet: 0 },
-  { name: 'desert', x: 70, z: 8, r: 24, lift: 1.0, rough: 0.5, g: 0, wet: 0, dunes: 1 },
-  { name: 'lake', x: 52, z: 64, r: 24, lift: -1.4, rough: 0.15, g: 0, wet: 0.45 },
-  { name: 'swamp', x: 0, z: 70, r: 22, lift: -0.6, rough: 0.25, g: 1, wet: 0.7 },
-  { name: 'jungle', x: -56, z: 60, r: 24, lift: 1.6, rough: 0.7, g: 1, wet: 0.25 },
-  { name: 'forest', x: -68, z: 4, r: 24, lift: 2.0, rough: 0.6, g: 1, wet: 0.05 },
-];
-const MEADOW_G = 1;
-
-function zoneWeights(x, z, out) {
-  for (let q = 0; q < ZONES.length; q++) {
-    const Z = ZONES[q];
-    out[q] = bump(Math.hypot(x - Z.x, z - Z.z), Z.r);
-  }
-  return out;
-}
-const _w = new Float64Array(ZONES.length);
-
-// how far (x, z) is inside the yard: 1 well inside, 0 outside, a soft rim between
-function yardness(x, z) { return 1 - smooth((Math.max(Math.abs(x), Math.abs(z)) - YARD) / 6); }
-
-export function worldHeight(x, z, seed) {
-  // gentle rolling land everywhere
-  let h = BASE + (vnoise(x / 23, z / 23, seed) - 0.5) * 1.3 + (vnoise(x / 9, z / 9, seed + 1) - 0.5) * 0.35;
-  zoneWeights(x, z, _w);
-  for (let q = 0; q < ZONES.length; q++) {
-    const f = _w[q];
-    if (f <= 0) continue;
-    const Z = ZONES[q];
-    let lumps = (vnoise(x / 7, z / 7, seed + 3 + q) - 0.5) * Z.rough;
-    if (Z.dunes) lumps += Math.sin(x * 0.33 + Math.sin(z * 0.12) * 2.2) * 0.45;   // long soft dune ridges
-    h += f * (Z.lift + lumps * 1.4);
-  }
-  // a soft rim of hills round the edge of the map
-  const e = Math.min(x - MAP_X0, MAP_X1 - x, z - MAP_Z0, MAP_Z1 - z);
-  if (e < 12) { const t = 1 - e / 12; h += 2.4 * t * t; }
-  // the yard: dead level
-  const y = yardness(x, z);
-  h = h + (BASE - h) * y;
-  return Math.max(1.2, h);
-}
-
-// kind of ground and wetness (0..1) at (x, z)
-export function worldGround(x, z, seed, out) {
-  if (yardness(x, z) > 0.5 + (hash2(Math.floor(x * 2), Math.floor(z * 2), seed + 9) - 0.5) * 0.3) { out.g = 2; out.wet = 0; return out; }
-  zoneWeights(x, z, _w);
-  let best = -1, bw = 0.3 + (vnoise(x / 3, z / 3, seed + 11) - 0.5) * 0.2;   // ragged borders
-  for (let q = 0; q < ZONES.length; q++) if (_w[q] > bw) { bw = _w[q]; best = q; }
-  if (best < 0) { out.g = MEADOW_G; out.wet = 0.02; return out; }
-  const Z = ZONES[best];
-  out.g = Z.g; out.wet = Z.wet * smooth(bw * 1.6);
-  return out;
-}
+// ---------------- the world (biomes.js makes it from the seed) ----------------
+export const WATER = WATER_LEVEL;     // every lake, river, pond and puddle sits at this level
+const GRASS_T = 0.06;                 // how thick the grass lies on the soil
+const GROUND_LAYER = 0.004;           // as in sim.js: thinner than this, a top layer is not there at all
+const STEEP = 0.6;                    // steeper than this (about 31 degrees) fresh ground is held by its rock
 
 // Catmull-Rom weights for the four fine cells inside a coarse cell (fractions 1/8, 3/8, 5/8, 7/8)
 const CRW = [];
@@ -103,28 +37,71 @@ for (let s = 0; s < SUB; s++) {
   CRW.push([-0.5 * t3 + t2 - 0.5 * t, 1.5 * t3 - 2.5 * t2 + 1, -1.5 * t3 + 2 * t2 + 0.5 * t, 0.5 * t3 - 0.5 * t2]);
 }
 
+
+// Catmull-Rom sample of a lattice (stride W) for fine cell (gi, gj) of the whole map (the lattice point q holds the
+// coarse corner at fine cell 4q): rows rr, the x weights wx, the z weights wz, a 4-float scratch
+function crAt(A, W, q, rr, wx, wz, col) {
+  const qq0 = Math.max(0, q - 1), qq2 = Math.min(LX, q + 1), qq3 = Math.min(LX, q + 2);
+  for (let a = 0; a < 4; a++) { const row = rr[a] * W; col[a] = A[row + qq0] * wx[0] + A[row + q] * wx[1] + A[row + qq2] * wx[2] + A[row + qq3] * wx[3]; }
+  return col[0] * wz[0] + col[1] * wz[1] + col[2] * wz[2] + col[3] * wz[3];
+}
+
 export class ChunkStore {
   constructor(seed = 7) {
     this.seed = seed;
-    // coarse lattice: heights at the corners of the coarse cells ((LX+1) x (LZ+1)); kind and wetness per cell
+    this.seaLevel = WATER;
+    this.world = new World(seed, { x0: MAP_X0, x1: MAP_X1, z0: MAP_Z0, z1: MAP_Z1 }, BASE, YARD);
+    // coarse lattice: heights and the rock's top at the corners of the coarse cells ((LX+1) x (LZ+1)); per cell: the
+    // kind on top (K) and under it (U), wetness (M), how packed (P), the least wetness it keeps (S, 255: open water)
+    // and whether it is under water (Wm)
     this.W = LX + 1;
-    this.H = new Float32Array((LX + 1) * (LZ + 1));
-    this.K = new Uint8Array(LX * LZ);
-    this.M = new Uint8Array(LX * LZ);
+    const NL = (LX + 1) * (LZ + 1), NC = LX * LZ;
+    this.H = new Float32Array(NL);
+    this.R = new Float32Array(NL);
+    this.K = new Uint8Array(NC); this.U = new Uint8Array(NC); this.M = new Uint8Array(NC);
+    this.P = new Uint8Array(NC); this.S = new Uint8Array(NC); this.Wm = new Uint8Array(NC);
     this.fine = new Map();       // chunk index -> saved detail (only chunks that were played on)
     this.version = new Uint32Array(NCX * NCZ);   // bumps when a chunk's coarse ground changes (far meshes redraw)
-    const g = { g: 0, wet: 0 };
+    const t0 = typeof performance !== 'undefined' ? Date.now() : 0;
+    this.generate();
+    this.genMs = Date.now() - t0;
+    this.pristine = ['H', 'R', 'K', 'U', 'M', 'P', 'S', 'Wm'].map((k) => [k, this[k].slice()]);
+  }
+
+  // the world as the seed made it again (the grown-ups' smooth button)
+  reset() {
+    for (const [k, a] of this.pristine) this[k].set(a);
+    this.fine.clear();
+    for (let c = 0; c < NCX * NCZ; c++) this.version[c]++;
+  }
+
+  generate() {
+    const Wd = this.world, W = this.W, H = this.H, R = this.R, o = {};
     let top = 0;
     for (let r = 0; r <= LZ; r++) for (let q = 0; q <= LX; q++) {
-      const v = worldHeight(MAP_X0 + q * CS, MAP_Z0 + r * CS, seed);
-      this.H[r * this.W + q] = v;
+      const v = Wd.sample(MAP_X0 + q * CS, MAP_Z0 + r * CS, o, 0, true).h;
+      H[r * W + q] = v;
       if (v > top) top = v;
     }
-    for (let r = 0; r < LZ; r++) for (let q = 0; q < LX; q++) {
-      worldGround(MAP_X0 + (q + 0.5) * CS, MAP_Z0 + (r + 0.5) * CS, seed, g);
-      this.K[r * LX + q] = g.g; this.M[r * LX + q] = Math.round(g.wet * 255);
-    }
     this.top = top;
+    // the rock (it needs the slope: steep mountain sides are bare rock)
+    for (let r = 0; r <= LZ; r++) for (let q = 0; q <= LX; q++) {
+      const k = r * W + q, x = MAP_X0 + q * CS, z = MAP_Z0 + r * CS, wb = Wd.weights(x, z);
+      if (wb[B.MOUNTAIN] < 0.002 && wb[B.CANYON] < 0.002) { R[k] = Math.max(0, H[k] - 8); continue; }   // no rock near the top here
+      const gx = (H[r * W + Math.min(LX, q + 1)] - H[r * W + Math.max(0, q - 1)]) / (2 * CS);
+      const gz = (H[Math.min(LZ, r + 1) * W + q] - H[Math.max(0, r - 1) * W + q]) / (2 * CS);
+      Wd.sample(x, z, o, Math.hypot(gx, gz));
+      R[k] = Math.min(o.rock, H[k]);
+    }
+    for (let r = 0; r < LZ; r++) for (let q = 0; q < LX; q++) {
+      const k = r * W + q, a = H[k], b = H[k + 1], c = H[k + W], d = H[k + W + 1];
+      const gx = ((b - a) + (d - c)) / (2 * CS), gz = ((c - a) + (d - b)) / (2 * CS);
+      Wd.sample(MAP_X0 + (q + 0.5) * CS, MAP_Z0 + (r + 0.5) * CS, o, Math.hypot(gx, gz));
+      const cell = r * LX + q;
+      this.K[cell] = o.g; this.U[cell] = o.u; this.M[cell] = Math.round(o.wet * 255);
+      this.P[cell] = o.pack; this.S[cell] = o.shore;
+      this.Wm[cell] = (a + b + c + d) * 0.25 < WATER - 0.004 ? 1 : 0;
+    }
   }
 
   static chunkOf(x, z) { return [Math.floor((x - MAP_X0) / CHUNK), Math.floor((z - MAP_Z0) / CHUNK)]; }
@@ -138,14 +115,23 @@ export class ChunkStore {
     const q = Math.floor(u), r = Math.floor(v), a = u - q, b = v - r, W = this.W, k = r * W + q, H = this.H;
     return (H[k] * (1 - a) + H[k + 1] * a) * (1 - b) + (H[k + W] * (1 - a) + H[k + W + 1] * a) * b;
   }
-  kindAt(x, z) {
+  cellOf(x, z) {
     const q = Math.min(LX - 1, Math.max(0, Math.floor((x - MAP_X0) / CS))), r = Math.min(LZ - 1, Math.max(0, Math.floor((z - MAP_Z0) / CS)));
-    return this.K[r * LX + q];
+    return r * LX + q;
+  }
+  kindAt(x, z) { return this.K[this.cellOf(x, z)]; }
+  // water depth at (x, z) as the coarse grid has it (0 on dry land)
+  waterAt(x, z) { return this.Wm[this.cellOf(x, z)] ? Math.max(0, WATER - this.heightAt(x, z)) : 0; }
+  // how steep the coarse ground is at (x, z) (rise over run)
+  slopeAt(x, z) {
+    const e = CS;
+    return Math.hypot(this.heightAt(x + e, z) - this.heightAt(x - e, z), this.heightAt(x, z + e) - this.heightAt(x, z - e)) / (2 * e);
   }
 
   // A chunk's detail, written into sand-shaped arrays (row stride `n`, starting at cell `o`): the saved detail if the
-  // chunk was played on, otherwise rebuilt from the coarse grid (smooth heights, kinds with slightly ragged borders).
-  // Returns true when the chunk brings water with it.
+  // chunk was played on, otherwise rebuilt from the coarse grid (smooth heights and rock, kinds with slightly ragged
+  // borders, water up to the water level wherever the ground lies below it). A.rock and A.shore are filled when the
+  // arrays have them. Returns true when the chunk brings water with it.
   fillInto(cx, cz, A, n, o) {
     const saved = this.fine.get(cz * NCX + cx);
     if (saved) {
@@ -156,44 +142,77 @@ export class ChunkStore {
         A.pack.set(saved.pack.subarray(s, s + FINE), d);
         if (saved.top) A.top.set(saved.top.subarray(s, s + FINE), d); else A.top.fill(0, d, d + FINE);
         if (saved.w) A.w.set(saved.w.subarray(s, s + FINE), d); else A.w.fill(0, d, d + FINE);
+        if (A.rock) { if (saved.rock) A.rock.set(saved.rock.subarray(s, s + FINE), d); else A.rock.fill(0, d, d + FINE); }
+        if (A.shore) { if (saved.shore) A.shore.set(saved.shore.subarray(s, s + FINE), d); else A.shore.fill(0, d, d + FINE); }
         A.fresh.fill(0, d, d + FINE);
       }
       return !!saved.w;
     }
-    const W = this.W, H = this.H, K = this.K, M = this.M, seed = this.seed;
-    const q0 = cx * CN, r0 = cz * CN;
-    const col = new Float64Array(4);
+    const W = this.W, H = this.H, R = this.R, K = this.K, U = this.U, M = this.M, P = this.P, S = this.S, seed = this.seed;
+    const q0 = cx * CN, r0 = cz * CN, col = new Float64Array(4), rr = [0, 0, 0, 0];
+    let wet = false;
     for (let j = 0; j < FINE; j++) {
       const r = r0 + (j >> 2), wz = CRW[j & 3];
-      const rr = [Math.max(0, r - 1), r, Math.min(LZ, r + 1), Math.min(LZ, r + 2)];
+      rr[0] = Math.max(0, r - 1); rr[1] = r; rr[2] = Math.min(LZ, r + 1); rr[3] = Math.min(LZ, r + 2);
       const gj = cz * FINE + j;
       for (let i = 0; i < FINE; i++) {
         const q = q0 + (i >> 2), wx = CRW[i & 3];
-        const qq0 = Math.max(0, q - 1), qq2 = Math.min(LX, q + 1), qq3 = Math.min(LX, q + 2);
-        for (let a = 0; a < 4; a++) { const row = rr[a] * W; col[a] = H[row + qq0] * wx[0] + H[row + q] * wx[1] + H[row + qq2] * wx[2] + H[row + qq3] * wx[3]; }
         const k = o + j * n + i;
-        A.h[k] = col[0] * wz[0] + col[1] * wz[1] + col[2] * wz[2] + col[3] * wz[3];
+        const h = crAt(H, W, q, rr, wx, wz, col);
+        let rk = crAt(R, W, q, rr, wx, wz, col);
+        rk = rk < 0 ? 0 : rk > h ? h : rk;
+        A.h[k] = h;
         // kind and wetness: the coarse cell's, nudged a cell or two at random so borders look ragged, not stepped
         const gi = cx * FINE + i, hj = hash2(gi, gj, seed + 21);
         const ji = ((hj * 5) | 0) - 2, jj = (((hj * 25) | 0) % 5) - 2;
         const cq = Math.min(LX - 1, Math.max(0, (gi + ji) >> 2)), cr = Math.min(LZ - 1, Math.max(0, (gj + jj) >> 2));
-        const g = K[cr * LX + cq];
-        A.mat[k] = g; A.under[k] = g;
-        A.m[k] = M[(r >> 0) * LX + q] / 255;
-        A.pack[k] = g === 2 ? 190 : PACK_MID;
+        const c = cr * LX + cq;
+        let g = K[c];
+        const u = U[c];
+        // how thick the top layer is: grass a thin skin on its soil, loose ground on rock down to the rock
+        let t = 0;
+        if (g !== u) {
+          t = u === G.ROCK || u === G.RED ? h - rk : GRASS_T;
+          if (t < GROUND_LAYER) { g = u; t = 0; }
+        }
+        A.mat[k] = g; A.under[k] = u; A.top[k] = t;
+        A.pack[k] = P[c];
+        if (A.rock) A.rock[k] = rk;
+        const w = h < WATER ? WATER - h : 0;
+        A.w[k] = w;
+        if (w > 0) wet = true;
+        const mi = M[r * LX + q];
+        A.m[k] = w > 0 ? 1 : mi / 255;
+        // the least wetness it keeps: at least its own, so the world as made rests (nothing slowly drying for minutes)
+        if (A.shore) { const sv = S[c]; A.shore[k] = w > 0 ? 255 : sv === 255 ? 230 : Math.min(254, Math.max(sv, Math.ceil(mi * 254 / 255))); }
       }
       const d = o + j * n;
-      A.top.fill(0, d, d + FINE); A.w.fill(0, d, d + FINE); A.fresh.fill(0, d, d + FINE);
+      A.fresh.fill(0, d, d + FINE);
     }
-    return false;
+    // ground steeper than loose ground stands is held by its rock (so a fresh chunk does not slump as it comes in):
+    // on rock the loose skin goes, elsewhere the rock comes up to the surface under the grass or soil
+    if (A.rock) {
+      const lim = STEEP * CHUNK / FINE;
+      for (let j = 0; j < FINE; j++) for (let i = 0; i < FINE; i++) {
+        const k = o + j * n + i, h = A.h[k];
+        if (h - A.rock[k] < GROUND_LAYER) continue;
+        const e = i > 0 ? A.h[k - 1] : h, wv = i < FINE - 1 ? A.h[k + 1] : h;
+        const nn = j > 0 ? A.h[k - n] : h, s = j < FINE - 1 ? A.h[k + n] : h;
+        if (Math.abs(h - e) < lim && Math.abs(h - wv) < lim && Math.abs(h - nn) < lim && Math.abs(h - s) < lim) continue;
+        A.rock[k] = h;
+        const u = A.under[k];
+        if (u === G.ROCK || u === G.RED) { A.mat[k] = u; A.top[k] = 0; }
+      }
+    }
+    return wet;
   }
 
   // keep a chunk's detail from sand-shaped arrays (it was played on), and refresh its coarse ground to match
   saveFrom(cx, cz, A, n, o) {
     const ci = cz * NCX + cx, N = FINE * FINE;
     let s = this.fine.get(ci);
-    if (!s) { s = { h: new Float32Array(N), m: new Float32Array(N), mat: new Uint8Array(N), under: new Uint8Array(N), pack: new Uint8Array(N), top: null, w: null }; this.fine.set(ci, s); }
-    let layered = false, wet = false;
+    if (!s) { s = { h: new Float32Array(N), m: new Float32Array(N), mat: new Uint8Array(N), under: new Uint8Array(N), pack: new Uint8Array(N), top: null, w: null, rock: null, shore: null }; this.fine.set(ci, s); }
+    let layered = false, wet = false, rocky = false, shored = false;
     for (let j = 0; j < FINE; j++) {
       const d = j * FINE, a = o + j * n;
       s.h.set(A.h.subarray(a, a + FINE), d); s.m.set(A.m.subarray(a, a + FINE), d);
@@ -203,16 +222,26 @@ export class ChunkStore {
         const k = a + i;
         if (A.under[k] !== A.mat[k]) layered = true;
         if (A.w[k] > 0) wet = true;
+        if (A.rock && A.rock[k] > 0) rocky = true;
+        if (A.shore && A.shore[k]) shored = true;
         // a dusting of a new kind that never grew into a layer stays part of the height (it is already counted there)
       }
     }
-    if (layered) { s.top = s.top || new Float32Array(N); for (let j = 0; j < FINE; j++) s.top.set(A.top.subarray(o + j * n, o + j * n + FINE), j * FINE); } else s.top = null;
-    if (wet) { s.w = s.w || new Float32Array(N); for (let j = 0; j < FINE; j++) s.w.set(A.w.subarray(o + j * n, o + j * n + FINE), j * FINE); } else s.w = null;
+    const keep = (on, cur, src, T) => {
+      if (!on) return null;
+      const out = cur || new T(N);
+      for (let j = 0; j < FINE; j++) out.set(src.subarray(o + j * n, o + j * n + FINE), j * FINE);
+      return out;
+    };
+    s.top = keep(layered, s.top, A.top, Float32Array);
+    s.w = keep(wet, s.w, A.w, Float32Array);
+    s.rock = keep(rocky, s.rock, A.rock, Float32Array);
+    s.shore = keep(shored, s.shore, A.shore, Uint8Array);
     this.coarseFrom(cx, cz, A, n, o);
   }
 
   // the coarse ground of a chunk from its detail (sand-shaped arrays): corner heights from the fine cells round each
-  // corner (inside this chunk), kind and wetness from the middle of each coarse cell
+  // corner (inside this chunk), kind, wetness and water from the middle of each coarse cell
   coarseFrom(cx, cz, A, n, o) {
     const W = this.W, H = this.H, h = A.h;
     const q0 = cx * CN, r0 = cz * CN;
@@ -224,7 +253,10 @@ export class ChunkStore {
     }
     for (let r = 0; r < CN; r++) for (let q = 0; q < CN; q++) {
       const k = o + (r * SUB + 2) * n + q * SUB + 2, c = (r0 + r) * LX + q0 + q;
-      this.K[c] = A.mat[k]; this.M[c] = Math.round(Math.min(1, A.m[k]) * 255);
+      this.K[c] = A.mat[k]; this.U[c] = A.under[k]; this.M[c] = Math.round(Math.min(1, A.m[k]) * 255);
+      this.P[c] = A.pack[k];
+      if (A.shore) this.S[c] = A.shore[k];
+      this.Wm[c] = A.w[k] > 0.005 || A.w[k - 1] > 0.005 || A.w[k - n - 1] > 0.005 || A.w[k - n] > 0.005 ? 1 : 0;
     }
     this.version[cz * NCX + cx]++;
   }

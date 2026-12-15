@@ -15,7 +15,7 @@ import { CHUNK, FINE, NCX, NCZ, MAP_X0, MAP_Z0 } from './chunks.js';
 
 const SLOTS = 4;            // chunks across the window
 const SLIDE = 18;           // how far (world units) the focus may stray from the window's middle before it slides
-const CELL_ARRAYS = ['h', 'm', 'w', 'mat', 'under', 'top', 'fresh', 'freshMat', 'pack', 'sed', 'sedMat'];
+const CELL_ARRAYS = ['h', 'm', 'w', 'mat', 'under', 'top', 'fresh', 'freshMat', 'pack', 'sed', 'sedMat', 'rock', 'shore'];
 
 export class SimWindow {
   constructor(sand, store) {
@@ -31,7 +31,8 @@ export class SimWindow {
     for (let k = 0; k < SLOTS; k++) {
       const N = FINE * FINE;
       this.stage.push({ h: new Float32Array(N), m: new Float32Array(N), w: new Float32Array(N), mat: new Uint8Array(N), under: new Uint8Array(N),
-        top: new Float32Array(N), fresh: new Float32Array(N), pack: new Uint8Array(N), wet: false });
+        top: new Float32Array(N), fresh: new Float32Array(N), pack: new Uint8Array(N), rock: sand.rock ? new Float32Array(N) : null,
+        shore: new Uint8Array(N), wet: false });
     }
     this.job = null;           // the slide under way: { ax, d, cx0, cz0, incoming: [[cx, cz]], prepared }
     this.onShift = null;       // (ax, d, outgoing, incoming) after a shift (the terrains rebuild)
@@ -61,8 +62,11 @@ export class SimWindow {
     let wet = false;
     for (let sz = 0; sz < SLOTS; sz++) for (let sx = 0; sx < SLOTS; sx++)
       wet = this.store.fillInto(this.cx0 + sx, this.cz0 + sz, s, n, sz * FINE * n + sx * FINE) || wet;
-    s.freshMat.fill(0); s.sed.fill(0); s.sedMat.fill(0); s.shore.fill(0); s.seaLevel = -1;
+    s.freshMat.fill(0); s.sed.fill(0); s.sedMat.fill(0);
+    // the lake, the river and the puddles hold their level (sim.js: shore 255 cells are topped up to seaLevel)
+    s.seaLevel = this.store.seaLevel ?? -1;
     s.resetWaterState();
+    this.calmSea();
     s.moistBand.fill(0); s.moistTotal = 0;
     s.awake.fill(1); s.dirty.fill(1);
     this.touched.fill(0);
@@ -165,7 +169,7 @@ export class SimWindow {
       if (this.touched[q] && this.signature(sx, sz) !== this.sig[q]) this.store.saveFrom(cx, cz, s, n, sz * S * n + sx * S);
     }
     // everything moves over by one chunk
-    for (const name of CELL_ARRAYS) shiftArray(s[name], ax, d, n, S);
+    for (const name of CELL_ARRAYS) if (s[name]) shiftArray(s[name], ax, d, n, S);
     for (const a of [s.awake, s.dirty, s.wdirty]) shiftArray(a, ax, d, nb, BS);
     shiftArray(this.touched, ax, d, SLOTS, 1); shiftArray(this.sig, ax, d, SLOTS, 1);
     if (ax === 'x') this.cx0 += d; else this.cz0 += d;
@@ -180,6 +184,8 @@ export class SimWindow {
         s.h.set(st.h.subarray(a, a + S), b); s.m.set(st.m.subarray(a, a + S), b); s.w.set(st.w.subarray(a, a + S), b);
         s.mat.set(st.mat.subarray(a, a + S), b); s.under.set(st.under.subarray(a, a + S), b); s.top.set(st.top.subarray(a, a + S), b);
         s.fresh.set(st.fresh.subarray(a, a + S), b); s.pack.set(st.pack.subarray(a, a + S), b);
+        if (s.rock) s.rock.set(st.rock.subarray(a, a + S), b);
+        s.shore.set(st.shore.subarray(a, a + S), b);
         s.freshMat.fill(0, b, b + S); s.sed.fill(0, b, b + S); s.sedMat.fill(0, b, b + S);
       }
       wet = wet || st.wet;
@@ -190,8 +196,27 @@ export class SimWindow {
     const lo = ax === 'x' ? (d > 0 ? nb - BS - 1 : 0) : 0, hi = ax === 'x' ? (d > 0 ? nb - 1 : BS) : nb - 1;
     const lo2 = ax === 'z' ? (d > 0 ? nb - BS - 1 : 0) : 0, hi2 = ax === 'z' ? (d > 0 ? nb - 1 : BS) : nb - 1;
     for (let bj = lo2; bj <= hi2; bj++) for (let bi = lo; bi <= hi; bi++) s.awake[bj * nb + bi] = 1;
-    if (wet) s.resetWaterState();
+    if (wet) { s.resetWaterState(); this.calmSea(); }
     if (this.onShift) this.onShift(ax, d, outgoing, J.incoming);
+  }
+
+  // Open water lying still at its level (the lake, the river) needs no simulating: after the water state is rebuilt,
+  // only blocks holding other water (poured, running, or a lake cell off its level) are kept awake. Digging or driving
+  // in the lake wakes its blocks as usual (sim.js wakeCells), so it ripples and flows where it is disturbed.
+  calmSea() {
+    const s = this.sand, n = s.n, nb = s.nb, B = BLOCK, L = s.seaLevel, w = s.w, h = s.h, sh = s.shore;
+    let any = false;
+    for (let b = 0; b < nb * nb; b++) {
+      if (!s.wake[b]) continue;
+      const i0 = (b % nb) * B, j0 = ((b / nb) | 0) * B;
+      let calm = L > 0;
+      for (let j = j0; j < j0 + B && calm; j++) for (let k = j * n + i0, e = k + B; k < e; k++) {
+        const wk = w[k];
+        if (wk > 0 && (sh[k] !== 255 || Math.abs(h[k] + wk - L) > 0.004)) { calm = false; break; }
+      }
+      if (calm) s.wake[b] = 0; else any = true;
+    }
+    s.waterOn = any;
   }
 }
 

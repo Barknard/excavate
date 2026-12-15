@@ -10,7 +10,8 @@
 // damp sand holds steep walls, sand under standing water turns to slurry and flows.
 // Every edit moves sand rather than creating or deleting it, so mass is conserved.
 //
-// mat[i]  the kind of ground on top of the cell: 0 sand, 1 soil, 2 gravel, 3 clay (see GROUND below).
+// mat[i]  the kind of ground on top of the cell: 0 sand, 1 soil, 2 gravel, 3 clay (see GROUND below; the Nature
+//         Preserve adds 4 snow, 5 mud, 6 rock, 7 red rock and 8 grass).
 //         It travels with the stuff: a scoop reports what it cut (outMoist.mat), addMound(..., mat) lays it down,
 //         slumps and water-carried sediment take it along.
 // Two layers per cell: the top kind mat[i], top[i] thick, lies on under[i] (when under[i] === mat[i] the cell is one
@@ -56,6 +57,29 @@ export const GROUND = [
     angDry: 44, angDamp: 77, mPeak: 0.5, angSoaked: 52, angSlurry: 30, loose: [40, 50, 28],
     soak: 0.0004, hold: 0.04, drain: 0, dryRate: 0.22, erode: 0.3, grain: 1.1,
     col: ['#dc9566', '#bf7346', '#a35e38'], gcol: ['#d08a5a', '#b26a40', '#97552f'] },
+  // The Nature Preserve's kinds (the sandbox never has them): snow, mud, grey rock, red rock and grass (a thin skin
+  // on soil). Rock and red rock are what the mountain and the canyon are made of (Sand.rock holds their walls up);
+  // broken loose they lie like coarse rubble.
+  { name: 'snow', firm: 0.45, grip: 0.55, wetFirm: 0.35, wetGrip: 0.45,
+    angDry: 40, angDamp: 58, mPeak: 0.5, angSoaked: 45, angSlurry: 18, loose: [36, 44, 32],
+    soak: 0.01, hold: 0.06, drain: 0.003, dryRate: 0.3, erode: 0.6, grain: 0.95,
+    col: ['#f3f7fb', '#e2eaf2', '#cfdbe8'], gcol: ['#eef3f8', '#dbe4ee', '#c6d3e2'] },
+  { name: 'mud', firm: 0.3, grip: 0.5, wetFirm: 0.22, wetGrip: 0.38,
+    angDry: 38, angDamp: 44, mPeak: 0.4, angSoaked: 32, angSlurry: 14, loose: [33, 38, 28],
+    soak: 0.002, hold: 0.05, drain: 0, dryRate: 0.12, erode: 0.9, grain: 1,
+    col: ['#8a6d4f', '#6b5038', '#563e2a'], gcol: ['#7f6347', '#624833', '#4e3826'] },
+  { name: 'rock', firm: 1, grip: 0.85, wetFirm: 1, wetGrip: 0.75,
+    angDry: 50, angDamp: 52, mPeak: 0.5, angSoaked: 50, angSlurry: 40, loose: [40, 42, 40],
+    soak: 0.003, hold: 0.01, drain: 0.003, dryRate: 3, erode: 0.03, grain: 1.6,
+    col: ['#a29d94', '#8e8980', '#7c7870'], gcol: ['#99948a', '#86817a', '#76716a'] },
+  { name: 'red rock', firm: 1, grip: 0.85, wetFirm: 1, wetGrip: 0.75,
+    angDry: 50, angDamp: 52, mPeak: 0.5, angSoaked: 50, angSlurry: 40, loose: [40, 42, 40],
+    soak: 0.003, hold: 0.01, drain: 0.003, dryRate: 3, erode: 0.03, grain: 1.5,
+    col: ['#c8724a', '#b0603b', '#99512f'], gcol: ['#bd6a43', '#a65a37', '#8f4c2d'] },
+  { name: 'grass', firm: 0.6, grip: 0.9, wetFirm: 0.48, wetGrip: 0.7,
+    angDry: 40, angDamp: 62, mPeak: 0.5, angSoaked: 55, angSlurry: 18, loose: [37, 45, 30],
+    soak: 0.006, hold: 0.06, drain: 0.001, dryRate: 0.5, erode: 0.4, grain: 1.05,
+    col: ['#86b84f', '#6f9e40', '#5a8634'], gcol: ['#7b9c45', '#66843a', '#536d30'] },
 ];
 export const GROUND_LAYER = 0.004;  // this much of a new kind landed on a cell (all at once or bit by bit) covers it
 const GROUND_SEED = 7;              // the starting patches are the same every fresh fill
@@ -165,6 +189,9 @@ export class Sand {
     // the beach: 255 marks the sea strip (its water is held at seaLevel); otherwise the least moisture the cell keeps
     // (x 1/254), so the sand by the water stays wet. seaLevel: the sea's surface (-1: no sea).
     this.shore = new Uint8Array(N);
+    // the Nature Preserve's rock (preserve.js sets it): the height of the rock's top under each cell. Rock holds any
+    // slope, so only the loose ground above it can slide. null in the sandbox (no rock anywhere).
+    this.rock = null;
     this.seaLevel = -1;
     this.seaIn = 0; this.seaOut = 0;   // water the sea has topped up and taken back (bookkeeping, for tests)
     this.seepShow = false; this.seepFrame = -1e9;   // a resting puddle soaked back a little: worth one redraw
@@ -723,7 +750,7 @@ export class Sand {
 
   settle() {
     const n = this.n, B = BLOCK, nb = this.nb, h = this.h, m = this.m, w = this.w, dx = this.dx, mat = this.mat;
-    const under = this.under, fresh = this.fresh, top = this.top, pack = this.pack;
+    const under = this.under, fresh = this.fresh, top = this.top, pack = this.pack, rock = this.rock;
     const diag = dx * Math.SQRT2;
     const NI = [1, -1, 0, 0, 1, -1, 1, -1];
     const NJ = [0, 0, 1, -1, 1, 1, -1, -1];
@@ -760,13 +787,16 @@ export class Sand {
             if (drop < TAN_LOOSE * dx && w[k] < 0.03 && w[k - 1] < 0.03 && w[k + 1] < 0.03 && w[kn] < 0.03 && w[ks] < 0.03 &&
               w[kn - 1] < 0.03 && w[kn + 1] < 0.03 && w[ks - 1] < 0.03 && w[ks + 1] < 0.03) continue;
           }
+          // the preserve's rock: a cell with no loose ground on its rock cannot slide
+          if (rock !== null && hk - rock[k] < slack) continue;
           let maxEx = 0, sumEx = 0, qMax = 0;
           // the sliding cell's kind of ground sets the resting angle (the same curve as restingTanG, inlined)
           // and how packed it is: loose heaps stand at their angle of repose, packed ground holds steeper faces
           const g = mat[k], fp = pack[k] * (1 / 255), tL = G_TL[g], mP = G_MP[g], iP = G_IMP[g], iQ = G_IMQ[g];
-          // with a little randomness (real grains never all agree): it rounds what would be an eight-sided cone on this
-          // grid and roughens the flanks. Never below 0.93, so a heap still comes to rest.
-          const jit = 0.93 + Math.random() * 0.14;
+          // with a little unevenness (real grains never all agree): it rounds what would be an eight-sided cone on this
+          // grid and roughens the flanks. Fixed per cell (a hash, not a dice roll each frame), so a heap that has come to
+          // rest stays at rest instead of creeping.
+          const jit = 0.93 + (Math.imul(k, 0x9E3779B1) >>> 0) * (0.14 / 4294967296);
           const tD = (G_LD[g] + (G_TD[g] - G_LD[g]) * fp) * jit, tK = (G_LK[g] + (G_TK[g] - G_LK[g]) * fp) * jit, tS = (G_LS[g] + (G_TS[g] - G_LS[g]) * fp) * jit;
           for (let q = 0; q < 8; q++) {
             const i2 = i + NI[q], j2 = j + NJ[q];
@@ -782,7 +812,7 @@ export class Sand {
           // a small dead band (static friction): a slope a hair steeper than its resting angle stays put.
           // Without it, piles creep forever as damp sand slowly dries, and the game never rests.
           if (maxEx < slack) continue;
-          const amount = Math.min(hk, maxEx * 0.42);
+          const amount = Math.min(rock !== null ? hk - rock[k] : hk, maxEx * 0.42);
           // what slides is the top layer, or mostly what lies under it when the slide cuts deeper than the top
           const gd = under[k] !== g && top[k] < amount * 0.5 ? under[k] : g;
           for (let q = 0; q < 8; q++) {

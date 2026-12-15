@@ -10,10 +10,11 @@
 //   - a yard button brings the camera home
 // Opened only from the hidden address index.html?preserve=1. Every visit starts fresh (nothing is saved).
 import * as THREE from 'three';
-import { ChunkStore, MAP_X0, MAP_X1, MAP_Z0, MAP_Z1, BASE, NCX, NCZ } from './chunks.js';
+import { ChunkStore, MAP_X0, MAP_X1, MAP_Z0, MAP_Z1, BASE, NCX, NCZ, YARD } from './chunks.js';
 import { SimWindow } from './simwindow.js';
 import { WindowTerrain, groundMaterials } from './windowterrain.js';
 import { FarTerrain } from './farterrain.js';
+import { Flora } from './flora.js';
 import { TRAY } from './tbicons.js';
 
 export const PRESERVE = typeof location !== 'undefined' && /[?&]preserve=1(&|$)/.test(location.search || '');
@@ -28,6 +29,7 @@ export class Preserve {
   constructor({ sand, seed = 7 }) {
     this.sand = sand;
     this.store = new ChunkStore(seed);
+    sand.rock = new Float32Array(sand.n * sand.n);   // the rock under the loose ground (mountain, canyon): see sim.js
     this.win = new SimWindow(sand, this.store);
     sand.far = this.win; sand.bound = BOUND; sand.yTop = this.store.top + 2;
     this.win.loadAll();
@@ -35,8 +37,11 @@ export class Preserve {
     // the elevation lines as the shaders show them: the grown-ups' setting, faded out when zoomed far out
     this.shown = { value: 1 };
     this.terrain = new WindowTerrain(sand, this.win, this.shown);
-    this.far = new FarTerrain(this.store, groundMaterials(this.shown).material);
+    this.far = new FarTerrain(this.store, groundMaterials(this.shown).material, this.terrain.waterMaterial);
     this.terrain.onChunkShown = (cx, cz, on) => this.far.setHidden(cx, cz, on);
+    // the plants and stones of every area (flora.js), and whether the window's ground changed under them
+    this.flora = new Flora(this.store, sand);
+    this.floraDue = 0;
     for (const sl of this.terrain.slots) if (sl.built) this.far.setHidden(sl.cx, sl.cz, true);
     this.win.onShift = (ax, d) => this.terrain.onShift(ax, d);
     // one slide out and back before play starts, so the first real slide runs warmed-up code (no first-time hitch)
@@ -59,14 +64,14 @@ export class Preserve {
     const heading = Math.PI / 4, along = [Math.SQRT1_2, -Math.SQRT1_2];
     const byKind = (k) => fleet.find((m) => m.kind === k);
     const rows = [
-      { at: [7, 7], kinds: ['bulldozer', 'loader', 'excavator', 'backhoe', 'skidsteer'] },
-      { at: [-7, -7], kinds: ['grader', 'dumptruck', 'flatbed', 'mixer', 'watertruck', 'roller'] },
+      { at: [6, 6], kinds: ['bulldozer', 'loader', 'excavator', 'backhoe', 'skidsteer'] },
+      { at: [-6, -6], kinds: ['grader', 'dumptruck', 'flatbed', 'mixer', 'watertruck', 'roller'] },
     ];
     const placed = new Set();
     for (const row of rows) {
       const ms = row.kinds.map(byKind).filter((m) => m && !placed.has(m));
       ms.forEach((m, k) => {
-        const t = (k - (ms.length - 1) / 2) * 5;
+        const t = (k - (ms.length - 1) / 2) * 4.2;   // close enough that the rows keep clear of the tracks' ways out
         this.park(m, row.at[0] + along[0] * t, row.at[1] + along[1] * t, heading);
         placed.add(m);
       });
@@ -109,7 +114,7 @@ export class Preserve {
   attach({ scene, camera, cam, canvas, scenery, select, wake, layout, hideFar = [] }) {
     this.scene = scene; this.camera = camera; this.cam = cam; this.wake = wake; this.layout = layout;
     this.hideFar = hideFar.filter(Boolean);   // too small to see in the far views (the crew, toys, the picked machine's brackets)
-    scene.add(this.far.mesh);
+    scene.add(this.far.mesh, this.far.water, this.flora.group);
     // the map is far bigger than the sandbox: the camera sees much deeper (an orthographic camera may look behind itself)
     camera.near = -400; camera.far = 600; camera.updateProjectionMatrix();
     // no wooden frame, grass ring or site props: the map has its own edges
@@ -206,6 +211,7 @@ export class Preserve {
   update() {
     const t0 = now();
     const W = this.win, cam = this.cam;
+    if (this.rockDug() && !this.floraDue) this.floraDue = 20;   // the plants sit back on dug ground a moment later
     W.noteChanges();
     const f = this.focus(), slides = W.stats.slides;
     let busy = W.update(f ? f.x : undefined, f ? f.z : undefined) || this.terrain.pending.length > 0;
@@ -228,9 +234,26 @@ export class Preserve {
     if (lines !== this.shown.value) { this.shown.value = lines; busy = true; }
     if (this.icons) busy = this.updateIcons(span > ICON_SPAN) || busy;
     busy = this.farGround(span > ICON_SPAN, slid) || busy;
+    if (slid) this.floraDue = 1;
+    if (this.floraDue && !slid && --this.floraDue === 0 && this.flora.resit()) busy = true;
+    if (!slid && this.flora.update(view, span)) busy = true;
     const ms = now() - t0;
     this.stats.frames++; this.stats.ms += ms; this.stats.maxMs = Math.max(this.stats.maxMs, ms);
     return busy;
+  }
+
+  // Ground dug below the rock's top took that rock with it: where a changed block's ground now lies under its rock,
+  // the rock's top comes down to the ground (so what is later dumped there lies loose on it, and slides)
+  rockDug() {
+    const s = this.sand, R = s.rock, h = s.h, n = s.n, nb = s.nb, B = n / nb, d = s.dirty;
+    let any = false;
+    for (let b = 0; b < d.length; b++) {
+      if (!d[b]) continue;
+      any = true;
+      const i0 = (b % nb) * B, j0 = ((b / nb) | 0) * B;
+      for (let j = j0; j < j0 + B; j++) for (let k = j * n + i0, e = k + B; k < e; k++) if (R[k] > h[k]) R[k] = h[k];
+    }
+    return any;
   }
 
   // Far views draw the window's chunks from the coarse grid too (at that size the detail cannot be seen, and it
@@ -243,7 +266,7 @@ export class Preserve {
     let changed = false;
     if (far !== this.groundFar) {
       this.groundFar = far;
-      this.terrain.mesh.visible = !far;
+      this.terrain.mesh.visible = !far; this.terrain.water.visible = !far;
       this.far.setShowAll(far);
       changed = true;
       if (far) for (let k = 0; k < 16; k++) this.syncChunk(k);   // all at once on the way out (about 5 ms, once)
@@ -282,11 +305,36 @@ export class Preserve {
 
   // fresh ground everywhere (the grown-ups' smooth button): the world as the seed makes it
   reset() {
-    const fresh = new ChunkStore(this.store.seed), S = this.store;
-    S.H.set(fresh.H); S.K.set(fresh.K); S.M.set(fresh.M); S.fine.clear();
-    for (let c = 0; c < NCX * NCZ; c++) S.version[c]++;
+    this.store.reset();
     this.win.loadAll();
     this.terrain.clearMarks();
+    this.floraDue = 1;
+  }
+
+  // the small animals (animals.js, loaded by main.js), each kind in the heart of its own area. They wander there and
+  // step aside from the machines; the crew's update carries theirs, and a tap on one gets its happy wiggle.
+  addAnimals(mod, { scene, camera, fleet, audio, crew, input, view, playing }) {
+    const s = this.sand, st = this.store, L = st.world.lake;
+    const areas = [
+      { kind: 'meadow', x: -13, z: -22, r: 6 }, { kind: 'meadow', x: 13, z: 30, r: 6 },
+      { kind: 'forest', x: -66, z: 4, r: 11 }, { kind: 'jungle', x: -62, z: 62, r: 10 },
+      { kind: 'mountain', x: -6, z: -50, r: 8 }, { kind: 'canyon', x: 60, z: -52, r: 10 },
+      { kind: 'desert', x: 74, z: 14, r: 10 }, { kind: 'lake', x: L.x, z: L.z, r: 9 },
+      { kind: 'beach', x: L.x - L.rx * 0.82, z: L.z - L.rz * 0.82, r: 4 }, { kind: 'river', x: -36, z: 2, r: 5 },
+      { kind: 'swamp', x: 2, z: 76, r: 8 },
+    ];
+    const inWin = (x, z) => s.inside(x, z, 0.3);
+    const height = (x, z) => (inWin(x, z) ? s.heightAt(x, z) : st.heightAt(x, z));
+    const water = (x, z) => (inWin(x, z) ? s.sample(s.w, x, z) : st.waterAt(x, z));
+    const inside = (x, z) => x > MAP_X0 + 2 && x < MAP_X1 - 2 && z > MAP_Z0 + 2 && z < MAP_Z1 - 2 && Math.max(Math.abs(x), Math.abs(z)) > YARD;
+    const animals = mod.createAnimals({ scene, sand: s, height, water, inside, areas, fleet, audio, camera, view, playing });
+    const u0 = crew.update.bind(crew);
+    crew.update = (dt, time) => { const b = u0(dt, time); return animals.update(dt, b) || b; };
+    const hooks = input.hooks, p0 = hooks.poke;
+    hooks.poke = (w) => animals.tap(w) | (p0 ? p0(w) : false);
+    if (this.hideFar) this.hideFar.push(animals.group);
+    this.animals = animals;
+    return animals;
   }
 
   // quick build lays its scenes out on the sandbox's own grid round the world's middle: only while the window is there
@@ -296,14 +344,16 @@ export class Preserve {
   memory() {
     let fine = 0;
     for (const s of this.store.fine.values()) for (const k of ['h', 'm', 'mat', 'under', 'pack', 'top', 'w']) if (s[k]) fine += s[k].byteLength;
-    const S = this.store, lattice = S.H.byteLength + S.K.byteLength + S.M.byteLength;
+    const S = this.store;
+    let lattice = 0;
+    for (const k of ['H', 'R', 'K', 'U', 'M', 'P', 'S', 'Wm']) lattice += S[k].byteLength * 2;   // and its pristine copy
     let slots = 0;
-    for (const sl of this.terrain.slots) for (const k of ['pos', 'nrm', 'col', 'gmat', 'uv', 'wpos', 'wdep', 'wflow']) slots += sl[k].array.byteLength;
+    for (const sl of this.terrain.slots) for (const k of ['pos', 'nrm', 'col', 'gmat', 'gmat2', 'gmat3', 'uv', 'wpos', 'wdep', 'wflow']) slots += sl[k].array.byteLength;
     const g = this.far.mesh.geometry;
     let far = 0;
     for (const k in g.attributes) far += g.attributes[k].array.byteLength;
     far += g.index.array.byteLength;
-    return { lattice, fineChunks: S.fine.size, fine, windowMeshes: slots, farMesh: far, marks: 1024 * 1024 * 4 };
+    return { lattice, fineChunks: S.fine.size, fine, windowMeshes: slots, farMesh: far, flora: this.flora.memory(), marks: 1024 * 1024 * 4 };
   }
 }
 

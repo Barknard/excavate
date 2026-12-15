@@ -13,8 +13,11 @@ GROUND.forEach((g, q) => {
 });
 
 export class Terrain {
-  constructor(sand) {
+  // opts.kinds: draw every kind of ground in GROUND (the Nature Preserve's snow, mud, rock, red rock and grass too,
+  // read from two more vertex attributes, gmat2 and gmat3); without it the sandbox's four kinds only
+  constructor(sand, opts = {}) {
     this.sand = sand;
+    const XK = !!opts.kinds, NK = XK ? GROUND.length : 4;
     const n = sand.n;
     const N = n * n;
     const pos = new Float32Array(N * 3), nrm = new Float32Array(N * 3), col = new Float32Array(N * 3), uv = new Float32Array(N * 2);
@@ -73,24 +76,48 @@ export class Terrain {
 
     this.contour = { value: 1 };   // elevation lines on (1) or off (0)
     const mat = new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: toonGradient(), map: this.marks });
+    // the preserve's extra kinds: snow, mud, rock, red rock (gmat2) and grass (gmat3.x), blended like the others
+    const xV = XK ? '\nattribute vec4 gmat2;\nattribute vec4 gmat3;\nvarying vec4 vMat2;\nvarying float vGrass;' : '';
+    const xVm = XK ? '\nvMat2 = gmat2;\nvGrass = gmat3.x;' : '';
+    const xF = XK ? '\nvarying vec4 vMat2;\nvarying float vGrass;' : '';
+    const xW = XK ? `
+          vec4 gm2 = clamp(vMat2 + (gs2 - 0.5) * 2.4 * vMat2 * (1.0 - vMat2), 0.0, 1.0);
+          float gg = clamp(vGrass + (gs2 - 0.5) * 2.4 * vGrass * (1.0 - vGrass), 0.0, 1.0);
+          float gx = gm2.x + gm2.y + gm2.z + gm2.w + gg;` : '';
+    const xC = XK ? ` + gm2.x * (uGD[4] + uGE[4] * gt1 + uGF[4] * gt2) + gm2.y * (uGD[5] + uGE[5] * gt1 + uGF[5] * gt2)
+            + gm2.z * (uGD[6] + uGE[6] * gt1 + uGF[6] * gt2) + gm2.w * (uGD[7] + uGE[7] * gt1 + uGF[7] * gt2) + gg * (uGD[8] + uGE[8] * gt1 + uGF[8] * gt2)` : '';
+    const xG = XK ? `
+            // snow: smooth, with a few sparkles
+            sp += gm2.x * (0.985 + 0.02 * gs2 + 0.06 * step(0.993, gs));
+            // mud: smooth, a little blotchy
+            sp += gm2.y * (0.93 + 0.07 * gs2 + 0.02 * gs);
+            // rock: chunky faces; red rock in bands too, like the canyon's layers
+            if (gm2.z + gm2.w > 0.001) {
+              float rh = sandHash(floor(vXZ * 2.2 + vec2(vH * 1.3, -vH * 0.9)) + 31.0);
+              float band = 0.5 + 0.5 * sin(vH * 6.5 + 3.0 * sandHash(floor(vXZ * 0.4) + 5.0));
+              sp += gm2.z * (0.87 + 0.15 * rh + 0.03 * gs) + gm2.w * (0.84 + 0.09 * rh + 0.11 * band + 0.03 * gs);
+            }
+            // grass: fine blades, a few darker tufts
+            if (gg > 0.001) sp += gg * (0.91 + 0.13 * sandHash(floor(vXZ * 26.0) + 9.0) - 0.08 * step(0.88, gs2) + 0.03 * gs);` : '';
+    const xL = XK ? ' * (1.0 - 0.85 * (gm2.z + gm2.w))' : '';
     mat.onBeforeCompile = (sh) => {
       sh.vertexShader = sh.vertexShader
-        .replace('#include <common>', '#include <common>\nattribute vec4 gmat;\nvarying float vH;\nvarying vec2 vXZ;\nvarying vec3 vMat;\nvarying float vPack;')
-        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvH = transformed.y;\nvXZ = transformed.xz;\nvMat = gmat.xyz;\nvPack = gmat.w;');
+        .replace('#include <common>', '#include <common>\nattribute vec4 gmat;\nvarying float vH;\nvarying vec2 vXZ;\nvarying vec3 vMat;\nvarying float vPack;' + xV)
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvH = transformed.y;\nvXZ = transformed.xz;\nvMat = gmat.xyz;\nvPack = gmat.w;' + xVm);
       sh.fragmentShader = sh.fragmentShader
-        .replace('#include <common>', '#include <common>\nvarying float vH;\nvarying vec2 vXZ;\nvarying vec3 vMat;\nvarying float vPack;\nuniform float uContour;\nuniform vec3 uGD[4];\nuniform vec3 uGE[4];\nuniform vec3 uGF[4];\nuniform vec3 uFloor;\nfloat sandHash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }')
+        .replace('#include <common>', `#include <common>\nvarying float vH;\nvarying vec2 vXZ;\nvarying vec3 vMat;\nvarying float vPack;\nuniform float uContour;\nuniform vec3 uGD[${NK}];\nuniform vec3 uGE[${NK}];\nuniform vec3 uGF[${NK}];\nuniform vec3 uFloor;\nfloat sandHash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }` + xF)
         // the ground's colour (groundColour): each kind dry to damp to soaked by the moisture in vColor.r, blended by how
         // much of each kind a spot is (roughened a little where kinds meet, so borders look mixed, not drawn), then the
         // blue floor where dug to the bottom (vColor.g) and the fixed grain (vColor.b)
         .replace('#include <color_fragment>', `
           float gs = sandHash(floor(vXZ * 34.0));
           float gs2 = sandHash(floor(vXZ * 13.0) + 7.0);
-          vec3 gm = clamp(vMat + (gs2 - 0.5) * 2.4 * vMat * (1.0 - vMat), 0.0, 1.0);
-          float sw = max(0.0, 1.0 - gm.x - gm.y - gm.z);
+          vec3 gm = clamp(vMat + (gs2 - 0.5) * 2.4 * vMat * (1.0 - vMat), 0.0, 1.0);${xW}
+          float sw = max(0.0, 1.0 - gm.x - gm.y - gm.z${XK ? ' - gx' : ''});
           float gt1 = min(vColor.r * 2.0, 1.0), gt2 = max(vColor.r * 2.0 - 1.0, 0.0);
           vec3 gcol = sw * (uGD[0] + uGE[0] * gt1 + uGF[0] * gt2) + gm.x * (uGD[1] + uGE[1] * gt1 + uGF[1] * gt2)
-            + gm.y * (uGD[2] + uGE[2] * gt1 + uGF[2] * gt2) + gm.z * (uGD[3] + uGE[3] * gt1 + uGF[3] * gt2);
-          gcol /= max(1.0, sw + gm.x + gm.y + gm.z);
+            + gm.y * (uGD[2] + uGE[2] * gt1 + uGF[2] * gt2) + gm.z * (uGD[3] + uGE[3] * gt1 + uGF[3] * gt2)${xC};
+          gcol /= max(1.0, sw + gm.x + gm.y + gm.z${XK ? ' + gx' : ''});
           diffuseColor.rgb *= mix(gcol, uFloor, vColor.g) * (1.0 + vColor.b);
           // packed ground (the roller) is a touch darker, freshly dug ground a touch lighter
           diffuseColor.rgb *= 1.03 - 0.1 * vPack * vPack;`)
@@ -113,7 +140,7 @@ export class Terrain {
               float peb = 1.0 - smoothstep(0.24, 0.4, length(pf));
               sp += gm.y * (mix(0.72, 0.84 + 0.3 * ph, peb) + 0.05 * peb * (0.2 - pf.y) + 0.03 * gs);
               gl_FragColor.rgb *= mix(vec3(1.0), vec3(1.0 + 0.08 * (ph2 - 0.5), 1.0, 1.0 - 0.08 * (ph2 - 0.5)), gm.y * peb);
-            }
+            }${xG}
           }
           // rolled ground is smoother: its grain fades
           gl_FragColor.rgb *= mix(sp, 1.0, 0.55 * smoothstep(0.55, 1.0, vPack));
@@ -126,13 +153,13 @@ export class Terrain {
           float fw5 = max(fwidth(cv5), 1e-4);
           float dd5 = abs(fract(cv5 + 0.5) - 0.5);
           float ln5 = 1.0 - smoothstep(fw5 * 0.8, fw5 * 2.4, dd5);
-          float c = max(ln * 0.28, ln5 * 0.5) * smoothstep(0.02, 0.08, vH) * uContour;
+          float c = max(ln * 0.28, ln5 * 0.5) * smoothstep(0.02, 0.08, vH) * uContour${xL};
           gl_FragColor.rgb = mix(gl_FragColor.rgb, gl_FragColor.rgb * vec3(0.55, 0.42, 0.3), c);`);
       sh.uniforms.uContour = this.contour;
-      sh.uniforms.uGD = { value: G_D }; sh.uniforms.uGE = { value: G_E }; sh.uniforms.uGF = { value: G_F };
+      sh.uniforms.uGD = { value: G_D.subarray(0, NK * 3) }; sh.uniforms.uGE = { value: G_E.subarray(0, NK * 3) }; sh.uniforms.uGF = { value: G_F.subarray(0, NK * 3) };
       sh.uniforms.uFloor = { value: FLOOR };
     };
-    mat.customProgramCacheKey = () => 'sand-contours-ground';
+    mat.customProgramCacheKey = () => 'sand-contours-ground' + (XK ? '-kinds' : '');
     this.mesh = new THREE.Mesh(geo, mat);
     this.mesh.receiveShadow = true;
 

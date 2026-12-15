@@ -24,7 +24,7 @@ const REPEAT = 64;          // world units the marks canvas covers before it rep
 
 // the toon ground material of terrain.js (its own copy, from a tiny Terrain), for the window and the far terrain
 export function groundMaterials(contour) {
-  const t = new Terrain(new Sand(16, 64));
+  const t = new Terrain(new Sand(16, 64), { kinds: true });
   if (contour) t.contour = contour;   // the shader reads this object when it compiles (terrain.js onBeforeCompile)
   t.mesh.geometry.dispose(); t.water.geometry.dispose();
   return { material: t.mesh.material, waterMaterial: t.water.material, waterUniforms: t.waterUniforms, contour: t.contour };
@@ -109,12 +109,13 @@ export class WindowTerrain {
     const sl = {
       cx: -1, cz: -1, built: false, prevH: new Float32Array(GV),
       pos: dyn(new Float32Array(NV * 3), 3), nrm: dyn(new Float32Array(NV * 3), 3), col: dyn(new Float32Array(NV * 3), 3),
-      gmat: dyn(new Uint8Array(NV * 4), 4, true), uv: dyn(new Float32Array(NV * 2), 2),
+      gmat: dyn(new Uint8Array(NV * 4), 4, true), gmat2: dyn(new Uint8Array(NV * 4), 4, true), gmat3: dyn(new Uint8Array(NV * 4), 4, true),
+      uv: dyn(new Float32Array(NV * 2), 2),
       wpos: dyn(new Float32Array(GV * 3), 3), wdep: dyn(new Float32Array(GV), 1), wflow: dyn(new Float32Array(GV * 2), 2),
       r0: V, r1: -1, w0: V, w1: -1, full: false,
     };
     geo.setAttribute('position', sl.pos); geo.setAttribute('normal', sl.nrm); geo.setAttribute('color', sl.col);
-    geo.setAttribute('gmat', sl.gmat); geo.setAttribute('uv', sl.uv);
+    geo.setAttribute('gmat', sl.gmat); geo.setAttribute('gmat2', sl.gmat2); geo.setAttribute('gmat3', sl.gmat3); geo.setAttribute('uv', sl.uv);
     geo.boundingBox = new THREE.Box3(); geo.boundingSphere = new THREE.Sphere();
     sl.mesh = new THREE.Mesh(geo, this.material);
     sl.mesh.receiveShadow = true; sl.mesh.visible = false; sl.mesh.matrixAutoUpdate = false;
@@ -254,14 +255,14 @@ export class WindowTerrain {
     const s = this.sand, n = s.n, k = j * n + i, h = s.h, w = s.w;
     const hk = h[k], wk = w[k];
     // the water surface here (dry spots beside water carry its surface on under the sand: terrain.js shoreVertex)
-    let wy = wk > 0.004 ? hk + wk : hk - 0.03, wdv = wk;
+    let wy = wk > 0.004 ? hk + wk : hk - 0.03, wdv = wk, wetv = wk > 0.004;
     if (wk <= 0.004) {
       let sf = -1;
       if (i > 0 && w[k - 1] > 0.004) sf = Math.max(sf, h[k - 1] + w[k - 1]);
       if (i < n - 1 && w[k + 1] > 0.004) sf = Math.max(sf, h[k + 1] + w[k + 1]);
       if (j > 0 && w[k - n] > 0.004) sf = Math.max(sf, h[k - n] + w[k - n]);
       if (j < n - 1 && w[k + n] > 0.004) sf = Math.max(sf, h[k + n] + w[k + n]);
-      if (sf >= 0 && sf <= hk) { wy = sf; wdv = sf - hk; }
+      if (sf >= 0 && sf <= hk) { wy = sf; wdv = sf - hk; wetv = true; }
     }
     const fx = s.vx ? s.vx[k] * WATER_PACE : 0, fz = s.vz ? s.vz[k] * WATER_PACE : 0;
     let nx = 0, ny = 1, nz = 0, mo = 0, fl = 0, q = 0, pk = 128;
@@ -285,15 +286,18 @@ export class WindowTerrain {
             if (ph >= 0 && Math.abs(hk - ph) > 0.035) { this.eraseCell(i, j); sl.prevH[v] = hk; }
             else if (ph < 0) sl.prevH[v] = hk;
           }
-          const pos = sl.pos.array, nrm = sl.nrm.array, col = sl.col.array, ga = sl.gmat.array;
+          const pos = sl.pos.array, nrm = sl.nrm.array, col = sl.col.array, ga = sl.gmat.array, g2 = sl.gmat2.array;
           pos[v * 3 + 1] = hk;
           nrm[v * 3] = nx; nrm[v * 3 + 1] = ny; nrm[v * 3 + 2] = nz;
           col[v * 3] = mo; col[v * 3 + 1] = fl;
           const v4 = v * 4;
           ga[v4] = q === 1 ? 255 : 0; ga[v4 + 1] = q === 2 ? 255 : 0; ga[v4 + 2] = q === 3 ? 255 : 0; ga[v4 + 3] = pk;
+          g2[v4] = q === 4 ? 255 : 0; g2[v4 + 1] = q === 5 ? 255 : 0; g2[v4 + 2] = q === 6 ? 255 : 0; g2[v4 + 3] = q === 7 ? 255 : 0;
+          sl.gmat3.array[v4] = q === 8 ? 255 : 0;
           if (b < sl.r0) sl.r0 = b; if (b > sl.r1) sl.r1 = b;
         }
         sl.wpos.array[v * 3 + 1] = wy; sl.wdep.array[v] = wdv;
+        if (wetv) sl.wet = true;   // this chunk has water to draw (it stays drawn until the chunk is built again)
         sl.wflow.array[v * 2] = fx; sl.wflow.array[v * 2 + 1] = fz;
         if (b < sl.w0) sl.w0 = b; if (b > sl.w1) sl.w1 = b;
       }
@@ -302,13 +306,13 @@ export class WindowTerrain {
 
   // the skirts copy the edge vertices, 3 units lower
   skirts(sl) {
-    const pos = sl.pos.array, nrm = sl.nrm.array, col = sl.col.array, ga = sl.gmat.array, uv = sl.uv.array;
+    const pos = sl.pos.array, nrm = sl.nrm.array, col = sl.col.array, ga = sl.gmat.array, uv = sl.uv.array, g2 = sl.gmat2.array, g3 = sl.gmat3.array;
     for (let side = 0; side < 4; side++) for (let t = 0; t < V; t++) {
       const e = edgeVertex(side, t), s = GV + side * V + t;
       pos[s * 3] = pos[e * 3]; pos[s * 3 + 1] = pos[e * 3 + 1] - SKIRT; pos[s * 3 + 2] = pos[e * 3 + 2];
       nrm[s * 3] = nrm[e * 3]; nrm[s * 3 + 1] = nrm[e * 3 + 1]; nrm[s * 3 + 2] = nrm[e * 3 + 2];
       col[s * 3] = col[e * 3]; col[s * 3 + 1] = col[e * 3 + 1]; col[s * 3 + 2] = col[e * 3 + 2];
-      ga[s * 4] = ga[e * 4]; ga[s * 4 + 1] = ga[e * 4 + 1]; ga[s * 4 + 2] = ga[e * 4 + 2]; ga[s * 4 + 3] = ga[e * 4 + 3];
+      for (let u = 0; u < 4; u++) { ga[s * 4 + u] = ga[e * 4 + u]; g2[s * 4 + u] = g2[e * 4 + u]; g3[s * 4 + u] = g3[e * 4 + u]; }
       uv[s * 2] = uv[e * 2]; uv[s * 2 + 1] = uv[e * 2 + 1];
     }
   }
@@ -320,6 +324,7 @@ export class WindowTerrain {
     if (sx < 0 || sz < 0 || sx >= SLOTS || sz >= SLOTS) return;   // slid away again before its turn
     if (!sl.placed) this.place(sl);
     const i0 = sx * FINE, j0 = sz * FINE;
+    sl.wet = false;
     for (let j = j0; j <= j0 + FINE; j++) for (let i = i0; i <= i0 + FINE; i++) this.writeCell(Math.min(i, n - 1), Math.min(j, n - 1));
     sl.full = true; sl.built = true;
     sl.mesh.visible = true;
@@ -363,7 +368,7 @@ export class WindowTerrain {
       if (sl.full) { sl.r0 = 0; sl.r1 = V - 1; sl.w0 = 0; sl.w1 = V - 1; }
       if (sl.r1 >= sl.r0) {
         this.skirts(sl);
-        for (const [a, c] of [[sl.pos, 3], [sl.nrm, 3], [sl.col, 3], [sl.gmat, 4]]) {
+        for (const [a, c] of [[sl.pos, 3], [sl.nrm, 3], [sl.col, 3], [sl.gmat, 4], [sl.gmat2, 4], [sl.gmat3, 4]]) {
           if (sl.full) { a.clearUpdateRanges(); queueRange(a, 0, NV * c); }
           else { queueRange(a, sl.r0 * V * c, (sl.r1 - sl.r0 + 1) * V * c); queueRange(a, GV * c, SK * c); }
         }
@@ -378,7 +383,7 @@ export class WindowTerrain {
         }
       }
       sl.r0 = sl.w0 = V; sl.r1 = sl.w1 = -1; sl.full = false; sl.wfull = false;
-      sl.water.visible = sl.built && wet;
+      sl.water.visible = sl.built && wet && sl.wet;
     }
     return changed;
   }
