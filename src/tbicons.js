@@ -387,3 +387,21 @@ export const SCENE_CARDS = {
     <circle cx="94" cy="36" r="2" fill="#d4cfc5" stroke-width="1.2"/><circle cx="103" cy="33" r="2" fill="#8a867f" stroke-width="1.2"/>
     ${rock(36, 68, 0.6, '#858b91')}`),
 };
+
+// "follow me" (the preserve's convoy button): a big yellow truck in front and two little machines close behind it
+// on a dirt track, a dotted line from each to the one ahead
+const minitruck = (x, y, s, body, cab) => {
+  const w = 22 * s, h = 13 * s, cw = 8.5 * s, ch = 9 * s, r = 4 * s, f = (v) => v.toFixed(1);
+  const x0 = x - w / 2, x1 = x + w / 2, top = y - r * 0.55 - h;
+  return `<rect x="${f(x0)}" y="${f(top)}" width="${f(w - cw + 1)}" height="${f(h)}" rx="${f(1.6 * s)}" fill="${body}"/>`
+    + `<path d="M${f(x1 - cw)} ${f(y - r * 0.55)} L${f(x1 - cw)} ${f(top - ch * 0.5)} L${f(x1 - 2.6 * s)} ${f(top - ch * 0.5)} L${f(x1)} ${f(top + h * 0.4)} L${f(x1)} ${f(y - r * 0.55)} Z" fill="${cab}"/>`
+    + `<path d="M${f(x1 - cw + 2 * s)} ${f(top - ch * 0.2)} L${f(x1 - 3.2 * s)} ${f(top - ch * 0.2)} L${f(x1 - 1.6 * s)} ${f(top + h * 0.3)} L${f(x1 - cw + 2 * s)} ${f(top + h * 0.3)} Z" fill="${GLASS}" stroke-width="1.4"/>`
+    + wheel(+f(x0 + r + 0.6), +f(y), +f(r)) + wheel(+f(x1 - r - 0.6), +f(y), +f(r));
+};
+export const CONVOY_ICON = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 18 64 46"><g stroke="${O}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M0 57 Q32 52 64 57 L64 64 L0 64 Z" fill="${SAND}" stroke="none"/>
+    <path d="M16 49 L17 49 M35.6 48 L38.4 48" stroke="${O}" stroke-width="2.4" stroke-dasharray="0.3 2.6" fill="none"/>
+    ${minitruck(8.2, 56, 0.6, '#ff8f1f', '#ffb45c')}
+    ${minitruck(26.2, 56, 0.78, '#3aa0e6', '#7cc4f2')}
+    ${minitruck(51.4, 56, 1.08, Y, Y)}
+    ${beacon(56.2, 35)}</g></svg>`;

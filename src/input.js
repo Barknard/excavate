@@ -360,8 +360,17 @@ export class Input {
       if (this.tapOrder(m, w)) this.hooks.commanded(m);
       return;
     }
-    if (!p.cur) { if (quick) this.tapScenery(p.x, p.y); return; }
+    if (!p.cur) {
+      // the Nature Preserve: a tap beyond the sim window (or on the whole map) sends the machine on a long drive there
+      if (quick && this.hooks.trip) {
+        const w = this.worldAt(p.x, p.y);
+        if (w && this.hooks.trip(m, w)) { this.particles.tapPuff(w); this.audio.tock(); this.hooks.commanded(m); return; }
+      }
+      if (quick) this.tapScenery(p.x, p.y);
+      return;
+    }
     this.particles.tapPuff(p.cur);
+    if (this.hooks.trip && this.hooks.trip(m, p.cur)) { this.audio.tock(); this.hooks.commanded(m); return; }   // far from it: a long drive
     if (this.tapOrder(m, p.cur)) this.hooks.commanded(m);
   }
 

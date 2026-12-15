@@ -72,6 +72,7 @@ import * as D from './detail.js';
 import * as FD from './fleetdetail.js';
 import { mergeRig } from './merge.js';
 import { routeSearch } from './nav.js';
+import { areaFeel } from './travel.js';
 import { settle, settled, takenBy, overlapAt, blocked, traffic, bump, backOff, standOff, sideStep, clearOf, askAside, takeGiveWay, passGiveWay, standoff, moved as movedNow } from './contact.js';
 import { Ride, Heft, rut, wade, trackSag, sagAt, SAG_N } from './ride.js';
 import { Region, inArea } from './region.js';
@@ -558,6 +559,7 @@ export class Machine {
     this.grip = H.go; this.turnGrip = H.turnGo; this.slip = H.slip;
     this.climb += (climb - this.climb) * Math.min(1, dt * 4);
     this.wet = Math.max(H.puddle, sand.inside(p.x, p.z) ? sand.sample(sand.m, p.x, p.z) : 0);
+    areaFeel(this, dt);   // the preserve: mud slippery, snow slow, loose sand heavy going for heavy trucks (travel.js)
     if (H.stall > 0.05 && this.drive) this.stuckOnSlope(dt, dir);
   }
 
@@ -640,7 +642,7 @@ export class Machine {
     this.idle = 0;
     if (this.state === 'asleep' || this.state === 'sleeping') this.wake();
     else if (this.state === 'ready') this.nextOrder();
-    else if (!this.target && this.steps[0] && this.steps[0].aside) { this.steps.length = 0; this.drive = null; this.v = 0; this.nextOrder(); }   // only moving aside: go now
+    else if (!this.target && this.steps[0] && (this.steps[0].aside || this.steps.some((q) => q.trip))) { this.steps.length = 0; this.drive = null; this.v = 0; this.nextOrder(); }   // only moving aside, or on a long drive (travel.js): go now
     return true;
   }
 
@@ -881,6 +883,13 @@ export class Machine {
     this.v = 0; this.turn = 0;
     if (s.t > s.maxT || Math.abs(s.turned || 0) > 5.8) { s.done = true; return 0; }   // out of time, or going round in circles
     if (s.giveWay && s.t > 9) { s.done = true; return 0; }   // pulling over is a short shuffle, never a long drive
+    if (s.hold) {
+      // waiting in a convoy line (travel.js): standing still, but still pulling over for anyone who asks
+      s.t = 0; this.blockT = 0; this._spd = 0;
+      const gw = this.giveWay && takeGiveWay(this);
+      if (gw && !this.pullAside(gw.from, s) && !gw.asked) passGiveWay(gw.from, this);
+      return 0;
+    }
     // stuck behind another machine: back off a little, go round it, and give up on this leg after a few tries
     if (s.offPlan) { s.offPlan = false; if (s.route) s.route = null; }   // nudged aside by a bump: plan again from here
     if (this.blockT > 0.4) {

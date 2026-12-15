@@ -286,7 +286,7 @@ function cameraFocus() {
     focus.x += (h.x - p.x) * 0.6; focus.z += (h.z - p.z) * 0.6;
     return focus;
   }
-  const goal = m.target || (m.drive && (m.state === 'driving' || m.state === 'parking') ? m.drive : null);
+  const goal = m.aim || m.target || (m.drive && (m.state === 'driving' || m.state === 'parking') ? m.drive : null);
   if (goal) { focus.x += (goal.x - p.x) * 0.45; focus.z += (goal.z - p.z) * 0.45; }
   return focus;
 }
@@ -463,6 +463,7 @@ const input = new Input({
     commanded,
     poke: (w) => extras.poke(w) | crew.poke(w),
     stamp: (w, r) => extras.stamp(w, r),
+    trip: preserve ? (m, w) => preserve.trip(m, w) : null,   // the preserve: a far tap is a long drive there (travel.js)
   },
 });
 input.setBrush(store.data.brush || 'L');

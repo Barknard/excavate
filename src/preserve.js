@@ -7,7 +7,11 @@
 //   - machines well outside the window wait (they still drive there, riding on the coarse ground, but they dig,
 //     dump and pour only in the window), so nothing ever changes ground that the sim is not holding
 //   - zoomed far out, machines show as big friendly icons; the whole view shows the whole map
-//   - a yard button brings the camera home
+//   - a yard button brings the camera home; pressed again within a few seconds, the whole fleet drives home and
+//     parks in its rows (stage 4)
+//   - stage 4, fleet travel (travel.js, convoy.js): a tap far from the picked machine (outside the window, or on the
+//     whole-map view) sends it there the long way round, along the tracks; the "follow me" button brings the rest
+//     of the fleet along behind it in a line; each area's ground changes the going (mud, snow, sand)
 // Opened only from the hidden address index.html?preserve=1. Every visit starts fresh (nothing is saved).
 import * as THREE from 'three';
 import { ChunkStore, MAP_X0, MAP_X1, MAP_Z0, MAP_Z1, BASE, NCX, NCZ, YARD } from './chunks.js';
@@ -16,7 +20,9 @@ import { WindowTerrain, groundMaterials } from './windowterrain.js';
 import { FarTerrain } from './farterrain.js';
 import { Flora } from './flora.js';
 import { Destruction } from './fell.js';
-import { TRAY } from './tbicons.js';
+import { TRAY, CONVOY_ICON } from './tbicons.js';
+import { Travel, areaFeel } from './travel.js';
+import { Convoy } from './convoy.js';
 
 export const PRESERVE = typeof location !== 'undefined' && /[?&]preserve=1(&|$)/.test(location.search || '');
 export const PRESERVE_SPAN = 130;     // the widest close view (world units across the screen's short side)
@@ -25,6 +31,9 @@ const BOUND = 78;                     // machines stay this far each way from th
 const OUT = 1.5;                      // a machine this far past the window's edge waits (unless it is driving)
 const DRIVING = new Set(['driving', 'parking']);
 const RESTING = new Set(['ready', 'asleep', 'sleeping']);
+const TRIP = 16;                      // a tap farther than this from the picked machine is a long drive there (not a job)
+const HOME_AGAIN = 5000;              // the yard button pressed again within this (ms): the fleet comes home too
+const nowMs = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 
 export class Preserve {
   constructor({ sand, seed = 7 }) {
@@ -89,7 +98,22 @@ export class Preserve {
       const up = m.update.bind(m);
       m.preserveWait = true;
       m.update = (dt, time) => (this.mayRun(m) ? up(dt, time) : false);
+      // when it was last given something to do (the window follows the machine sent most recently, see focus)
+      for (const k of ['command', 'workArea']) {
+        if (typeof m[k] !== 'function') continue;
+        const f = m[k].bind(m);
+        m[k] = (...a) => { const ok = f(...a); if (ok) m.orderAt = nowMs(); return ok; };
+      }
+      // the excavator feels each area's ground too (its own drive lives in excavator.js)
+      if (!m.steps && typeof m.feelTraction === 'function') {
+        const ft = m.feelTraction.bind(m);
+        m.feelTraction = (...a) => { ft(...a); areaFeel(m, m.dt); };
+      }
     }
+    // stage 4: long drives across the map, and the convoy
+    this.travel = new Travel({ sand: this.sand, store: this.store, fleet, flora: this.flora });
+    this.convoy = new Convoy({ travel: this.travel, fleet });
+    this.convoy.onChange = (on) => this.showConvoy(on);
     // the ground back as the world made it (the mixer filled its drum from round its first spot)
     this.win.loadAll();
     this.terrain.updateAll();
@@ -108,7 +132,8 @@ export class Preserve {
   mayRun(m) {
     const p = m.root.position, s = this.sand, h = s.size / 2 + OUT;
     if (Math.abs(p.x - s.ox) < h && Math.abs(p.z - s.oz) < h) return true;
-    return DRIVING.has(m.state);
+    // on a long drive (travel.js, the convoy): waking up and setting off too, wherever it is
+    return DRIVING.has(m.state) || !!(this.travel && this.travel.driving(m));
   }
 
   // ---------------- the camera and the screen ----------------
@@ -163,12 +188,16 @@ export class Preserve {
   homeButton(cam) {
     if (typeof document === 'undefined' || !document.createElement) return;
     const st = document.createElement('style');
-    st.textContent = `#yardBtn{all:unset;position:fixed;top:calc(env(safe-area-inset-top,0px) + 12px);left:calc(env(safe-area-inset-left,0px) + 130px);z-index:6;
+    st.textContent = `#yardBtn,#convoyBtn{all:unset;position:fixed;top:calc(env(safe-area-inset-top,0px) + 12px);left:calc(env(safe-area-inset-left,0px) + 130px);z-index:6;
   width:56px;height:56px;border-radius:18px;box-sizing:border-box;display:flex;align-items:center;justify-content:center;cursor:pointer;
-  background:rgba(255,248,236,.82);border:3px solid #2a2118;box-shadow:0 4px 0 #2a2118;touch-action:manipulation;transition:transform .12s ease, box-shadow .12s ease}
-#yardBtn:active{transform:translateY(4px);box-shadow:0 0 0 #2a2118}
+  background:rgba(255,248,236,.82);border:3px solid #2a2118;box-shadow:0 4px 0 #2a2118;touch-action:manipulation;transition:transform .12s ease, box-shadow .12s ease, background .2s ease, opacity .2s ease}
+#convoyBtn{left:calc(env(safe-area-inset-left,0px) + 198px)}
+#yardBtn:active,#convoyBtn:active,#convoyBtn.on{transform:translateY(4px);box-shadow:0 0 0 #2a2118}
+#convoyBtn.on{background:#ffd863}
+#convoyBtn.off{opacity:.45}
 #yardBtn svg{width:36px;height:36px}
-@media (max-height:540px), (max-width:560px){#yardBtn{width:46px;height:46px;border-radius:15px;top:calc(env(safe-area-inset-top,0px) + 8px);left:calc(env(safe-area-inset-left,0px) + 86px)}#yardBtn svg{width:30px;height:30px}}`;
+#convoyBtn svg{width:44px;height:44px}
+@media (max-height:540px), (max-width:560px){#yardBtn,#convoyBtn{width:46px;height:46px;border-radius:15px;top:calc(env(safe-area-inset-top,0px) + 8px);left:calc(env(safe-area-inset-left,0px) + 86px)}#convoyBtn{left:calc(env(safe-area-inset-left,0px) + 142px)}#yardBtn svg{width:30px;height:30px}#convoyBtn svg{width:36px;height:36px}}`;
     document.head.appendChild(st);
     const b = document.createElement('button');
     b.id = 'yardBtn'; b.setAttribute('aria-label', 'Back to the yard');
@@ -178,15 +207,101 @@ export class Preserve {
     b.addEventListener('click', () => this.goHome());
     document.body.appendChild(b);
     this.button = b;
+    // "follow me": the rest of the fleet comes along behind the picked machine (convoy.js). Lit while they follow.
+    const c = document.createElement('button');
+    c.id = 'convoyBtn'; c.setAttribute('aria-label', 'Follow me');
+    c.innerHTML = CONVOY_ICON;
+    for (const t of ['pointerdown', 'touchstart', 'wheel']) c.addEventListener(t, (e) => e.stopPropagation(), { passive: true });
+    c.addEventListener('click', () => this.toggleConvoy());
+    document.body.appendChild(c);
+    this.convoyBtn = c;
+    this.showConvoy(false);
   }
 
-  // the camera glides back to the yard (and stays there until someone looks around or picks a machine)
+  // the camera glides back to the yard (and stays there until someone looks around or picks a machine).
+  // Pressed again within a few seconds: every machine drives home too and parks in its row in the yard.
   goHome() {
     const cam = this.cam;
     if (!cam) return;
+    const t = nowMs();
+    if (this.homeAt && t - this.homeAt < HOME_AGAIN) { this.homeAt = 0; this.fleetHome(); }
+    else this.homeAt = t;
     if (cam.view === 'whole') { cam.view = 'close'; cam.span = Math.min(cam.span, 40); if (this.layout) this.layout(); }
     cam.follow = { root: { position: new THREE.Vector3(2, BASE, 2) } };
     if (this.wake) this.wake();
+  }
+
+  // everyone home: a long drive back (travel.js) for those far off, then each parks in its own spot and dozes off
+  fleetHome() {
+    if (!this.travel) return;
+    if (this.convoy) this.convoy.stop();
+    this.homing = this.homing || new Set();
+    for (const m of this.fleet) {
+      if (!m.root || m.kind === 'crane' || m.parked || !m.home) continue;
+      const p = m.root.position, h = m.home, d = Math.hypot(p.x - h.x, p.z - h.z);
+      if (d < 0.6 && (m.state === 'asleep' || m.state === 'sleeping')) continue;
+      if (m.cancelOrders) m.cancelOrders();
+      m.orderAt = nowMs();
+      if (d > 9) this.travel.go(m, h.x, h.z, { then: (mm) => this.homing.add(mm) });
+      else { this.travel.stop(m); this.homing.add(m); }
+    }
+    if (this.wake) this.wake();
+  }
+  // machines on their way into their spot: once free, the last bit (facing the right way), then sleep
+  parkHome() {
+    for (const m of [...this.homing]) {
+      if (m.parked || this.travel.driving(m)) { this.homing.delete(m); continue; }
+      if (m.state === 'asleep' || m.state === 'sleeping') { m.wake(); continue; }
+      if (m.state === 'waking' || m.state === 'stowing') continue;
+      if (m.state !== 'ready' || m.target || (m.steps && m.steps.length)) {
+        if (!m.homeStop) { m.homeStop = true; if (m.stopNow) m.stopNow(); }
+        continue;
+      }
+      m.homeStop = false;
+      this.homing.delete(m);
+      if (m.startPark) m.startPark();
+    }
+    return this.homing.size > 0;
+  }
+
+  // a tap for the picked machine (input.js): far away (outside the window, more than TRIP from it, or anywhere on
+  // the whole-map view) it is a long drive there; near, the machine's own job as in the sandbox (false)
+  trip(m, w) {
+    if (!this.travel || !m || !m.root || m.kind === 'crane' || !w) return false;
+    const cam = this.cam, map = cam && cam.view === 'whole';
+    const p = m.root.position;
+    if (!map && this.sand.inside(w.x, w.z, 0.05) && Math.hypot(w.x - p.x, w.z - p.z) < TRIP) return false;
+    if (!this.travel.go(m, w.x, w.z)) return false;
+    m.orderAt = nowMs();
+    if (this.convoy.lead && this.convoy.lead !== m) this.convoy.stop();
+    if (this.homing) this.homing.delete(m);
+    // from the whole map, the camera comes down to the machine and flies along with it
+    if (map) { cam.view = 'close'; cam.span = Math.min(cam.span, 44); if (this.layout) this.layout(); }
+    if (this.wake) this.wake();
+    return true;
+  }
+
+  // the follow-me button: the convoy behind the picked machine, or everyone let go
+  toggleConvoy() {
+    if (!this.convoy) return;
+    if (this.convoy.on) this.convoy.stop();
+    else {
+      const lead = (this.fleet || []).find((m) => m.selected);
+      if (lead && lead.kind !== 'crane') {
+        if (this.homing) this.homing.clear();
+        this.convoy.start(lead);
+        if (lead.state === 'asleep' || lead.state === 'sleeping') lead.wake();
+      }
+    }
+    if (this.wake) this.wake();
+  }
+  showConvoy(on) {
+    const c = this.convoyBtn;
+    if (!c || !c.classList) return;
+    c.classList.toggle('on', !!on);
+    const can = (this.fleet || []).some((m) => m.selected && m.kind !== 'crane');
+    c.classList.toggle('off', !on && !can);
+    this.convoyCan = can;
   }
 
   // keep the middle of the screen over the map
@@ -204,6 +319,11 @@ export class Preserve {
     if (f && fl.includes(f)) return f.root.position;
     const sel = fl.find((m) => m.selected);
     if (sel && sel.root && !RESTING.has(sel.state)) return sel.root.position;
+    // nobody followed or picked at work: the machine sent most recently, while it is still at it (so a machine working
+    // near the window's edge never freezes there, waiting for a window that is looking somewhere else)
+    let rec = null;
+    for (const m of fl) if (m.orderAt && m.root && !RESTING.has(m.state) && (!rec || m.orderAt > rec.orderAt)) rec = m;
+    if (rec) return rec.root.position;
     if (cam.view === 'whole') return null;
     return cam.target;
   }
@@ -212,6 +332,12 @@ export class Preserve {
   update() {
     const t0 = now();
     const W = this.win, cam = this.cam;
+    const tm = nowMs(), dt = Math.min(0.1, Math.max(0, (tm - (this.lastMs ?? tm)) / 1000));
+    this.lastMs = tm;
+    let moving = false;
+    if (this.travel) { const c = this.convoy.update(dt); moving = this.travel.update(dt) || c; }
+    if (this.homing && this.homing.size) moving = this.parkHome() || moving;
+    if (this.convoyBtn && this.fleet && this.fleet.some((m) => m.selected && m.kind !== 'crane') !== this.convoyCan) this.showConvoy(this.convoy.on);
     if (this.rockDug() && !this.floraDue) this.floraDue = 20;   // the plants sit back on dug ground a moment later
     W.noteChanges();
     const f = this.focus(), slides = W.stats.slides;
@@ -241,7 +367,7 @@ export class Preserve {
     if (!slid && this.flora.update(view, span)) busy = true;
     const ms = now() - t0;
     this.stats.frames++; this.stats.ms += ms; this.stats.maxMs = Math.max(this.stats.maxMs, ms);
-    return busy;
+    return busy || moving;
   }
 
   // Ground dug below the rock's top took that rock with it: where a changed block's ground now lies under its rock,
