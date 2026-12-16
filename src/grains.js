@@ -21,6 +21,8 @@
 //   toss(vol, x, y, z, tx, ty, tz, moist, mat, to)             a scoop's grains thrown up into the bucket
 //   inFlight()                                                 sand still in the air (for tests)
 //   update(dt)                                                 returns true while any grain is alive
+//   setFleet(fleet)                                            the machines, whose bodies the grains bounce off
+//                                                               (row 67; also picked up from pourLoad's machine)
 //   mat (optional, last): the kind of ground (index into GROUND in sim.js). It colours and sizes the grains (gravel
 //   comes off as bigger grey stones) and is laid down where real sand lands. Left out: grains take the colour of the
 //   ground they start over, and their sand lands without changing the kind of ground.
@@ -35,6 +37,7 @@
 import * as THREE from 'three';
 import { toonGradient } from './toon.js';
 import { GROUND } from './sim.js';
+import { feet } from './contact.js';
 
 const MAX = 720;
 const FEWER = 0.65;   // bigger grains, fewer of them (see size)
@@ -52,6 +55,10 @@ const COL_MS = 1.2;       // past this a frame, the contacts run every other fra
 const HB = 2048, HCELL = 0.3;   // the contact hash: buckets, cell size (world units)
 const CR = 0.75;          // contact radius as a share of a grain's drawn size
 const GRAV = 10.5;
+// row 67: the machines' bodies the grains bounce off (see bodies): at most this many machines and drums, a body no
+// taller than BODY_TOP above its base (cab and bed; an arm or boom held up high is not a body), and how fast a grain on
+// a roof slides off it
+const MBODY = 32, MDRUM = 128, BODY_TOP = 2.0, ROOF_SLIDE = 1.6;
 // grain colours per kind of ground: dry, damp, soaked
 const GCOL = GROUND.map((g) => g.gcol.map((h) => new THREE.Color(h)));
 const HIDE = new THREE.Matrix4().makeScale(0, 0, 0);
@@ -108,6 +115,10 @@ export class Grains {
     this.still = new Float32Array(MAX); this.age = new Float32Array(MAX);
     this.hHead = new Int32Array(HB); this.hNext = new Int32Array(MAX);
     this.pileN = 0; this.colMs = 0; this.colSkip = 0; this.contacts = 0;
+    // row 67: the machines' bodies, as upright drums (contact.js's footprint circles, up to the body's height), rebuilt
+    // each frame: [x, z, r, base, top] per drum, and per machine its bounds and drum range (see bodies, bodyHit)
+    this.fleet = null; this.drum = new Float32Array(MDRUM * 5); this.nDrum = 0; this.hits = 0;
+    this.mb = new Float32Array(MBODY * 4); this.mr = new Int16Array(MBODY * 2); this.mo = []; this.nM = 0;
     this.free = new Int32Array(MAX);
     for (let i = 0; i < MAX; i++) this.free[i] = MAX - 1 - i;
     this.nFree = MAX;
@@ -118,6 +129,75 @@ export class Grains {
   }
 
   rnd(a) { return (Math.random() - 0.5) * a; }
+
+  setFleet(fleet) { this.fleet = fleet || null; }
+
+  // row 67: the machines' bodies this frame, as upright drums (contact.js feet(): the body's circles, not a low bucket)
+  bodies() {
+    this.nDrum = 0; this.nM = 0;
+    const F = this.fleet;
+    if (!F) return;
+    const D = this.drum, B = this.mb, R = this.mr, O = this.mo;
+    for (let q = 0; q < F.length && this.nM < MBODY; q++) {
+      const m = F[q];
+      if (!m || !m.root || !m.spec || m.kind === 'crane') continue;
+      const f = feet(m), nb = m.nBody || f.length, rp = m.root.position, h = m.heading || 0, sn = Math.sin(h), cs = Math.cos(h);
+      const hs = m.halfSize || m.spec.halfSize, top = rp.y + Math.min(BODY_TOP, (hs ? hs.y : 2) * 0.8);
+      const d0 = this.nDrum;
+      let ext = 0;
+      for (let k = 0; k < nb && this.nDrum < MDRUM; k++) {
+        const c = f[k], o = this.nDrum++ * 5;
+        D[o] = rp.x + sn * c[0] + cs * c[2]; D[o + 1] = rp.z + cs * c[0] - sn * c[2]; D[o + 2] = c[1]; D[o + 3] = rp.y - 0.2; D[o + 4] = top;
+        const e = Math.sqrt(c[0] * c[0] + c[2] * c[2]) + c[1];
+        if (e > ext) ext = e;
+      }
+      if (this.nDrum === d0) continue;
+      const mo = this.nM * 4;
+      B[mo] = rp.x; B[mo + 1] = rp.z; B[mo + 2] = ext + 0.3; B[mo + 3] = top;
+      R[this.nM * 2] = d0; R[this.nM * 2 + 1] = this.nDrum; O[this.nM] = m;
+      this.nM++;
+    }
+  }
+
+  // row 67: keep grain i (at x, y, z; x0, y0, z0: where it was a step ago, gr: its size) out of the machines' bodies
+  // (all but `skip`, the bed or bucket it is on its way to). From above it lands on the roof and slides off; from the
+  // side it is put back outside and loses the speed it had into the body. A grain in the air is only stopped if it was
+  // outside a step ago (one thrown from inside a body, as from a bucket tipped over the cab, flies on); one on the ground
+  // (x0, z0 NaN) is always pushed out, so a machine shoves the grains it drives into aside.
+  // Writes the new place to P (returns true if it moved).
+  bodyHit(i, x, y, z, x0, y0, z0, gr, skip) {
+    const B = this.mb, R = this.mr, D = this.drum, P = this.p, V = this.v, i3 = i * 3;
+    let hit = false;
+    for (let q = 0; q < this.nM; q++) {
+      const mo = q * 4, lim = B[mo + 2];
+      if (y > B[mo + 3] + gr) continue;
+      const ex = x - B[mo], ez = z - B[mo + 1];
+      if (ex > lim || ex < -lim || ez > lim || ez < -lim || this.mo[q] === skip) continue;
+      for (let k = R[q * 2], ke = R[q * 2 + 1]; k < ke; k++) {
+        const o = k * 5, r = D[o + 2] + gr * 0.5, top = D[o + 4];
+        const dx = x - D[o], dz = z - D[o + 1], d2 = dx * dx + dz * dz;
+        if (d2 >= r * r || y < D[o + 3] || y > top + gr * 0.6) continue;
+        const roof = y0 >= top - 0.05, ex0 = x0 - D[o], ez0 = z0 - D[o + 1];
+        if (!roof && ex0 * ex0 + ez0 * ez0 < r * r) continue;
+        const d = Math.sqrt(d2), ux = d > 1e-4 ? dx / d : 1, uz = d > 1e-4 ? dz / d : 0;
+        if (roof) {
+          // on the roof: sits on it and slides off outward
+          y = top + gr * 0.6;
+          if (V[i3 + 1] < 0) V[i3 + 1] = 0;
+          V[i3] = V[i3] * 0.6 + ux * ROOF_SLIDE; V[i3 + 2] = V[i3 + 2] * 0.6 + uz * ROOF_SLIDE;
+        } else {
+          // against the side: back outside, the speed into the body gone, a little off the rest
+          x = D[o] + ux * r; z = D[o + 1] + uz * r;
+          const vn = V[i3] * ux + V[i3 + 2] * uz;
+          if (vn < 0) { V[i3] -= vn * ux * 1.2; V[i3 + 2] -= vn * uz * 1.2; }
+          V[i3] *= 0.7; V[i3 + 2] *= 0.7;
+        }
+        hit = true;
+      }
+    }
+    if (hit) { P[i3] = x; P[i3 + 1] = y; P[i3 + 2] = z; this.hits++; }
+    return hit;
+  }
 
   // put sand back softly: a wide, low patch, so a grain's worth of sand never makes a spike
   deposit(x, z, vol, moist, mat = -1) {
@@ -226,6 +306,7 @@ export class Grains {
   // frames rather than many tiny ones (what is owed is kept on o and thrown with the next grain; the last of the load
   // goes as it is). `to`: what catches them (a truck's bed), or null for the ground. Returns the sand thrown.
   pourLoad(o, want, x, y, z, vx, vy, vz, jit = 0.2, to = null) {
+    if (this.fleet === null && o.fleet) this.fleet = o.fleet;   // (the machines, for row 67's bodies)
     const L = o.load;
     if (!(L > 1e-9) || !(want > 0)) { if (!(L > 1e-9)) o._gOwe = 0; return 0; }
     o._gOwe = (o._gOwe || 0) + Math.min(want, L);
@@ -365,6 +446,8 @@ export class Grains {
     const frame = ++this.frame;
     const P = this.p, V = this.v, lim = s.size / 2 - 0.05, e = s.dx * 1.5, ox = s.ox || 0, oz = s.oz || 0;
     let hi = -1, piles = 0;
+    this.bodies();
+    const nM = this.nM;
     const hyb = this.hybrid, over = hyb && (this.pileN > PILE_CAP || this.colMs > COL_MS);
     if (hyb && this.alive > 1) {
       // contacts every frame, or every other frame while they run long
@@ -378,8 +461,10 @@ export class Grains {
       let x = P[i3], y = P[i3 + 1], z = P[i3 + 2];
       let scale = this.r[i];
       if (st === FLY) {
+        const xp = x, yp = y, zp = z;
         V[i3 + 1] -= GRAV * dt;
         x += V[i3] * dt; y += V[i3 + 1] * dt; z += V[i3 + 2] * dt;
+        if (nM && this.bodyHit(i, x, y, z, xp, yp, zp, this.r[i], this.rc[i] >= 0 ? this.recv[this.rc[i]] : null)) { x = P[i3]; y = P[i3 + 1]; z = P[i3 + 2]; }
         // the sandbox walls: bounce back in
         if (x < ox - lim) { x = ox - lim; V[i3] = Math.abs(V[i3]) * 0.3; } else if (x > ox + lim) { x = ox + lim; V[i3] = -Math.abs(V[i3]) * 0.3; }
         if (z < oz - lim) { z = oz - lim; V[i3 + 2] = Math.abs(V[i3 + 2]) * 0.3; } else if (z > oz + lim) { z = oz + lim; V[i3 + 2] = -Math.abs(V[i3 + 2]) * 0.3; }
@@ -417,9 +502,11 @@ export class Grains {
         if ((this.t[i] -= dt) <= 0 && this.st[i] === FLY) { this.release(i); this.deposit(x, z, this.vol[i], this.moist[i], this.gm[i]); this.vol[i] = 0; this.kill(i); continue; }
       } else if (st === PILE) {
         // the hybrid: a grain lying on the ground or the heap, its sand still in it
+        const yp = y;
         V[i3 + 1] -= GRAV * dt;
         x += V[i3] * dt; y += V[i3 + 1] * dt; z += V[i3 + 2] * dt;
         x = ox + Math.max(-lim, Math.min(lim, x - ox)); z = oz + Math.max(-lim, Math.min(lim, z - oz));
+        if (nM && this.bodyHit(i, x, y, z, NaN, yp, NaN, this.r[i], null)) { x = P[i3]; y = P[i3 + 1]; z = P[i3 + 2]; }
         const g = s.drawnAt(x, z), cr = this.r[i] * CR;
         let sp2 = V[i3] * V[i3] + V[i3 + 2] * V[i3 + 2];
         if (y - cr <= g) {
@@ -450,6 +537,7 @@ export class Grains {
         const f = Math.max(0, 1 - 2.6 * dt);
         V[i3] *= f; V[i3 + 2] *= f;
         x = Math.max(-lim, Math.min(lim, x + V[i3] * dt)); z = Math.max(-lim, Math.min(lim, z + V[i3 + 2] * dt));
+        if (nM && this.bodyHit(i, x, y, z, NaN, y, NaN, this.r[i], null)) { x = P[i3]; z = P[i3 + 2]; }
         // on the ground as drawn, lifted more on a slope so the lump sits on it rather than half in it (row 67)
         y = s.drawnAt(x, z) + this.r[i] * 0.7 * Math.min(1.6, Math.sqrt(1 + gx * gx + gz * gz));
         const sp = Math.hypot(V[i3], V[i3 + 2]);
