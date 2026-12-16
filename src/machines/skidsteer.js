@@ -2,7 +2,10 @@ import * as THREE from 'three';
 import * as D from '../detail.js';
 import * as FD from '../fleetdetail.js';
 import { LoaderBase, loadBlob, loaderBucket } from './loaderbase.js';
+import { edgePoints } from '../armclip.js';
 import { BK, CB, DK, LR, Ram, Y, YD, box, lamp, lampMarker, tailLamps, marker, mats, pin, profile, rbox, rod, stack, steerWheel, HEFT } from './kit.js';
+
+const _m = new THREE.Matrix4();
 
 // ------------------------------------------------------------------ skid steer
 const SK = {
@@ -13,7 +16,7 @@ const SK = {
   prints: { pitch: 0.14, at: [[0.62, 0.42], [-0.62, 0.42], [0.62, -0.42], [-0.62, -0.42]], w: 0.2, l: 0.06, a: 0.2 },
   dust: [[0.62, -0.7], [-0.62, -0.7]],
   hits: [[0, 0.8, -0.1], [0, 1.3, 0], [0, 0.5, 1.0]],
-  L: { pivot: [1.15, -0.55], armL: 1.55, lip: [0.48, -0.28], G: [-0.58, 0], C: [-0.42, 0.55], M: [0.0, 0.5], H: [0.5, 0.5], dumpTilt: -0.95,
+  L: { pivot: [1.15, -0.4], armL: 1.55, lip: [0.48, -0.28], G: [-0.58, 0], C: [-0.42, 0.55], M: [0.0, 0.5], H: [0.5, 0.5], dumpTilt: -0.95,
     width: 1.35, depth: 0.12, run: 1.2, digSpeed: 0.9, back: 1.4, truck: false, dumpReach: 1.5, blob: 0.67 },
 };
 export class SkidSteer extends LoaderBase {
@@ -87,6 +90,29 @@ export class SkidSteer extends LoaderBase {
     const y0 = -0.06, z0 = 0.75;
     this._b1.set(0, L.pivot[0] + y0 * c - z0 * s, L.pivot[1] + y0 * s + z0 * c);
     this.liftRam.set(this._a1, this._b1);
+  }
+  // the bucket never curls back into the machine's own tub (x 0.475, y 0.255 to 0.705, z 0.725 each way): low and
+  // curled, the arms come up until its back plate clears the tub's front (row 66 self-clip)
+  applyArms() {
+    super.applyArms();
+    if (this.armA > -0.38) return;
+    const P = this._ownPts || (this._ownPts = edgePoints(this.bucket, new Set(), 0.08));
+    for (let k = 0; k < 8; k++) {
+      this.arms.rotation.x = -this.armA; this.bucket.rotation.x = this.armA - this.tilt;
+      this.arms.updateMatrix(); this.bucket.updateMatrix();
+      _m.multiplyMatrices(this.arms.matrix, this.bucket.matrix);
+      const e = _m.elements;
+      let d = 0;
+      for (let i = 0; i < P.length; i += 3) {
+        const x = P[i], y = P[i + 1], z = P[i + 2];
+        const ly = e[1] * x + e[5] * y + e[9] * z + e[13], lz = e[2] * x + e[6] * y + e[10] * z + e[14];
+        if (ly > 0.23 && ly < 0.73 && lz < 0.75 && Math.abs(e[0] * x + e[4] * y + e[8] * z + e[12]) < 0.5) d = Math.max(d, 0.75 - lz);
+      }
+      if (d <= 0.001) break;
+      this.armA += Math.min(0.12, d * 0.9 + 0.01);
+    }
+    this.arms.rotation.x = -this.armA; this.bucket.rotation.x = this.armA - this.tilt;
+    this.applyRams();
   }
   trackMove(moved, dh) { this.side[0] += moved + dh * 0.62; this.side[1] += moved - dh * 0.62; }
   animate() {
