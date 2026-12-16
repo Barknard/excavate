@@ -10,6 +10,7 @@ const GR_A = 0.5, GR_HW = 1.3, GR_Z = 0.45;
 const GR_CUT = 0.15;   // a painted stroke's pass cuts at most this far under the ground where it starts (then again)
 const GRADER = {
   kind: 'grader', label: 'Motor Grader', action: 'grade', steer: 'wheel', speed: 1.7, turnR: 3.2, pivot: -1.2,
+  tilt: 0.45,   // tall cab on a long frame (row 49)
   radius: 2.4, halfSize: { x: 1.3, y: 2.3, z: 2.42 }, boxOffset: { x: 0, y: 0, z: 0.09 },
   discs: [[1.5, 0.95], [0.35, 1.22], [-1.15, 1.15]], foot: { l: 1.7, w: 0.95 },
   voice: { pitch: 0.95, gain: 0.45, kind: 'diesel' },

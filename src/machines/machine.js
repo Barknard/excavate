@@ -3,7 +3,7 @@ import { Beacon } from '../beacon.js';
 import { legsFor, routeSearch } from '../nav.js';
 import { areaFeel } from '../travel.js';
 import { settle, settled, takenBy, overlapAt, blocked, traffic, bump, backOff, sideStep, clearOf, askAside, takeGiveWay, passGiveWay, standoff, moved as movedNow } from '../contact.js';
-import { Ride, Heft, rut, wade } from '../ride.js';
+import { Ride, Heft, rut, wade, limitsOf } from '../ride.js';
 import { Region, strokeOf, alongStroke } from '../region.js';
 import { DIGGERS, recruit, letGo, freshPart } from '../team.js';
 import { HEFT, MAX_TAPS, NAP_AFTER, SLEEP_AFTER, ZERO_END, _fg, clamp, clipLine, gatherContacts, gridInside, polyInfo, template, wrapAngle } from './kit.js';
@@ -11,6 +11,8 @@ import { HEFT, MAX_TAPS, NAP_AFTER, SLEEP_AFTER, ZERO_END, _fg, clamp, clipLine,
 // ======================================================================================================================
 //                                                    Machine (base)
 // ======================================================================================================================
+const FOOT0 = { l: 1, w: 0.8 };   // a footprint for the slope feel when the spec has none
+
 export const _v = new THREE.Vector3(), _w = new THREE.Vector3();
 export let LIM = 30;
 export class Machine {
@@ -39,7 +41,7 @@ export class Machine {
     this.idle = 0; this.t = 0; this.lights = 0; this.rpm = 0; this.work = 0; this.shake = 0; this.quiet = false;
     this.load = 0; this.loadMoist = 0; this.loadMat = 0;   // loadMat: the kind of ground in the load (0 sand, 1 soil, 2 gravel, 3 clay)
     this.v = 0; this.turn = 0; this.kappa = 0; this.steerVis = 0; this.reversing = false;
-    this.travel = 0; this.printAcc = 0; this.pressAcc = 0; this.blockT = 0; this.kt = 0; this.kb = 0; this.kf = 0; this.lastTry = 0;
+    this.travel = 0; this.printAcc = 0; this.pressAcc = 0; this.blockT = 0; this.edgeT = 0; this.kt = 0; this.kb = 0; this.kf = 0; this.lastTry = 0;
     this.hp = [];
     this.dt = 1 / 60; this.slow = 1;
     this.mo = { v: 0 };
@@ -214,6 +216,34 @@ export class Machine {
     const d = -dir * 0.3 * back * dt;
     const [nx, nz] = this.clampXZ(p.x + fx * d, p.z + fz * d);
     if (!this.collides(nx, nz, h, this.drive && this.drive.ignore)) { p.x = nx; p.z = nz; }
+  }
+
+  // how steep and how deep it can go (ride.js limitsOf, row 49): what the planners read
+  get limits() { return this._lim || (this._lim = limitsOf(this.spec)); }
+  // the climb it can manage now: a load takes some of it off
+  climbNow() { const H = this.heft; return this.limits.climb * Math.sqrt(H.mass0 / Math.max(H.mass0, H.mass)); }
+  // the ground under a footprint at (x, z) facing h, going sg (1 ahead, -1 back): grade along (up the way it goes is +),
+  // tilt across (rise over run) and the water at the leading end
+  feelFoot(x, z, h, sg, o) {
+    const hs = this.spec.halfSize, f = this.spec.foot || (hs ? { l: hs.z * 0.8, w: hs.x * 0.8 } : FOOT0), sd = this.sand, fx = Math.sin(h) * sg, fz = Math.cos(h) * sg;
+    const l = Math.max(0.5, f.l), w = Math.max(0.4, f.w), rx = Math.cos(h) * w, rz = -Math.sin(h) * w;
+    const ax = x + fx * l, az = z + fz * l;
+    if (!sd.inside(ax, az) || !sd.inside(x - fx * l, z - fz * l) || !sd.inside(x + rx, z + rz) || !sd.inside(x - rx, z - rz)) { o.g = o.t = o.w = 0; return o; }
+    o.g = (sd.heightAt(ax, az) - sd.heightAt(x - fx * l, z - fz * l)) / (2 * l);
+    o.t = (sd.heightAt(x + rx, z + rz) - sd.heightAt(x - rx, z - rz)) / (2 * w);
+    o.w = sd.w ? sd.sample(sd.w, ax, az) : 0;
+    return o;
+  }
+  // a drive (not work: a blade or a bucket meets steep stuff on purpose) that would take it up something too steep, down
+  // a drop, across a tipping slope or into water too deep, made worse by this move: it stops at the edge instead
+  overEdge(nx, nz, nh, d) {
+    const L = this.limits, p = this.root.position, sg = d < 0 ? -1 : 1;
+    const a = this.feelFoot(nx, nz, nh, sg, this._fa || (this._fa = {}));
+    const up = this.climbNow();
+    if (!(a.g > up || -a.g > up * 1.4 || Math.abs(a.t) > L.tilt || a.w > L.wade)) return false;
+    const b = this.feelFoot(p.x, p.z, this.heading, sg, this._fb || (this._fb = {}));
+    return (a.g > up && a.g > b.g + 1e-4) || (-a.g > up * 1.4 && a.g < b.g - 1e-4) ||
+      (Math.abs(a.t) > L.tilt && Math.abs(a.t) > Math.abs(b.t) + 1e-4) || (a.w > L.wade && a.w > b.w + 1e-4);
   }
 
   hitPoints() {
@@ -638,6 +668,8 @@ export class Machine {
       if (gw && !this.pullAside(gw.from, s) && !gw.asked) passGiveWay(gw.from, this);
       return 0;
     }
+    // at the edge of what it can drive (too steep, tippy or deep, overEdge): as far as it goes
+    if (this.edgeT > 0.5) { this.edgeT = 0; s.done = true; s.edge = true; this.kb = 0; return 0; }
     // stuck behind another machine: back off a little, go round it, and give up on this leg after a few tries
     if (s.offPlan) { s.offPlan = false; if (s.route) s.route = null; }   // nudged aside by a bump: plan again from here
     if (this.blockT > 0.4) {
@@ -816,6 +848,12 @@ export class Machine {
     let nz = pos.z + Math.cos(this.heading) * pz + Math.cos(mh) * d - Math.cos(nh) * pz;
     [nx, nz] = this.clampXZ(nx, nz);
     this.lastTry = d;
+    // too steep, too tippy or too deep ahead (row 49): stop at the edge (runSteps gives the drive up after a moment)
+    if (s && s.k === 'drive' && !s.work && !s.lane && !s.touch && this.overEdge(nx, nz, nh, d)) {
+      this.edgeT += this.dt; this.v = 0; this._spd = 0;
+      return 0;
+    }
+    this.edgeT = 0;
     if (this.collides(nx, nz, nh)) {
       // stopped by something: a soft bump if it came in at a fair speed (contact.js), then the blocked logic takes over
       if (this.blockT === 0) bump(this, this.blocker, this._spd);

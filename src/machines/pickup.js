@@ -22,7 +22,7 @@ import { BK, CB, CH, DK, LR, OR, ST, WH, Y, YD, AMB, axle, box, cab, clamp, cyl,
 //                       foreman's findings (foreman.js newFound) and whether every stop was looked at
 //   surveying (the survey under way, or null)       found (the findings so far)
 const PICK = {
-  kind: 'pickup', label: 'Site Pickup', action: 'survey', steer: 'wheel', speed: 2.7, turnR: 2.4, helps: false, capacity: 0,
+  kind: 'pickup', label: 'Site Pickup', action: 'survey', steer: 'wheel', speed: 2.7, turnR: 2.4, climb: 0.5, wade: 0.3, helps: false, capacity: 0,
   radius: 2.0, halfSize: { x: 0.92, y: 2.05, z: 1.98 }, boxOffset: { x: 0, y: 0, z: -0.04 },
   discs: [[0.95, 0.92], [-0.95, 0.92]], foot: { l: 1.1, w: 0.76 },
   voice: { pitch: 1.18, gain: 0.32, kind: 'diesel' },

@@ -13,7 +13,7 @@ import { LIM, _w } from './machine.js';
 // little salt while it plows.
 const SP = { PZ: 2.8, HW: 1.38, A: 0.42, SKIM: 0.04, CAP: 50 };
 const PLOWT = {
-  ...TRUCK_COMMON, kind: 'snowplow', label: 'Snowplow', action: 'plow', speed: 1.9, capacity: 0, helps: false,
+  ...TRUCK_COMMON, kind: 'snowplow', climb: 0.5, wade: 0.3, label: 'Snowplow', action: 'plow', speed: 1.9, capacity: 0, helps: false,
   radius: 3.05, halfSize: { x: 1.42, y: 2.2, z: 2.76 }, boxOffset: { x: 0, y: 0, z: 0.44 },
   discs: [[2.62, 1.25], [1.25, 1.0], [-0.95, 1.12]],
   voice: { pitch: 0.86, gain: 0.48, kind: 'big' },

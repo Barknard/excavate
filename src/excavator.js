@@ -2,7 +2,7 @@
 // that wakes up, drives, digs one scoop at a time, dumps beside itself and goes back to sleep.
 import * as THREE from 'three';
 import { Beacon } from './beacon.js';
-import { Ride, Heft, wade, trackSag, sagAt, SAG_N } from './ride.js';
+import { Ride, Heft, wade, trackSag, sagAt, SAG_N, limitsOf } from './ride.js';
 import { toon, addOutlineNormals, outlineMaterial, hazardTexture, grilleTexture, glassTexture } from './toon.js';
 import * as D from './detail.js';
 import * as FD from './fleetdetail.js';
@@ -597,6 +597,9 @@ export class Excavator {
     this.ride.aim(this.groundFn, ps.x, ps.z, this.heading);
     if (!this.ride.settled()) { this.placeOnGround(0.5); this.rideMoved = false; }
   }
+
+  // how steep and how deep it can go (ride.js limitsOf, row 49): what the planners read
+  get limits() { return this._lim || (this._lim = limitsOf(this.spec || { steer: 'track' })); }
 
   hitPoints() {
     const out = [this.root.localToWorld(new THREE.Vector3(0, 0.8, 0)), this.upper.localToWorld(new THREE.Vector3(0.66, 1.3, 0.4))];

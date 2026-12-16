@@ -20,7 +20,7 @@ const LT_WOOD = ['log', 'stick', 'branch'];
 const LT_CHAIN = {};          // the chains' shared geometry and paint (made with the first log truck)
 const LT_STAGE = 1.0;         // how near a staging spot is near enough
 const LOGT = {
-  ...TRUCK_COMMON, kind: 'logtruck', label: 'Log Truck', action: 'logs', speed: 2.0, capacity: 0, helps: false,
+  ...TRUCK_COMMON, kind: 'logtruck', climb: 0.4, label: 'Log Truck', action: 'logs', speed: 2.0, capacity: 0, helps: false,
   halfSize: { x: 1.14, y: 3.0, z: 2.33 },
   voice: { pitch: 0.8, gain: 0.48, kind: 'big' },
   hits: [...TRUCK_COMMON.hits, [0, 2.2, 0.62]],

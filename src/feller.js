@@ -91,6 +91,7 @@ const nowMs = () => (typeof performance !== 'undefined' ? performance.now() : Da
 
 const SPEC = {
   kind: 'feller', label: 'Feller Buncher', action: 'fell', steer: 'track', speed: 1.2, turnRate: 1.3,
+  climb: 0.7, tilt: 0.7, wade: 0.4,   // a forest machine: built for steep hillsides (row 49)
   radius: 1.8, halfSize: { x: 1.0, y: 2.5, z: 1.7 }, boxOffset: { x: 0, y: 0, z: 0.4 },
   discs: [[0.45, 0.95], [-0.45, 0.95]], foot: { l: 0.9, w: 0.64 },
   voice: { pitch: 1.0, gain: 0.46, kind: 'tracks' },
