@@ -93,6 +93,7 @@ export class Preserve {
   // (already standing at 3, -3) stays in the middle
   setupFleet(fleet) {
     this.fleet = fleet;
+    fleet.depot = this.depot;   // row 62: the crew finds the yard's piles as fleet.depot (lane C)
     const order = ['excavator', 'bulldozer', 'loader', 'backhoe', 'skidsteer', 'dumptruck', 'grader', 'roller', 'watertruck', 'mixer', 'flatbed'];
     const ms = fleet.filter((m) => m.kind !== 'crane' && m.root);
     ms.sort((a, b) => (order.includes(a.kind) ? order.indexOf(a.kind) : 99) - (order.includes(b.kind) ? order.indexOf(b.kind) : 99));
