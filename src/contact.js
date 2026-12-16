@@ -86,11 +86,17 @@ const BOX = {
   feller: [[-0.01, 0.96, 0, 0.76, 0.05]],
   rockbreaker: [[0.09, 0.98, 0, 0.72, 0.05]],
   snowplow: [[-2.49, 0.13, 0, 0.19, 0.05], [-0.06, 2.21, 0, 1.1, 0.05], [2.95, 0.71, 0, 1.39, 0.05]],
+  // the tower crane's footing, 3 m square: its four circles (BODY) stand 0.3 out of its sides, so a truck going by
+  // slowed for nothing; the box is its true edge
+  crane: [[0, 1.45, 0, 1.45, 0.05]],
 };
 // parts that turn on their own pivot (a digger's house, an articulated front frame): [part, pivot z, pivot x, boxes in
 // the part's own frame]; the boxes turn with the part
 const TURN = {
-  excavator: ['upper', 0, 0, [[-0.21, 1.38, 0.02, 1.23, 0.05]]],   // (the work light high on the boom's foot is left out: it clears a truck's side)
+  // (the work light high on the boom's foot is left out: it clears a truck's side). The house's tail is rounded, not
+  // square: its corners reach 1.95 from the pivot (measured off the model), not the 2.08 a square box gives, and a
+  // truck at its loading spot stands just outside that swing, as a real one stands clear of the counterweight
+  excavator: ['upper', 0, 0, [[-0.21, 1.03, 0.02, 0.88, 0.4]]],
   feller: ['upper', 0, 0, [[-0.12, 0.95, 0.1, 0.79, 0.05]]],
   rockbreaker: ['upper', 0, 0, [[-0.06, 0.95, 0.1, 0.74, 0.05]]],
   loader: ['front', 0, 0, [[0.69, 0.7, 0, 1.05, 0.05]]],
@@ -364,6 +370,24 @@ export function overlapAt(m, x, z, h, gap = 0, toolsOf = true) {
   return sum;
 }
 
+// a graze that gets nowhere: a machine nosing straight into another's side is let through by the graze, then the
+// bump-apart pushes it straight back, frame after frame (a rock breaker stood 25 s against a parked digger). Over each
+// half second of grazing, if the machine went less than a quarter of the way it tried, the graze stops counting for a
+// second: it is blocked, so it asks the other aside, goes round or gives the spot up like any stop.
+const GRAZE_N = 30, GRAZE_HOLD = 60;
+function grazing(m, p, nx, nz) {
+  const g = m._gz || (m._gz = { f: -9, n: 0, x: 0, z: 0, want: 0, stuck: -1 });
+  if (FRAME < g.stuck) return false;
+  if (g.f < FRAME - 1) { g.n = 0; g.x = p.x; g.z = p.z; g.want = 0; }
+  if (g.f !== FRAME) { g.n++; g.want += Math.hypot(nx - p.x, nz - p.z); }
+  g.f = FRAME;
+  if (g.n < GRAZE_N) return true;
+  const went = Math.hypot(p.x - g.x, p.z - g.z), stuck = g.want > 0.05 && went < g.want * 0.25;
+  g.n = 0; g.x = p.x; g.z = p.z; g.want = 0;
+  if (stuck) g.stuck = FRAME + GRAZE_HOLD;
+  return !stuck;
+}
+
 // the move rule (see the head comment); sets m.blocker to what is in the way
 export function blocked(m, nx, nz, nh) {
   const p = m.root.position;
@@ -377,7 +401,7 @@ export function blocked(m, nx, nz, nh) {
   if (who && who.prop && !spare) { who.pressM = m; who.pressF = FRAME; }
   // a light touch, gap included, is no stop: the bump-apart (settle) slides it along what it touched, as a corner
   // brushing a boulder or a truck's side slides off it
-  if (next <= GRAZE && !spare) return false;
+  if (next <= GRAZE && !spare && grazing(m, p, nx, nz)) return false;
   const dx = nx - p.x, dz = nz - p.z;
   if (dx * dx + dz * dz < 1e-6 && next <= TURN_TOL) return false;   // turning on the spot beside something
   // getting out of the way of the machine that radioed it (askAside): it may graze that one a little as it slides
