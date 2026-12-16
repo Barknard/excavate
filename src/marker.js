@@ -43,7 +43,8 @@ export class Marker {
     this.m = new THREE.Matrix4();
     this.q = new THREE.Quaternion();
     this.lastFrame = -1;
-    this.xKey = '';
+    this.list = [];        // the waiting orders that get a mark this frame
+    this.key = [];         // what the marks showed last: x, z (cm) and ring-or-X for each
   }
 
   ground(x, z) { return (this.sand.inside(x, z) ? this.sand.surfaceAt(x, z) : 0) + LIFT; }
@@ -124,25 +125,35 @@ export class Marker {
     let changed = false;
     if (fleet) { tickAreas(fleet); if (this.paint.update(fleet)) changed = true; }
     // a helper's own scoops (for a friend) get no X: only the child's taps do
-    const list = excavator.orders.filter((o) => !o.area && !o.help).slice(0, MAX_X);
-    if (excavator.target && excavator.target.order && !excavator.target.area && !excavator.target.help && excavator.state !== 'digging') list.unshift(excavator.target);
+    // (perf pass 1: gathered into a kept list and compared as numbers, so a frame where nothing changed makes no
+    // garbage: no filtered arrays, no strings)
+    const list = this.list, tg = excavator.target;
+    list.length = 0;
+    if (tg && tg.order && !tg.area && !tg.help && excavator.state !== 'digging') list.push(tg);
+    for (const o of excavator.orders) { if (list.length >= MAX_X) break; if (!o.area && !o.help) list.push(o); }
     // a Fill order (job ring) is marked where it tips (o.dumpAt), not where it scoops; Fill and Dump get a ring, not an X
-    const at = (o) => (o.fill && o.dumpAt) || o;
-    const key = list.map((o) => at(o).x.toFixed(2) + ',' + at(o).z.toFixed(2) + (o.fill || o.drop ? 'o' : '')).join(';');
+    const key = this.key;
+    let same = key.length === list.length * 3;
+    for (let i = 0; i < list.length; i++) {
+      const o = list[i], p = at(o), kx = Math.round(p.x * 100), kz = Math.round(p.z * 100), kr = o.fill || o.drop ? 1 : 0;
+      if (same && (key[i * 3] !== kx || key[i * 3 + 1] !== kz || key[i * 3 + 2] !== kr)) same = false;
+      key[i * 3] = kx; key[i * 3 + 1] = kz; key[i * 3 + 2] = kr;
+    }
+    key.length = list.length * 3;
     const sandMoved = this.sand.frame - this.lastFrame > 20 && (excavator.state === 'digging' || this.sand.busy());
-    if (key !== this.xKey || sandMoved) {
-      this.xKey = key; changed = true;
+    if (!same || sandMoved) {
+      changed = true;
       let c = 0, n = 0;
-      for (const o of list.slice(0, MAX_X)) {
+      for (const o of list) {
         const p = at(o), y = this.ground(p.x, p.z);
         if (o.fill || o.drop) {
-          this.m.compose(new THREE.Vector3(p.x, y, p.z), this.q.identity(), ONE);
+          this.m.compose(_p.set(p.x, y, p.z), this.q.identity(), ONE);
           this.os.setMatrixAt(n++, this.m);
           continue;
         }
         for (const a of [Math.PI / 4, -Math.PI / 4]) {
           this.q.setFromAxisAngle(UP, a);
-          this.m.compose(new THREE.Vector3(o.x, y, o.z), this.q, ONE);
+          this.m.compose(_p.set(o.x, y, o.z), this.q, ONE);
           this.xs.setMatrixAt(c++, this.m);
         }
       }
@@ -157,7 +168,8 @@ export class Marker {
   }
 }
 
-const UP = new THREE.Vector3(0, 1, 0), ONE = new THREE.Vector3(1, 1, 1);
+const UP = new THREE.Vector3(0, 1, 0), ONE = new THREE.Vector3(1, 1, 1), _p = new THREE.Vector3();
+const at = (o) => (o.fill && o.dumpAt) || o;
 
 function polyArea(p) { let a = 0; for (let i = 0, j = p.length - 1; i < p.length; j = i++) a += (p[j].x + p[i].x) * (p[j].z - p[i].z); return a / 2; }
 function centroid(p) { let x = 0, z = 0; for (const q of p) { x += q.x; z += q.z; } return { x: x / p.length, z: z / p.length }; }
