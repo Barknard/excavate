@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import * as D from '../detail.js';
 import * as FD from '../fleetdetail.js';
 import { standOff } from '../contact.js';
-import { ST, Y, YD, box, clamp, cyl, ease, lerp, loadKind, loadLook, mats, pin, pointInPolygon, profile } from './kit.js';
+import { ST, Y, YD, box, clamp, cyl, ease, lerp, loadKind, loadLook, mats, pin, pointInPolygon, profile, wrapAngle } from './kit.js';
 import { LIM, Machine, _w } from './machine.js';
 import { partLocal } from '../grains.js';
 import { anyNear, boxPoints, liftFor } from '../hull.js';
@@ -100,7 +100,10 @@ export class LoaderBase extends Machine {
     } };
     steps.push(aim);
     steps.push(this.poseStep(L.C, 0.7));
-    steps.push(this.straight(-L.back));
+    // out of the pile: a wheel loader straight back, then its route (planDump) turns it onto the truck; a skid steer
+    // the site way (row 49, the Y): planDump backs it out on a curve that swings its nose round to where the bucketful
+    // goes, then it drives straight in there
+    if (this.spec.steer === 'wheel') steps.push(this.straight(-L.back));
     steps.push({ k: 'call', fn() { this.planDump(o); } });
     return steps;
   }
@@ -213,34 +216,54 @@ export class LoaderBase extends Machine {
   }
   planDump(o, again = false) {
     const L = this.spec.L;
-    if (this.load < 0.5) return;                     // nothing in the bucket (the spot was already dug out)
+    // nothing in the bucket (the spot was already dug out): just back out of the pile
+    const out = !again && this.spec.steer !== 'wheel';
+    if (this.load < 0.5) { if (out) this.steps.unshift(this.straight(-L.back)); return; }
     // the machine it is helping first; any hauler close by for a loader (or a skid steer with a truck on its team)
     const mate = this.helping && this.helping.canReceive && this.helping.canReceive() ? this.helping : null;
     // (a Fill order from the job ring, o.fill, always tips at its o.dumpAt, never into a truck)
     const truck = mate || (!o.fill && (L.truck || this.haulMate) ? this.findHauler(12, 4) : null);
     const steps = [];
     if (!truck && !o.fill && !again && truckComing(this)) {
-      // a truck of its team is on its way: wait with the full bucket rather than tip it on the ground, then go to it
+      // a truck of its team is on its way: back out and wait with the full bucket rather than tip it on the ground,
+      // then go to it
       this.steps.unshift({ k: 'anim', dur: 120, fn(k, dt, s) {
         this.idle = 0;
         const t = (this.helping && this.helping.canReceive && this.helping.canReceive()) || ((L.truck || this.haulMate) && this.findHauler(12, 4));
         if (t || this.parkWanted || !truckComing(this)) s.t = s.dur;
         return 0.3;
       } }, { k: 'call', fn() { this.planDump(o, true); } });
+      if (out) this.steps.unshift(this.straight(-L.back));
       return;
     }
     if (truck) {
       const B = truck.bedWorld();
       let nx = Math.cos(truck.heading), nz = -Math.sin(truck.heading);
-      const p = this.root.position;
-      if ((p.x - B.x) * nx + (p.z - B.z) * nz < 0) { nx = -nx; nz = -nz; }
+      // which side of the truck: judged from where it will be once out of the pile (a skid steer plans before it backs)
+      const p = this.root.position, back = out ? L.back : 0;
+      const px = p.x - Math.sin(this.heading) * back, pz = p.z - Math.cos(this.heading) * back;
+      if ((px - B.x) * nx + (pz - B.z) * nz < 0) { nx = -nx; nz = -nz; }
       // stand right up against the truck's side with the bucket raised over it: its body touches, never overlaps
       // (contact.js), and the raised bucket reaches over the side into the bed
       const reach = Math.max(L.dumpReach, standOff(this, truck, B.x, B.z, nx, nz) + 0.05);
       const [ax, az] = this.clampXZ(B.x + nx * (reach + 2.4), B.z + nz * (reach + 2.4));
       const cx = B.x + nx * reach, cz = B.z + nz * reach;
       steps.push({ k: 'call', fn() { this.dockWith = truck; } });
-      steps.push({ k: 'drive', x: ax, z: az, tol: 0.5 });
+      // the site's Y: out of the pile and round onto the line square to the truck's side, then forward along it. A
+      // wheel loader's route (nav.js) plans the turn onto the truck itself; a skid steer backs out on a curve (backArc)
+      // and comes in straight if that put it on the line, else drives there (row 49: it used to back straight and
+      // spin round on the spot)
+      const hd = Math.atan2(-nx, -nz);
+      if (this.spec.steer === 'wheel') {
+        steps.push({ k: 'drive', x: ax, z: az, tol: 0.5 });
+      } else {
+        if (out) steps.push(this.backArc(B, L.back, L.back * 2.2, 0, { x: ax, z: az, h: hd }));
+        steps.push({ k: 'call', fn() {
+          const p = this.root.position, ux = Math.sin(hd), uz = Math.cos(hd), dx = ax - p.x, dz = az - p.z;
+          const lined = Math.abs(wrapAngle(hd - this.heading)) < 0.35 && Math.abs(dx * uz - dz * ux) < 0.8 && dx * ux + dz * uz > 0.3;
+          this.steps.unshift(lined ? { k: 'drive', x: ax, z: az, tol: 0.5, face: hd } : { k: 'drive', x: ax, z: az, tol: 0.5 });
+        } });
+      }
       // only nose in from the lined-up spot; if that leg was cut short, line up again (twice at most), else tip on the ground
       let tries = 0;
       const nose = { k: 'call', fn() {
@@ -259,13 +282,15 @@ export class LoaderBase extends Machine {
         }
       } };
       steps.push(nose);
-      // back away with the bucket still up (lowered against the truck it would sweep into the side), then lower it
-      steps.push(this.straight(-2.6));
+      // back away with the bucket still up (lowered against the truck it would sweep into the side), then lower it; a
+      // skid steer backs straight off the truck's side and then on a curve that turns its nose back to the pile
+      steps.push(this.spec.steer === 'wheel' ? this.straight(-2.6) : this.backArc(o, 2.6, 4.4, 1.2));
       steps.push(this.poseStep(L.C, 0.8));
       steps.push({ k: 'call', fn() { this.dockWith = null; } });
     } else {
       const D = this.unloadAt(o) || o.dumpAt || this.sideDump(o) || { x: o.x + 3, z: o.z };
       const reach = this.lipLocal(L.M[0], L.dumpTilt)[0];
+      if (out) steps.push(this.backArc(D, L.back, L.back * 2.2));
       steps.push(...this.approachFront(D, reach));
       steps.push(this.poseStep(L.M, 0.8));
       steps.push(this.dumpStep(null));
@@ -273,6 +298,39 @@ export class LoaderBase extends Machine {
       steps.push(this.straight(-1.2));
     }
     this.steps.unshift(...steps);
+  }
+
+  // back up on a curve that turns the nose toward T (the site's V or Y: out of the pile, nose round to the truck, then
+  // forward to it; out from the truck, nose round to the pile): at least `min` metres back, at most `max`, the first
+  // `straight` of them straight (off a truck's side with the bucket up). It stops once the nose points at T, or when
+  // something is in the way, and the drive that follows does the rest. With `dock` ({ x, z, h }: the spot to line up on
+  // and the way to face there) it backs straight until a turn on full lock would end on that line, then turns onto it,
+  // so the drive in is straight.
+  backArc(T, min, max, straight = 0, dock = null) {
+    return { k: 'anim', dur: 30, fn(k, dt, s) {
+      const S = this.spec, p = this.root.position, h = this.heading;
+      const R = S.turnR || 1.6;
+      let e = wrapAngle(Math.atan2(T.x - p.x, T.z - p.z) - h);
+      if (dock) e = wrapAngle(dock.h - h);
+      if (s.side === undefined) { s.side = Math.sign(e) || 1; s.went = 0; s.stuck = 0; s.arc = !dock; }
+      const turned = dock ? Math.abs(e) < 0.06 || e * s.side < 0 : Math.abs(e) < 0.15 || e * s.side < 0;
+      const done = s.went >= max + (dock ? 3 : 0) || (s.went >= min && turned);
+      if (done || s.stuck > 0.8) { s.t = s.dur; this.v = 0; return 0.3; }
+      if (dock && !s.arc) {
+        // where a full-lock turn from here to the docking way would end, and how far that is off the docking line
+        const g = -R * s.side, ex = p.x + g * (Math.cos(h) - Math.cos(dock.h)), ez = p.z + g * (Math.sin(dock.h) - Math.sin(h));
+        const lat = (ex - dock.x) * Math.cos(dock.h) - (ez - dock.z) * Math.sin(dock.h);
+        if (s.went >= straight && (Math.abs(lat) < 0.25 || Math.abs(lat) > s.minLat + 0.05 || s.went >= max)) s.arc = true;
+        s.minLat = Math.min(s.minLat ?? Infinity, Math.abs(lat));
+      }
+      // on full lock once off the truck (a wheel loader's articulated frame, a skid steer's skid: either way a curve,
+      // never a spin on the spot); turning toward a point, the lock eases off as the nose comes round
+      const lock = !s.arc || s.went < straight ? 0 : (dock ? 1 : clamp(Math.abs(e) / 0.5, 0.25, 1)) / R;
+      const v = dt * (S.speed || 1.5) * 0.75 * clamp((s.t || 0) / 0.4 + 0.25, 0.25, 1);
+      const moved = this.moveBy(-v, s.side * v * lock, s, true);
+      if (Math.abs(moved) < v * 0.2) s.stuck += dt; else { s.stuck = 0; s.went += Math.abs(moved); }
+      return 0.5;
+    } };
   }
 
   dumpStep(truck) {
