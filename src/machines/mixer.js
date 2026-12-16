@@ -174,7 +174,7 @@ export class MixerTruck extends TruckBase {
       for (let k = 0; k < 4; k++) {
         const x = (k % 2 ? -1 : 1) * LEGS.out1, z = LEGS.z[k >> 1];
         const wx = e[0] * x + e[8] * z + e[12], wy = e[1] * x + e[9] * z + e[13], wz = e[2] * x + e[10] * z + e[14];
-        const rel = sand.inside(wx, wz) ? sand.heightAt(wx, wz) - wy : 0;
+        const rel = sand.heightAt(wx, wz) - wy;   // heightAt reads the far ground too, outside the sim window
         this.footY[k] = clamp(LEGS.y - rel, 0.15, 1.4);
       }
     }

@@ -21,6 +21,10 @@
 //   ride.gp, ride.gr            the slope of the ground itself (not capped, no body lean), for grip and speed
 //   ride.tune(freq, damp)       softer or stiffer springs
 const TILT_P = 0.5, TILT_R = 0.36;
+const KEEP_OUT = 0.08, LAG = 0.06;   // row 67: the most an end or a corner of the body may dip into the ground as it rocks (a full load squats it 0.05)
+// (row 67: at rest the underside may touch the ground this much before the body tips or lifts: a whisker of touch is
+// no clip, and moving the body for it changed how trucks climb, the cr_feller log truck)
+const TOUCH = 0.06;
 
 export class Ride {
   constructor(halfL, halfW, { samples = 5, freq = 2.4, damp = 0.38, pts = null } = {}) {
@@ -36,6 +40,7 @@ export class Ride {
     this.oy = 0; this.op = 0; this.or = 0; this.lean = 0; this.maxP = TILT_P; this.maxR = TILT_R;
     this.gp = 0; this.gr = 0;
     this.g = new Float32Array(samples * 2);
+    this.under = null; this.ug = null; this.uNeed = 0;
     // where the wheels meet the ground [l, side, give, ...]: not part of the fitted plane, but the body is lifted so none
     // goes further into the ground than its springs give (a crest between the axles, a pile under the last one)
     this.pts = pts && pts.length ? Float32Array.from(pts) : null;
@@ -70,6 +75,76 @@ export class Ride {
     const tp = cp + this.op, tr = cr * (1 + this.lean) + this.or;
     this.tp = tp > this.maxP ? this.maxP : tp < -this.maxP ? -this.maxP : tp;
     this.tr = tr > this.maxR ? this.maxR : tr < -this.maxR ? -this.maxR : tr;
+    if (this.under) this.clear(ground, x, z, fx, fz, rx, rz);
+  }
+
+  // Row 67: the body's underside beyond its feet (a loader's counterweight, a truck's bumpers and tyre edges, a
+  // dozer's rear) must not go into the ground. Each point of this.under (l, side, h: forward, to its side, height of
+  // the underside above the feet) that the ground comes over tips the body about the far end of its feet (it rests on
+  // that overhang, the way a real machine bellies out on a bank), within the tilt caps; whatever is left lifts it.
+  clear(ground, x, z, fx, fz, rx, rz) {
+    const U = this.under, n = U.length / 3, G = this.ug;
+    for (let i = 0, k = 0; i < n; i++, k += 3) G[i] = ground(x + fx * U[k] + rx * U[k + 1], z + fz * U[k] + rz * U[k + 1]);
+    const worst = () => {
+      const sp = Math.sin(this.tp), cp = Math.cos(this.tp), sr = Math.sin(this.tr), cr = Math.cos(this.tr);
+      let w = 0, wi = -1;
+      for (let i = 0, k = 0; i < n; i++, k += 3) {
+        const need = G[i] - (this.ty + U[k + 2] * cr * cp + U[k + 1] * sr * cp - U[k] * sp) - TOUCH;
+        if (need > w) { w = need; wi = i; }
+      }
+      this.uNeed = w; return wi;
+    };
+    let wi = worst();
+    if (wi < 0) return;
+    // tip (pitch) about the far end of the feet when the worst point overhangs them
+    const l = U[wi * 3];
+    if (Math.abs(l) > this.halfL + 0.05) {
+      const lp = l > 0 ? -this.halfL : this.halfL;
+      let np = Math.asin(Math.max(-0.99, Math.min(0.99, Math.sin(this.tp) - this.uNeed / (l - lp))));
+      np = np > this.maxP ? this.maxP : np < -this.maxP ? -this.maxP : np;
+      this.ty += lp * (Math.sin(np) - Math.sin(this.tp));
+      this.tp = np;
+      wi = worst();
+      if (wi < 0) return;
+    }
+    // roll about the far side of the feet
+    const s2 = U[wi * 3 + 1];
+    if (Math.abs(s2) > this.halfW + 0.05) {
+      const sp = s2 > 0 ? -this.halfW : this.halfW;
+      let nr = Math.asin(Math.max(-0.99, Math.min(0.99, Math.sin(this.tr) + this.uNeed / (s2 - sp))));
+      nr = nr > this.maxR ? this.maxR : nr < -this.maxR ? -this.maxR : nr;
+      this.ty -= sp * (Math.sin(nr) - Math.sin(this.tr));
+      this.tr = nr;
+      wi = worst();
+      if (wi < 0) return;
+    }
+    this.ty += this.uNeed;
+  }
+
+  // the underside points from a body's grid (hull.js gridOf: columns from lo to hi in the body's own frame, x to its
+  // side, z forward): the lowest underside in each half-metre bin round its outline, where that bin reaches past the
+  // feet (the feet already rest on the ground). Parts at or below the feet's bottom count as at it (tyres sink a
+  // little into sand on purpose).
+  setUnder(g, bin = 0.5, top = 1.4) {
+    const pts = [];
+    if (g) {
+      const { x0, z0, nx, nz, cell, lo } = g;
+      const bx = Math.max(1, Math.round(nx * cell / bin)), bz = Math.max(1, Math.round(nz * cell / bin));
+      for (let bj = 0; bj < bz; bj++) for (let bi = 0; bi < bx; bi++) {
+        if (bi > 0 && bi < bx - 1 && bj > 0 && bj < bz - 1) continue;
+        const i0 = Math.floor(bi * nx / bx), i1 = Math.floor((bi + 1) * nx / bx), j0 = Math.floor(bj * nz / bz), j1 = Math.floor((bj + 1) * nz / bz);
+        let m = Infinity;
+        for (let j = j0; j < j1; j++) for (let i = i0; i < i1; i++) { const v = lo[j * nx + i]; if (v < m) m = v; }
+        if (!(m < top)) continue;
+        const side = bi === 0 ? x0 + cell * 0.5 : bi === bx - 1 ? x0 + (nx - 0.5) * cell : x0 + (i0 + i1) * 0.5 * cell;
+        const l = bj === 0 ? z0 + cell * 0.5 : bj === bz - 1 ? z0 + (nz - 0.5) * cell : z0 + (j0 + j1) * 0.5 * cell;
+        if (Math.abs(l) <= this.halfL + 0.05 && Math.abs(side) <= this.halfW + 0.05) continue;
+        pts.push(l, side, Math.max(0, m));
+      }
+    }
+    this.under = pts.length ? new Float32Array(pts) : null;
+    this.ug = new Float32Array(pts.length / 3);
+    this.uNeed = 0;
   }
 
   tune(freq, damp) { this.w = 2 * Math.PI * freq; this.z = damp; }
@@ -90,6 +165,22 @@ export class Ride {
     }
     // never sink into the sand by more than a whisker on the way down
     if (this.y < this.ty - 0.06) { this.y = this.ty - 0.06; if (this.vy < 0) this.vy *= -0.3; }
+    // row 67: nor rock or pitch so far on the springs (a knock, a bucketful dropped in the bed) that an end or a corner
+    // of the body goes into the ground it last aimed over: the body rides up over it instead (the feet and wheels: below)
+    if (this.under) {
+      // (the springs may lag the ground's own tilt only a little: on a steep climb a lagging nose drives the blade or
+      // bucket into the slope ahead)
+      const ep = this.pitch - this.tp, er = this.roll - this.tr;
+      if (ep > LAG) { this.pitch = this.tp + LAG; if (this.vp > 0) this.vp = 0; } else if (ep < -LAG) { this.pitch = this.tp - LAG; if (this.vp < 0) this.vp = 0; }
+      if (er > LAG) { this.roll = this.tr + LAG; if (this.vr > 0) this.vr = 0; } else if (er < -LAG) { this.roll = this.tr - LAG; if (this.vr < 0) this.vr = 0; }
+      const U = this.under, G = this.ug, sp = Math.sin(this.pitch), cp = Math.cos(this.pitch), sr = Math.sin(this.roll), cr = Math.cos(this.roll);
+      let w = 0;
+      for (let i = 0, k = 0; i < G.length; i++, k += 3) {
+        const d = G[i] - (this.y + U[k + 2] * cr * cp + U[k + 1] * sr * cp - U[k] * sp);
+        if (d > w) w = d;
+      }
+      if (w > KEEP_OUT) { this.y += w - KEEP_OUT; if (this.vy < 0) this.vy = 0; }
+    }
     // nor tip a corner into it while the body swings to a new tilt (it stopped on a slope, sand piled under one end):
     // the body rides up over the high corner and keeps swinging from there
     const tb = -Math.tan(this.pitch), tc = Math.tan(this.roll), { ls, halfW, g } = this;

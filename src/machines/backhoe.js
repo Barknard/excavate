@@ -7,6 +7,7 @@ import { BK, CB, DK, LR, Ram, ST, Y, YD, axle, box, cab, clamp, cyl, ease, gridI
 import { loaderBucket } from './loaderbase.js';
 import { partLocal } from '../grains.js';
 import { anyNear, boxPoints, liftFor } from '../hull.js';
+import { groundLift } from '../tooldepth.js';
 import { truckComing } from '../team.js';
 import { setUnloadSpot, unloadSpotOf } from '../teamup.js';
 
@@ -14,6 +15,7 @@ import { setUnloadSpot, unloadSpotOf } from '../teamup.js';
 //                                                    Backhoe loader
 // ======================================================================================================================
 const BH = { SW: [0, 0.92, -1.62], P0z: 0.2, P0y: 0.15, L1: 1.6, L2: 1.2 };
+const SWING_MAX = 1.45;   // how far the swing turns either side of straight back (rad, about 83 degrees)
 const BH_TEETH = new THREE.Vector3(0, -0.09, 0.6), BH_CUT = new THREE.Vector3(0, -0.03, 0.34);
 const BH_LOAD = new THREE.Vector3(0, 0.08, 0.27);   // the middle of the load in the bucket (bucket frame)
 // a bite fills the bucket over about this long of its drag, a share of it thrown up into the bucket as grains
@@ -188,6 +190,8 @@ export class Backhoe extends Machine {
   }
   setArm() {
     const p = this.pose;
+    // (the swing turns a little short of square to either side: further, its casting meets the machine's back; row 66)
+    p.swing = clamp(p.swing, -SWING_MAX, SWING_MAX);
     this.swing.rotation.y = Math.PI + p.swing;
     const [a1, s] = this.solveArm(p.r, p.y);
     this.hboom.rotation.x = -a1;
@@ -214,7 +218,7 @@ export class Backhoe extends Machine {
       for (let k = 0; k < 2; k++) {
         const x = (k ? -1 : 1) * 1.03, z = -1.35;
         const wx = e[0] * x + e[8] * z + e[12], wy = e[1] * x + e[9] * z + e[13], wz = e[2] * x + e[10] * z + e[14];
-        const rel = sand.inside(wx, wz) ? sand.heightAt(wx, wz) - wy : 0;
+        const rel = sand.heightAt(wx, wz) - wy;
         const want = clamp(0.5 + rel * 1.3, 0.08, 1.05);
         sf[k] += (want - sf[k]) * Math.min(1, (this.dt || 1 / 60) * 6);
       }
@@ -269,6 +273,13 @@ export class Backhoe extends Machine {
       if (t.r !== undefined) p.r = lerp(f.r, t.r, e);
       if (t.y !== undefined) p.y = lerp(f.y, t.y, e);
       if (t.th !== undefined) p.th = lerp(f.th, t.th, e);
+      // row 67: no arm move (reaching out, dropping in, lifting clear, swinging over a heap) takes the bucket deeper
+      // into the ground than a cut: it rides up over what is in the way
+      if (this.sand) {
+        this.applyArm(); this.root.updateMatrixWorld(true);
+        const lift = groundLift(this.sand, this.hbucket, this._gPts || (this._gPts = boxPoints(this.hbucket, new Set(), 1)), 0.3);
+        if (lift > 0.005) p.y += lift;
+      }
       this.work = 0.7;
       return (during && during.call(this, k, dt, s)) || 0.6;
     } };
@@ -360,6 +371,15 @@ export class Backhoe extends Machine {
           const rest = got - up;
           if (rest > 0) { this.loadMoist = (this.loadMoist * this.load + m * rest) / (this.load + rest); loadKind(this, km, rest); this.load += rest; }
           if (Math.random() < 0.3) this.particles.spray(this.hbucket.localToWorld(this.t3.copy(BH_TEETH)), 2, km);
+        }
+        // row 67: what the teeth could not take is not dragged through: the bucket rides up over it, no deeper in the
+        // ground than a cut
+        for (let q = 0; q < 2; q++) {
+          const pts = this._gPts || (this._gPts = boxPoints(this.hbucket, new Set(), 1));
+          this.hbucket.updateMatrixWorld(true);
+          const lift = groundLift(this.sand, this.hbucket, pts, 0.25);
+          if (lift <= 0.005) break;
+          p.y += lift; this.applyArm(); this.root.updateMatrixWorld(true);
         }
         this.work = 1;
         return 1;

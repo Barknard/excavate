@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import * as FD from '../fleetdetail.js';
 import { trackSag, sagAt, SAG_N } from '../ride.js';
 import { Machine, _w } from './machine.js';
+import { boxPoints } from '../hull.js';
+import { groundLift } from '../tooldepth.js';
 import { backToLane, laneStep, sweepLanes } from '../lanework.js';
 import { BK, CB, DK, LR, Ram, ST, TAU, TEMPLATES, Y, YD, box, cab, clamp, cyl, ease, lamp, lampMarker, tailLamps, lerp, marker, mats, pin, precleaner, profile, rails, rbox, sphere, stack, tube, HEFT } from './kit.js';
 
@@ -68,15 +70,16 @@ export class Bulldozer extends Machine {
     b.addT(box(0.9, 0.13, 0.02), m.hazard, 0, 0.88, -1.39);
     for (const sx of [-1, 1]) b.add(box(0.12, 0.08, 0.03), LR, sx * 0.38, 1.04, -1.39, 0, 0, 0, false);
     tailLamps(b, root, 0.38, 1.04, -1.405, 0.12, 0.08, 'in');                       // brake and reverse lights (lights.js)
-    // rear ripper: brackets, arms, beam and three shanks
+    // rear ripper: brackets, arms, beam and three shanks, carried raised (tips clear of the ground: it only rips when
+    // lowered, and this one never is)
     for (const sx of [-1, 1]) {
       b.add(box(0.12, 0.32, 0.26), DK, sx * 0.35, 0.55, -1.3);
       b.add(box(0.1, 0.1, 0.55), Y, sx * 0.35, 0.47, -1.55, 0.45, 0, 0);
     }
     b.add(rbox(0.95, 0.16, 0.18, 0.04), Y, 0, 0.36, -1.8);
     for (const x of [-0.35, 0, 0.35]) {
-      b.add(box(0.08, 0.5, 0.12), DK, x, 0.16, -1.84, -0.15, 0, 0);
-      b.add(cyl(0.05, 0.14, 6, 0.012).rotateX(-2.4), ST, x, -0.08, -1.8);
+      b.add(box(0.08, 0.5, 0.12), DK, x, 0.44, -1.84, -0.15, 0, 0);
+      b.add(cyl(0.05, 0.14, 6, 0.012).rotateX(-2.4), ST, x, 0.2, -1.8);
     }
     FD.dozerBody(b);
     b.build(root);
@@ -210,8 +213,21 @@ export class Bulldozer extends Machine {
   }
 
   applyBlade() {
-    const a = -(this.bladeT ?? 1) * 0.3;
+    let a = -(this.bladeT ?? 1) * 0.3;
     this.blade.rotation.x = a;
+    // row 67: the blade never goes deeper in the ground than a cut (into a heap's face or up a bank it rises over it,
+    // up to twice its raised height). Lowered to push, it cuts where the pass says (pushTool).
+    if (this.sand && (this.bladeT ?? 1) > 0.5) {
+      const pts = this._gPts || (this._gPts = boxPoints(this.blade, new Set(), 1));
+      const arm = Math.hypot(DZ.BLADE_Z - DZ.PIV[2], DZ.PIV[1]) || 1.5;
+      for (let k = 0; k < 4 && a > -0.65; k++) {
+        this.blade.updateMatrixWorld(true);
+        const lift = groundLift(this.sand, this.blade, pts, 0.25);
+        if (lift <= 0.001) break;
+        a = Math.max(-0.65, a - clamp(lift / arm, 0.01, 0.2));
+        this.blade.rotation.x = a;
+      }
+    }
     // ram rod end on the blade's back, in the model frame
     const by = -DZ.PIV[1], bz = DZ.BLADE_Z - DZ.PIV[2];
     const ly = by + 0.62, lz = bz - 0.15;

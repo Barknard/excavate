@@ -65,10 +65,11 @@ export class Snowplow extends TruckBase {
     sp.add(cyl(0.04, 0.1, 8), ST, 0, 0.06, 0);
     sp.build(spin, { thickness: 0.012 });
     root.add(spin);
-    // the plow: a push frame that lifts, with the curved blade turning on it
+    // the plow: a push frame that lifts, with the curved blade turning on it (its arms start just ahead of the bumper,
+    // so lifting does not run them up into the truck's front; row 66)
     const plow = new THREE.Group(); plow.name = 'plow';
     const pf = new CB();
-    for (const sx of [-1, 1]) pf.add(tube([[sx * 0.42, 0.5, 2.2], [sx * 0.3, 0.44, 2.42], [sx * 0.1, 0.4, SP.PZ - 0.12]], 0.045), DK);
+    for (const sx of [-1, 1]) pf.add(tube([[sx * 0.42, 0.5, 2.34], [sx * 0.3, 0.44, 2.46], [sx * 0.1, 0.4, SP.PZ - 0.12]], 0.045), DK);
     pf.add(rbox(0.5, 0.12, 0.2, 0.03), DK, 0, 0.4, SP.PZ - 0.12);
     pf.add(box(0.12, 0.55, 0.12), DK, 0, 0.72, 2.42);                              // lift mast
     pf.add(pin(0.04, 0.2), ST, 0, 0.98, 2.42);
