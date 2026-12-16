@@ -462,13 +462,18 @@ ${DAMP_KNOTS.slice(1).map((v, j) => `  ${j ? 'else ' : ''}if (m < ${kn[j + 1]}) 
     sp.c0.fill(n); sp.c1.fill(-1); sp.r0.fill(n); sp.r1.fill(-1); sp.w0.fill(n); sp.w1.fill(-1);
     let anyWater = false, anySand = false;
     const wetNow = s.waterTotal > 0 || s.waterOn;
+    const did = this.didB || (this.didB = new Uint8Array(nb * nb));
     for (let bj = 0; bj < nb; bj++) for (let bi = 0; bi < nb; bi++) {
       const b = bj * nb + bi;
       if (!s.dirty[b] && !force) continue;
       s.dirty[b] = 0;
       anySand = true;
+      if (this.gmat2) did[b] = 1;
       if (this.sandBlock(b, bi, bj, sp)) anyWater = true;
     }
+    // the dent measure for the elevation lines (roughFrom) reaches three cells round each changed block: worked out
+    // once for each run of changed blocks along a row of blocks (side by side they share most of it), not block by block
+    if (anySand && this.gmat2) this.roughRuns(did, sp);
     // the water layer only goes up while there is water to draw; rows changed while it was all dry go up when water
     // comes back (digging in a dry sandbox sends the sand alone)
     const wet = anyWater || wetNow || this.water.visible;
@@ -559,15 +564,27 @@ ${DAMP_KNOTS.slice(1).map((v, j) => `  ${j ? 'else ' : ''}if (m < ${kn[j + 1]}) 
       if (wk > 0.004) bw = 1;
     }
     if (this.wB[b] !== bw) { this.wB[b] = bw; this.wBChanged = true; }
-    // the dent measure for the elevation lines (roughFrom) reaches three cells round the block
-    if (g2) {
-      const J0 = Math.max(0, bj * B - M), J1 = Math.min(n - 1, (bj + 1) * B + M - 1);
-      const I0 = Math.max(0, bi * B - M), I1 = Math.min(n - 1, (bi + 1) * B + M - 1);
-      bendField(h, n, I0 - 1, I1 + 1, J0 - 1, J1 + 1, bend);
-      for (let j = J0; j <= J1; j++) for (let i = I0, k = j * n + I0; i <= I1; i++, k++) g2[k * 4] = roughFrom(bend, n, i, j);
-      if (I0 < sp.r0[bj]) sp.r0[bj] = I0; if (I1 > sp.r1[bj]) sp.r1[bj] = I1;
-    }
     return bw;
+  }
+
+  // the dent measure (roughFrom, into gmat2's first byte) three cells round each run of changed blocks (did: the blocks
+  // sandBlock just did; cleared here) along each row of blocks
+  roughRuns(did, sp) {
+    const s = this.sand, n = s.n, nb = s.nb, B = BLOCK, M = ROUGH_REACH, h = s.h, bend = this.bend, g2 = this.gmat2.array;
+    for (let bj = 0; bj < nb; bj++) {
+      const J0 = Math.max(0, bj * B - M), J1 = Math.min(n - 1, (bj + 1) * B + M - 1);
+      for (let bi = 0; bi < nb; bi++) {
+        if (!did[bj * nb + bi]) continue;
+        let be = bi;
+        while (be + 1 < nb && did[bj * nb + be + 1]) be++;
+        for (let q = bi; q <= be; q++) did[bj * nb + q] = 0;
+        const I0 = Math.max(0, bi * B - M), I1 = Math.min(n - 1, (be + 1) * B + M - 1);
+        bendField(h, n, I0 - 1, I1 + 1, J0 - 1, J1 + 1, bend);
+        for (let j = J0; j <= J1; j++) for (let i = I0, k = j * n + I0; i <= I1; i++, k++) g2[k * 4] = roughFrom(bend, n, i, j);
+        if (I0 < sp.r0[bj]) sp.r0[bj] = I0; if (I1 > sp.r1[bj]) sp.r1[bj] = I1;
+        bi = be;
+      }
+    }
   }
 
   // update() for one block whose water alone moved: the water layer over unchanged sand. Returns whether any water

@@ -1389,6 +1389,22 @@ export class Sand {
     const iLast = bi < nb - 1 && inR[b + 1] ? iE : iE - 1;
     const jLast = bj < nb - 1 && inR[b + nb] ? jE : jE - 1;
     for (let j = jS; j < jE; j++) {
+      // a dry row (and dry under it, and at its far end): every edge rests, so only the zeros and 2b (as below)
+      let dry = true;
+      { const r = j * n, e = r + iE + (iLast === iE ? 1 : 0);
+        for (let k = r + iS; k < e; k++) if (w[k] >= W_DRY) { dry = false; break; }
+        if (dry && j < jLast) for (let k = r + n + iS, e2 = r + n + iE; k < e2; k++) if (w[k] >= W_DRY) { dry = false; break; } }
+      if (dry) {
+        for (let i = iS, k = j * n + iS; i < iE; i++, k++) {
+          ux[k] = 0; fx[k] = 0; uz[k] = 0; fz[k] = 0;
+          let o = 0, f;
+          if (i > 0) { f = fx[k - 1]; if (f < 0) o -= f; }
+          if (j > 0) { f = fz[k - n]; if (f < 0) o -= f; }
+          const wk = w[k];
+          sc[k] = o > wk ? wk / o : 1;
+        }
+        continue;
+      }
       let mkc = -1;   // the lumps under the next cell, worked out already for the edge to it
       for (let i = iS, k = j * n + iS; i < iE; i++, k++) {
         const wk = w[k], hk = h[k], sk = hk + wk;
@@ -1415,7 +1431,8 @@ export class Sand {
             const d = (u > 0 ? sk : s2) - bed;
             if (d <= W_FILM) { u = 0; fx[k] = 0; }
             else {
-              u /= 1 + lin + rest / (1 + u * u * W_REST_IU2) + (fric * (u < 0 ? -u : u) + visc) / (d + 0.004) + (d < W_STICK_D ? thin * (W_STICK_D - d) : 0);
+              { const a = 1 + u * u * W_REST_IU2, c = d + 0.004;   // (the drags over one division: u / (K + rest / a + F / c))
+                u = u * a * c / ((1 + lin + (d < W_STICK_D ? thin * (W_STICK_D - d) : 0)) * a * c + rest * c + (fric * (u < 0 ? -u : u) + visc) * a); }
               if (u > umax) u = umax; else if (u < -umax) u = -umax;
               fx[k] = u * (d < W_DCAP ? d : W_DCAP) * cf;
             }
@@ -1438,7 +1455,8 @@ export class Sand {
             const d = (u > 0 ? sk : s2) - bed;
             if (d <= W_FILM) { u = 0; fz[k] = 0; }
             else {
-              u /= 1 + lin + rest / (1 + u * u * W_REST_IU2) + (fric * (u < 0 ? -u : u) + visc) / (d + 0.004) + (d < W_STICK_D ? thin * (W_STICK_D - d) : 0);
+              { const a = 1 + u * u * W_REST_IU2, c = d + 0.004;   // (the drags over one division: u / (K + rest / a + F / c))
+                u = u * a * c / ((1 + lin + (d < W_STICK_D ? thin * (W_STICK_D - d) : 0)) * a * c + rest * c + (fric * (u < 0 ? -u : u) + visc) * a); }
               if (u > umax) u = umax; else if (u < -umax) u = -umax;
               fz[k] = u * (d < W_DCAP ? d : W_DCAP) * cf;
             }
