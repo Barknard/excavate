@@ -246,7 +246,13 @@ ${DAMP_KNOTS.slice(1).map((v, j) => `  ${j ? 'else ' : ''}if (m < ${kn[j + 1]}) 
     const wpos = new Float32Array(N * 3), wdep = new Float32Array(N);
     wpos.set(pos);
     const wgeo = new THREE.BufferGeometry();
-    wgeo.setIndex(new THREE.BufferAttribute(idx, 1));
+    // (perf pass) the water draws only the blocks that hold water and the ring round them: its own index, rebuilt from the
+    // full grid's when a block goes wet or dry, so a dry sandbox sends no water triangles at all (it sent all 522k)
+    this.qidx = idx;
+    this.widx = new THREE.BufferAttribute(new Uint32Array(idx.length), 1).setUsage(THREE.DynamicDrawUsage);
+    wgeo.setIndex(this.widx);
+    wgeo.setDrawRange(0, 0);
+    this.wB = new Uint8Array(sand.nb * sand.nb); this.wBOn = new Uint8Array(sand.nb * sand.nb); this.wBChanged = true;
     this.wpos = new THREE.BufferAttribute(wpos, 3).setUsage(THREE.DynamicDrawUsage);
     this.wdep = new THREE.BufferAttribute(wdep, 1).setUsage(THREE.DynamicDrawUsage);
     // flow velocity of the water at each vertex (world units per second), so the surface can show the current
@@ -461,6 +467,7 @@ ${DAMP_KNOTS.slice(1).map((v, j) => `  ${j ? 'else ' : ''}if (m < ${kn[j + 1]}) 
       const j0 = Math.max(0, bj * B - 1), j1 = Math.min(n - 1, (bj + 1) * B);
       const i0 = Math.max(0, bi * B - 1), i1 = Math.min(n - 1, (bi + 1) * B);
       if (i0 < sp.c0[bj]) sp.c0[bj] = i0; if (i1 > sp.c1[bj]) sp.c1[bj] = i1;
+      let bw = 0;   // any water drawn in this block or the cells round it (the water's index, see wetIndex)
       for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
         const k = j * n + i;
         const hk = h[k];
@@ -488,8 +495,9 @@ ${DAMP_KNOTS.slice(1).map((v, j) => `  ${j ? 'else ' : ''}if (m < ${kn[j + 1]}) 
         wdep[k] = wk;
         if (wk <= 0.004) this.shoreVertex(k, i, j);
         if (vx) { wflow[k * 2] = vx[k] * WATER_PACE; wflow[k * 2 + 1] = vz[k] * WATER_PACE; }
-        if (wk > 0.004) anyWater = true;
+        if (wk > 0.004) { anyWater = true; bw = 1; }
       }
+      if (this.wB[b] !== bw) { this.wB[b] = bw; this.wBChanged = true; }
       // the dent measure for the elevation lines (roughFrom) reaches three cells round the block
       if (g2) {
         const J0 = Math.max(0, bj * B - M), J1 = Math.min(n - 1, (bj + 1) * B + M - 1);
@@ -527,14 +535,16 @@ ${DAMP_KNOTS.slice(1).map((v, j) => `  ${j ? 'else ' : ''}if (m < ${kn[j + 1]}) 
       const j0 = Math.max(0, bj * B - 1), j1 = Math.min(n - 1, (bj + 1) * B);
       const i0 = Math.max(0, bi * B - 1), i1 = Math.min(n - 1, (bi + 1) * B);
       if (i0 < sp.w0[bj]) sp.w0[bj] = i0; if (i1 > sp.w1[bj]) sp.w1[bj] = i1;
+      let bw = 0;
       for (let j = j0; j <= j1; j++) for (let i = i0, k = j * n + i0; i <= i1; i++, k++) {
         const wk = w[k];
         wpos[k * 3 + 1] = wk > 0.004 ? h[k] + wk : h[k] - 0.03;
         wdep[k] = wk;
         if (wk <= 0.004) this.shoreVertex(k, i, j);
         wflow[k * 2] = vx[k] * WATER_PACE; wflow[k * 2 + 1] = vz[k] * WATER_PACE;
-        if (wk > 0.004) anyWater = true;
+        if (wk > 0.004) { anyWater = true; bw = 1; }
       }
+      if (this.wB[b] !== bw) { this.wB[b] = bw; this.wBChanged = true; }
     }
     if (wAny) {
       for (let bj = 0; bj < nb; bj++) if (sp.w1[bj] >= sp.w0[bj]) this.queueRows(waterArrs, Math.max(0, bj * B - 1), Math.min(n - 1, (bj + 1) * B), sp.w0[bj], sp.w1[bj]);
@@ -550,7 +560,36 @@ ${DAMP_KNOTS.slice(1).map((v, j) => `  ${j ? 'else ' : ''}if (m < ${kn[j + 1]}) 
       this.water.visible = false;
     }
     if (s.waterOn || s.waterTotal > 0) this.water.visible = true;
+    if (this.wBChanged) this.wetIndex();
     return anySand || wAny;
+  }
+
+  // the water's index: the full grid's quads for every block that holds water or touches one that does (a block's flag
+  // also counts the cells round it, so water just over its edge and the shore lifted beside it are always covered)
+  wetIndex() {
+    this.wBChanged = false;
+    const s = this.sand, n = s.n, nb = s.nb, B = BLOCK, q = n - 1, wB = this.wB, on = this.wBOn, src = this.qidx, dst = this.widx.array;
+    let same = true;
+    for (let bj = 0; bj < nb; bj++) for (let bi = 0; bi < nb; bi++) {
+      let v = 0;
+      for (let y = bj > 0 ? bj - 1 : 0, y1 = bj < nb - 1 ? bj + 1 : bj; y <= y1 && !v; y++)
+        for (let x = bi > 0 ? bi - 1 : 0, x1 = bi < nb - 1 ? bi + 1 : bi; x <= x1; x++) if (wB[y * nb + x]) { v = 1; break; }
+      const b = bj * nb + bi;
+      if (on[b] !== v) { on[b] = v; same = false; }
+    }
+    if (same) return;
+    let o = 0;
+    for (let bj = 0; bj < nb; bj++) {
+      const r0 = bj * B, r1 = Math.min(q, r0 + B);
+      for (let bi = 0; bi < nb; bi++) {
+        if (!on[bj * nb + bi]) continue;
+        const c0 = bi * B, c1 = Math.min(q, c0 + B);
+        if (c1 <= c0) continue;
+        for (let r = r0; r < r1; r++) { const a = (r * q + c0) * 6, e = (r * q + c1) * 6; dst.set(src.subarray(a, e), o); o += e - a; }
+      }
+    }
+    this.widx.clearUpdateRanges(); this.widx.addUpdateRange(0, o); this.widx.needsUpdate = true;
+    this.water.geometry.setDrawRange(0, o);
   }
 
   // queue rows r0..r1 of the given attributes for the GPU: just columns i0..i1 of each row (a shovel dab sends a few
