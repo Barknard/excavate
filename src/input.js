@@ -337,7 +337,7 @@ export class Input {
     p.mode = this.tool;
     if (p.mode === 'push') { if (w) this.reach(w); this.handPress(p, w && this.onMap(w) ? w : null); this.checkCornerHold(); return; }
     const sandTool = p.mode === 'shovel' || p.mode === 'bucket' || p.mode === 'water';
-    if (sandTool && w && this.onMap(w) && this.preserveApi()) p.cur = this.reach(w) ? w : null;   // the preserve slides its window over now, or says wait
+    if (sandTool && w && this.onMap(w)) p.cur = this.reach(w) ? w : null;   // the preserve slides its window over now, or says wait
     if (!p.cur) {
       if (sandTool && w && this.onMap(w)) this.waitFor(p, w);
       else if (sandTool && w && this.preserveApi()) this.drop('off-map', p.mode, w);
