@@ -357,12 +357,16 @@ export function* routeSearch(m, goal, opts = {}) {
 // Machines on the move are left out: they will have moved on, and the local search and give-way deal with them.
 // groundRoute(m, x, z) -> [{ x, z }] the legs' ends (the last is the goal), or null when the way is straight enough
 // to just drive (no leg needed) or no way was found. legSteps(m, x, z, base) turns it into drive steps.
-const GRID = 1, SLOPE_W = 0.62, SLOPE_T = 1.05, WADE_W = 0.32, WADE_T = 0.6, MIN_LEG = 6;
+const GRID = 1, WIDE_MARGIN = 30, SLOPE_W = 0.62, SLOPE_T = 1.05, WADE_W = 0.32, WADE_T = 0.6, MIN_LEG = 6;
 export const routeStats = { plans: 0, legs: 0, straight: 0, none: 0, ms: 0 };
 export function groundRoute(m, gx, gz, opt = {}) {
   const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
   routeStats.plans++;
-  const out = searchGround(m, gx, gz, opt);
+  let out = searchGround(m, gx, gz, opt);
+  // no way inside the usual box round start and goal (a long ridge, a river): look again over a much wider box, on
+  // two-metre squares to keep the work down, so the way round its end is found instead of the machine nosing along
+  // the near side of it (drivecheck mixed: stuck 103 s to 16 s, on mud 226 s to 42 s)
+  if (out === null && opt.margin === undefined) { out = searchGround(m, gx, gz, { ...opt, margin: WIDE_MARGIN, coarse: true }); if (out) routeStats.wide = (routeStats.wide || 0) + 1; }
   routeStats.ms += (typeof performance !== 'undefined' ? performance.now() : 0) - t0;
   if (out === null) routeStats.none++; else if (out.length <= 1) routeStats.straight++; else routeStats.legs += out.length - 1;
   return out && out.length > 1 ? out : null;
@@ -372,7 +376,7 @@ function searchGround(m, gx, gz, opt) {
   const dist = Math.hypot(gx - p.x, gz - p.z);
   if (!s || dist < MIN_LEG) return [];
   // a long trip across the preserve is planned on two-metre squares (the same work as a short one on one-metre ones)
-  const GR = dist > 70 ? GRID * 2 : GRID;
+  const GR = dist > 70 || opt.coarse ? GRID * 2 : GRID;
   const wheel = m.spec.steer === 'wheel';
   // the world lane's terrain query (ground.js, row 70) knows the ground beyond the sim window too, the tracks and
   // the trees; without it (a test's bare sim) the costs below come from the sim and the foreman
