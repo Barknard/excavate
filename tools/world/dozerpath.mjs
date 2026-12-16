@@ -44,7 +44,7 @@ function pass(cutUnder, painted) {
   // the blade's middle runs up the lane; its cut: as bulldozer.js pushTool (the ground across the blade at the start)
   let g = 0; for (let q = 0; q < 5; q++) g += s.heightAt(x0 + (-1 + q * 0.5) * (HALF - 0.12), z0 - 0.2);
   const g0 = g / 5, cut = painted != null ? Math.max(BASE - painted, g0 - 0.4) : g0 - cutUnder;
-  const st = {}, B = {};
+  const st = { band: 1.3 }, B = {};   // (as bulldozer.js: the strip to its tracks)
   const T0 = s.totalSand();
   const v0 = vol(ALL), lane0 = stat(LANE), path0 = stat(PATH), ahead0 = vol(AHEAD), side0 = vol(SIDES), behind0 = vol(BEHIND);
   let got = 0, top = 0, side = 0;
