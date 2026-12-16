@@ -310,13 +310,14 @@ export const TRAY = {
     <path d="M55 33 Q52.5 37 53 39 Q54 40.6 55.5 40.2 Q57 39.5 56.5 37.5 Z" fill="#9fd3f5" stroke-width="1.4"/>
     <path d="M59 42 Q56.5 46 57 48 Q58 49.6 59.5 49.2 Q61 48.5 60.5 46.5 Z" fill="#9fd3f5" stroke-width="1.4"/>`),
 
-  // row 81: a road going away into the distance, its layers showing at the near edge (dirt, clay, gravel, asphalt)
+  // row 81: a road going away into the distance, its layers showing at the near edge (dirt, clay, sand, gravel, asphalt)
   road: wrap(`
-    <path d="M2 58 L22 10 L42 10 L62 58 Z" fill="#9a7350"/>
-    <path d="M7 58 L24.5 12 L39.5 12 L57 58 Z" fill="#b8684a"/>
-    <path d="M12 58 L26.5 13 L37.5 13 L52 58 Z" fill="#a9a9a4"/>
-    <path d="M17 58 L28.5 14 L35.5 14 L47 58 Z" fill="#3c3f44"/>
-    <path d="M32 18 L32 23 M32 29 L32 36 M32 43 L32 53" stroke="${Y}" stroke-width="2.6"/>`),
+    <path d="M1 58 L21.5 10 L42.5 10 L63 58 Z" fill="#9a7350"/>
+    <path d="M5.5 58 L23.5 11.5 L40.5 11.5 L58.5 58 Z" fill="#b8684a"/>
+    <path d="M10 58 L25.5 12.5 L38.5 12.5 L54 58 Z" fill="#e2c48a"/>
+    <path d="M14.5 58 L27.5 13.5 L36.5 13.5 L49.5 58 Z" fill="#a9a9a4"/>
+    <path d="M19 58 L29.5 14.5 L34.5 14.5 L45 58 Z" fill="#3c3f44"/>
+    <path d="M32 18 L32 23 M32 29 L32 36 M32 43 L32 53" stroke="${Y}" stroke-width="2.4"/>`),
 
   reset: wrap(`
     <path d="M48 32 A16 16 0 1 1 41.2 18.9" fill="none" stroke-width="10"/>
