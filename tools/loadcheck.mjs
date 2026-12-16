@@ -48,7 +48,7 @@ const BASE = [
 const MODES = opt('--only', '') ? [opt('--only')] : ['off', 'mpm'];
 const SEEDS = (process.env.SEEDS || '1').split(',').map(Number);
 const SCENES = [];
-for (const mode of MODES) for (const seed of SEEDS) for (const b of BASE) SCENES.push({ ...b, mode, seed });
+for (const mode of MODES) for (const seed of SEEDS) BASE.forEach((b, si) => SCENES.push({ ...b, mode, seed, si }));
 
 // ------------------------------------------------------------------------------------------------- shape maths
 // a heap map: { n, c (cell size), t: Float32Array thickness } on a square grid centred on the holder, heading frame
@@ -133,7 +133,8 @@ if (process.env.LSCENE === undefined) {
 
 // ------------------------------------------------------------------------------------------------- one scene (child)
 const S = SCENES[+process.env.LSCENE];
-let seed = S.seed * 7919 + 13; Math.random = () => { seed = (seed + 0x6d2b79f5) | 0; let r = Math.imul(seed ^ (seed >>> 15), 1 | seed); r = (r + Math.imul(r ^ (r >>> 7), 61 | r)) ^ r; return ((r ^ (r >>> 14)) >>> 0) / 4294967296; };
+let seed = S.seed * 7919 + 13 + S.si * 104729;   // each scene its own dice (else dry and wet sand bucketfuls come out alike)
+ Math.random = () => { seed = (seed + 0x6d2b79f5) | 0; let r = Math.imul(seed ^ (seed >>> 15), 1 | seed); r = (r + Math.imul(r ^ (r >>> 7), 61 | r)) ^ r; return ((r ^ (r >>> 14)) >>> 0) / 4294967296; };
 const RUN = fs.mkdtempSync(path.join(os.tmpdir(), 'excavate-load-'));
 try {
   fs.mkdirSync(path.join(RUN, 'node_modules/three'), { recursive: true });
