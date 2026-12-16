@@ -30,7 +30,7 @@ import * as THREE from 'three';
 import { toonGradient } from './toon.js';
 import { GROUND } from './materials.js';
 
-const _c = new THREE.Color();
+const _c = new THREE.Color(), _hv = new THREE.Vector3();
 let MTL = null, SEEDS = 0;
 const DI = [1, -1, 0, 0, 1, 1, -1, -1], DJ = [0, 0, 1, -1, 1, -1, 1, -1];
 
@@ -77,6 +77,12 @@ export class LoadHeap {
   rnd() { let s = this.rng; s ^= s << 13; s ^= s >>> 17; s ^= s << 5; this.rng = s; return ((s >>> 0) % 100000) / 100000; }
 
   hit(x, z) { this.hx = x; this.hz = z; this.hasHit = true; }
+  // the same from a world point (the particle sand, mpm.js, catching a grain on the steel): where it landed, heap frame
+  hitWorld(X, Y, Z) {
+    const v = this.mesh.worldToLocal(_hv.set(X, Y, Z));
+    const ex = this.w * 0.42;
+    this.hit(Math.max(-ex, Math.min(ex, v.x)), Math.max(this.l * 0.08, Math.min(this.l * 0.92, v.z)));
+  }
 
   // the angle of repose of what lies in a column: its kind's, steeper damp, slumping when soaked
   tanAt(q) { return this.tn[q]; }

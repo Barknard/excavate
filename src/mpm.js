@@ -507,7 +507,11 @@ export class Mpm {
       const ri = this.rc[p];
       if (ri >= 0) {
         const to = this.recv[ri];
-        if (to && this.age[p] > 0.08 && ((to.catchGrain && to.catchGrain(px, py, pz, this.frame)) || (to === this.drv && this.inTool(px, py, pz)))) {   // (the driven machine's bucket: its steel carries what it was thrown, so reaching the steel is caught)
+        let got = to && this.age[p] > 0.08 && to.catchGrain && to.catchGrain(px, py, pz, this.frame);
+        // (the driven machine's bucket: its steel carries what it was thrown, so reaching the steel is caught, and its
+        // heap, row 78, grows where the grain came down)
+        if (!got && to === this.drv && this.age[p] > 0.08 && this.inTool(px, py, pz)) { got = true; const H = to.hheap || to.heap; if (H && H.hitWorld) H.hitWorld(px, py, pz); }
+        if (got) {
           const took = to.takeGrain ? to.takeGrain(this.vol[p], this.moist[p], this.mat[p]) : 0;
           to.incoming = Math.max(0, (to.incoming || 0) - this.vol[p]);
           this.vol[p] -= took; this.rc[p] = -1;
