@@ -51,6 +51,7 @@ await import('./src/main.js');
 const { isFree } = await import('./src/team.js');
 const X = globalThis.excavate;
 const SCENE = process.argv[2], SECS = +process.argv[3];
+const FLIPWHY = new Map();
 let t = 0; const step = () => { t += 1000 / 60; globalThis.__t = t; raf(t); };
 for (let i = 0; i < 120; i++) step();
 
@@ -64,6 +65,17 @@ const per = new Map(ms.map((m) => [m, { on: 0, idle: 0, blocked: 0 }]));
 const last = new Map(ms.map((m) => [m, { x: m.root.position.x, z: m.root.position.z, h: m.heading || 0, load: m.load || 0, tilt: m.tilt || 0, at: 0 }]));
 const F = X.fleet.foreman;
 const DT = 0.25, N = Math.round(SECS / DT), QUIET = 5;
+// driving (the audit for rows 63 and 70): each drive step from its start to its end, how far the machine went against
+// the straight line from where it started to where it ended up; turnarounds (the way it moves flips); a drive step
+// dropped before its end for another (a re-plan); stops of a second or more with a drive to do (give-way, queue, in
+// the way); and time driving against time working
+const D = { drive: 0, len: 0, line: 0, segs: 0, flips: 0, replans: 0, stops: 0, stopT: 0, retarget: 0 };
+const dv = new Map(ms.map((m) => [m, { st: null, x0: 0, z0: 0, len: 0, px: m.root.position.x, pz: m.root.position.z, ux: 0, uz: 0, still: 0, tx: 0, tz: 0, flips: 0, segs: 0, len2: 0, line2: 0 }]));
+const closeSeg = (V, p, done) => {
+  const line = Math.hypot(p.x - V.x0, p.z - V.z0);
+  if (line > 2 && V.len > 2) { D.len += V.len; D.line += line; D.segs++; V.len2 += V.len; V.line2 += line; V.segs++; }
+  if (!done) D.replans++;
+};
 let endT = -1;
 // partners: a digger and the truck it loads, a helper and the machine it helps (they work side by side on purpose)
 const mates = (A, B) => {
@@ -79,6 +91,23 @@ for (let k = 0; k < N; k++) {
     // something happened: it drove or turned a little way, its load changed, or its bed tipped
     if (Math.hypot(p.x - L.x, p.z - L.z) + Math.abs((m.heading || 0) - L.h) * 1.5 > 0.4 || Math.abs((m.load || 0) - L.load) > 1 || Math.abs((m.tilt || 0) - L.tilt) > 0.1) {
       L.x = p.x; L.z = p.z; L.h = m.heading || 0; L.load = m.load || 0; L.tilt = m.tilt || 0; L.at = now;
+    }
+    {
+      const V = dv.get(m), st = m.steps && m.steps[0], drv = st && st.k === 'drive' && !st.hold ? st : null;
+      const mx = p.x - V.px, mz = p.z - V.pz, md = Math.hypot(mx, mz);
+      if (V.st && V.st !== drv) closeSeg(V, p, Math.hypot(p.x - V.tx, p.z - V.tz) < (V.st.tol || 0.6) + 1.2 || !(m.steps || []).some((q) => q.k === 'drive'));
+      if (drv && V.st !== drv) { V.x0 = V.px; V.z0 = V.pz; V.len = 0; V.tx = drv.x; V.tz = drv.z; }
+      if (drv && V.st === drv && Math.hypot(drv.x - V.tx, drv.z - V.tz) > 1) { D.retarget++; V.tx = drv.x; V.tz = drv.z; }
+      V.st = drv;
+      if (drv && on(m)) {
+        D.drive += DT; V.len += md;
+        if (md > 0.15) {
+          if (V.ux * mx + V.uz * mz < -0.5 * md) { D.flips++; V.flips++; { const dd = Math.hypot(drv.x - p.x, drv.z - p.z); const why = drv.rear ? 'rear' : drv.rev ? 'backout' : drv.face !== undefined && dd < 6 ? 'lineup' : drv.giveWay ? 'giveway' : drv.detour ? 'detour' : drv.leg ? 'leg' : dd < 3 ? 'near-goal' : dd < 8 ? 'mid' : 'far'; const key = (m.kind || '?') + ' ' + why; FLIPWHY.set(key, (FLIPWHY.get(key) || 0) + 1); } if (process.env.FLIPS && (m.label || '').includes(process.env.FLIPS)) console.error('flip t=' + now.toFixed(1) + ' ' + m.label + ' at ' + p.x.toFixed(1) + ',' + p.z.toFixed(1) + ' ' + m.state + ' rev=' + !!m.reversing + ' step ' + JSON.stringify(Object.fromEntries(Object.entries(drv).filter(([k, v]) => typeof v !== 'object').map(([k, v]) => [k, typeof v === 'number' ? +v.toFixed(1) : v]))) + ' job ' + (m.job ? m.job.kind : '-') + ' n ' + m.steps.length); }
+          V.ux = mx / md; V.uz = mz / md;
+        }
+        if (md < 0.05) { V.still += DT; if (Math.abs(V.still - 1) < DT / 2) D.stops++; if (V.still >= 1) D.stopT += DT; } else V.still = 0;
+      } else V.still = 0;
+      V.px = p.x; V.pz = p.z;
     }
     if (!on(m)) { L.at = now; continue; }
     live.push(m);
@@ -116,6 +145,10 @@ const out = { scene: SCENE, secs: SECS, idle: pc(S.idle), blocked: pc(S.blocked)
   crowdBy: Object.entries(S.by).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k, v]) => k + ' ' + v.toFixed(0)),
   parts: J.parts.map((p) => p.id + ':' + p.state),
   worst: [...per].filter(([, P]) => P.on).map(([m, P]) => [m.label || m.kind, Math.round((P.idle + P.blocked) / P.on * 100), Math.round(P.blocked / P.on * 100)]).sort((a, b) => b[1] - a[1]).slice(0, 6),
+  flipWhy: Object.fromEntries(FLIPWHY),
+  drive: { share: pc(D.drive), path: D.line ? +(D.len / D.line).toFixed(2) : 0, segs: D.segs, flipsPerMin: +(D.flips / Math.max(1, S.onT / 60)).toFixed(1),
+    replans: D.replans, retargets: D.retarget, stops: D.stops, stopShare: pc(D.stopT),
+    worst: [...dv].filter(([, V]) => V.segs).map(([m, V]) => [(m.label || m.kind), +(V.len2 / V.line2).toFixed(2), V.flips]).sort((a, b) => b[1] - a[1]).slice(0, 5) },
   radio: X.radio && X.radio.stats ? X.radio.stats : null, foreman: F ? { backins: F.stats.backins, turns: F.stats.turns, waits: F.stats.swingWaits, joins: F.stats.joins } : null };
 console.log(JSON.stringify(out));
 process.exit(0);
@@ -145,6 +178,10 @@ for (const sc of scenes) {
     if (o.err) console.log(`FAIL crew ${sc}: ${o.err}`);
     else {
       console.log(`crew ${sc}: idle ${o.idle}% blocked ${o.blocked}% crowd ${o.crowd} pair-s swing ${o.swing} s, built ${o.built}% in ${SECS} s (mean of ${runs.length})`);
+      const dav = (k) => +(runs.reduce((a, r) => a + ((r.drive && r.drive[k]) || 0), 0) / runs.length).toFixed(2);
+      console.log(`  driving ${sc}: ${dav('share')}% of the time, path ${dav('path')}x straight over ${dav('segs')} drives, turnarounds ${dav('flipsPerMin')} a machine-minute, re-plans ${dav('replans')}, retargets ${dav('retargets')}, stops ${dav('stops')} (${dav('stopShare')}% of the time)`);
+      if (process.env.FLIPSUM) { const F = {}; for (const r of runs) for (const [k, n] of Object.entries(r.flipWhy || {})) F[k] = (F[k] || 0) + n / runs.length; console.log('    turnaround causes (a run): ' + Object.entries(F).sort((a, b) => b[1] - a[1]).map(([k, n]) => k + ' ' + n.toFixed(1)).join(', ')); }
+      if (process.env.VERBOSE) console.log('    longest ways round: ' + runs.map((r) => r.drive.worst.map((w) => w.join(' ')).join(', ')).join(' | '));
       if (process.env.VERBOSE) for (const r of runs) console.log(`  idle ${r.idle} blocked ${r.blocked} crowd ${r.crowd} built ${r.built} worst: ${r.worst.map((w) => `${w[0]} ${w[1]}%`).join(', ')}\n    crowd by: ${r.crowdBy.join(', ')}\n    parts: ${r.parts.join(' ')}`);
     }
   }
