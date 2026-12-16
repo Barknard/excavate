@@ -301,6 +301,34 @@ export class RockBreaker extends Machine {
     }
     return this.rockGround(x, z) || this.boulderNear(x, z, r);
   }
+  // a tap on a rock with the rock breaker picked (row 40, input.js workTap): the rocks lying within R of the tap and the
+  // standing boulders there, as { x, y, z, h, r, rock | boulder }, for the input to match against where the finger
+  // touched the screen; workOn(t) drives up and breaks it (plan: rockAt, which makes a standing boulder a prop first)
+  tapTargets(x, z, R) {
+    const out = [], P = propsOf(this);
+    if (P) for (const t of P.toys) {
+      if (t.st !== 'out' || !BREAKS[t.k] || Math.abs(t.x - x) > R || Math.abs(t.z - z) > R) continue;
+      if (Math.hypot(t.x - x, t.z - z) < R) out.push({ x: t.x, y: t.y, z: t.z, h: t.spec.h, r: t.spec.r, rock: t });
+    }
+    const F = P && P.fell ? P.fell.flora : null, k = F && F.kinds ? F.kinds.boulder : null;
+    if (k && k.start) {
+      const it = k.items;
+      const cx0 = Math.max(0, Math.floor((x - R - MAP_X0) / CHUNK)), cx1 = Math.min(NCX - 1, Math.floor((x + R - MAP_X0) / CHUNK));
+      const cz0 = Math.max(0, Math.floor((z - R - MAP_Z0) / CHUNK)), cz1 = Math.min(NCZ - 1, Math.floor((z + R - MAP_Z0) / CHUNK));
+      for (let cz = cz0; cz <= cz1; cz++) for (let cx = cx0; cx <= cx1; cx++) {
+        const ch = cz * NCX + cx;
+        for (let i = k.start[ch]; i < k.start[ch + 1]; i++) {
+          if (!it.alive[i] || Math.hypot(it.x[i] - x, it.z[i] - z) > R) continue;
+          out.push({ x: it.x[i], y: this.ground(it.x[i], it.z[i]), z: it.z[i], h: 0.9 * it.s[i], r: 0.75 * it.s[i], boulder: i });
+        }
+      }
+    }
+    return out;
+  }
+  workOn(t) {
+    if (!t || (t.rock && t.rock.st !== 'out')) return false;
+    return this.command(_lp.set(t.x, 0, t.z));
+  }
   // only a patch with rock in it is taken; anything else is no job (the paint fades, it stays where it is)
   workArea(shape) {
     const reg = Region.from(shape, this.sand.size);
