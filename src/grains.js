@@ -119,6 +119,11 @@ export class Grains {
     // each frame: [x, z, r, base, top] per drum, and per machine its bounds and drum range (see bodies, bodyHit)
     this.fleet = null; this.drum = new Float32Array(MDRUM * 5); this.nDrum = 0; this.hits = 0;
     this.mb = new Float32Array(MBODY * 4); this.mr = new Int16Array(MBODY * 2); this.mo = []; this.nM = 0;
+    // row 67, the hybrid: buckets and blades take the lying grains too (sim.js cutBelow and bladePush call these); pb:
+    // the lying grains' bounds last frame, so a cut far from them costs nothing
+    this.pb = new Float32Array([Infinity, -Infinity, Infinity, -Infinity]); this.scooped = 0; this.pushed = 0;
+    sand.grainCut = (x, z, r, cutY) => this.scoop(x, z, r, cutY);
+    sand.grainPush = (cx, cz, fx, fz, halfW, step) => this.shove(cx, cz, fx, fz, halfW, step);
     this.free = new Int32Array(MAX);
     for (let i = 0; i < MAX; i++) this.free[i] = MAX - 1 - i;
     this.nFree = MAX;
@@ -131,6 +136,46 @@ export class Grains {
   rnd(a) { return (Math.random() - 0.5) * a; }
 
   setFleet(fleet) { this.fleet = fleet || null; }
+
+  // row 67, the hybrid: a bucket (or anything) cutting the ground down to cutY in a disc of radius r round (x, z) takes
+  // the lying grains there with it: each goes back into the ground right where it lies (so the cut picks its sand up
+  // in the same call) and is gone from view
+  scoop(x, z, r, cutY) {
+    if (!this.pileN) return;
+    const B = this.pb, R = r + 0.3;
+    if (x + R < B[0] || x - R > B[1] || z + R < B[2] || z - R > B[3]) return;
+    const P = this.p, s = this.sand;
+    for (let i = 0; i <= this.hi; i++) {
+      if (this.st[i] !== PILE) continue;
+      const i3 = i * 3, dx = P[i3] - x, dz = P[i3 + 2] - z, ri = r + this.r[i] * 0.5;
+      if (dx * dx + dz * dz > ri * ri || P[i3 + 1] + this.r[i] * CR < cutY) continue;
+      if (this.vol[i] > 0) s.addMound(P[i3], P[i3 + 2], s.dx * 1.2, this.vol[i], this.moist[i], this.gm[i]);
+      this.vol[i] = 0; this.st[i] = REST; this.t[i] = 0.04;
+      this.scooped++;
+    }
+  }
+
+  // row 67, the hybrid: a blade (cutting edge's middle cx, cz, going fx, fz, half as wide as halfW, `step` forward since
+  // last frame) pushes the lying grains in its way: those between the tracks and just past the edge are put in front
+  // of it and go along at its speed, so they ride ahead with the heap
+  shove(cx, cz, fx, fz, halfW, step) {
+    if (!this.pileN || !(step > 0)) return;
+    const B = this.pb, R = halfW + 1;
+    if (cx + R < B[0] || cx - R > B[1] || cz + R < B[2] || cz - R > B[3]) return;
+    const P = this.p, V = this.v, sp = Math.min(4, step * 60), rx = fz, rz = -fx;
+    for (let i = 0; i <= this.hi; i++) {
+      if (this.st[i] !== PILE) continue;
+      const i3 = i * 3, dx = P[i3] - cx, dz = P[i3 + 2] - cz, gr = this.r[i] * CR;
+      const a = dx * fx + dz * fz, b = dx * rx + dz * rz;
+      if (a < -0.7 || a > step + gr || b > halfW + gr || b < -halfW - gr) continue;
+      const na = step + gr + Math.random() * 0.06;
+      P[i3] = cx + fx * na + rx * b; P[i3 + 2] = cz + fz * na + rz * b;
+      const vf = V[i3] * fx + V[i3 + 2] * fz;
+      if (vf < sp) { V[i3] += (sp - vf) * fx; V[i3 + 2] += (sp - vf) * fz; }
+      this.still[i] = 0;
+      this.pushed++;
+    }
+  }
 
   // row 67: the machines' bodies this frame, as upright drums (contact.js feet(): the body's circles, not a low bucket)
   bodies() {
@@ -445,7 +490,7 @@ export class Grains {
     if (!this.alive) { if (this.mesh.count) { this.mesh.count = 0; } return false; }
     const frame = ++this.frame;
     const P = this.p, V = this.v, lim = s.size / 2 - 0.05, e = s.dx * 1.5, ox = s.ox || 0, oz = s.oz || 0;
-    let hi = -1, piles = 0;
+    let hi = -1, piles = 0, bx0 = Infinity, bx1 = -Infinity, bz0 = Infinity, bz1 = -Infinity;
     this.bodies();
     const nM = this.nM;
     const hyb = this.hybrid, over = hyb && (this.pileN > PILE_CAP || this.colMs > COL_MS);
@@ -528,7 +573,10 @@ export class Grains {
         if (this.still[i] > MELT || age > PILE_AGE || (over && age > 0.35)) {
           this.deposit(x, z, this.vol[i], s.sample(s.w, x, z) > 0.02 ? 1 : this.moist[i], this.gm[i]);
           this.vol[i] = 0; this.st[i] = REST; this.t[i] = 0.2;
-        } else piles++;
+        } else {
+          piles++;
+          if (x < bx0) bx0 = x; if (x > bx1) bx1 = x; if (z < bz0) bz0 = z; if (z > bz1) bz1 = z;
+        }
       } else if (st === ROLL) {
         // roll down the slope: gravity along the ground, a lot of rolling friction
         const gx = (s.heightAt(x + e, z) - s.heightAt(x - e, z)) / (2 * e);
@@ -561,6 +609,7 @@ export class Grains {
     }
     this.hi = hi;
     this.pileN = piles;
+    this.pb[0] = bx0; this.pb[1] = bx1; this.pb[2] = bz0; this.pb[3] = bz1;
     this.mesh.count = hi + 1;
     // send the GPU only the grains in use (the pool's live end), not all 720
     const im = this.mesh.instanceMatrix;

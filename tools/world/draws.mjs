@@ -58,6 +58,10 @@ if (process.env.TIME) {
   for (const m of X.fleet) wrap(m, 'update', 'machines.update');
 }
 const wst = [];
+// SSTAT: how many blocks settle looks at each frame, and how many of those slid more than a creep
+const sst = [];
+if (process.env.SSTAT) { const S = X.sand, nb = S.nb, f0 = S.settle.bind(S); S.settle = () => { let a = 0; for (let b = 0; b < nb * nb; b++) if (S.awake[b]) a++; const t0 = process.hrtime.bigint(); const r = f0(); const ms = Number(process.hrtime.bigint() - t0) / 1e6; let a2 = 0; for (let b = 0; b < nb * nb; b++) if (S.awake[b]) a2++; sst.push([a, a2, ms]); return r; }; }
+process.on('exit', () => { if (sst.length) { const q = sst.slice(-360), m = (k) => q.reduce((t, v) => t + v[k], 0) / q.length; console.log(`settle: ${m(0).toFixed(1)} blocks looked at a frame (of ${X.sand.nb ** 2}), ${m(1).toFixed(1)} awake after, ${m(2).toFixed(3)} ms`); } });
 const wcall = [];
 if (process.env.WSTAT) { const S = X.sand, nb = S.nb, f0 = S.stepWater.bind(S); S.stepWater = (dt) => { const sp = Math.sqrt(100 * Math.min(S.maxD, 0.25)) + S.maxU, ns = Math.max(1, Math.min(4, Math.ceil(sp * dt / (S.dx * 0.6)))); const t0 = process.hrtime.bigint(); f0(dt); const ms = Number(process.hrtime.bigint() - t0) / 1e6; let rr = 0; for (let b = 0; b < nb * nb; b++) rr += S.prevR[b]; wcall.push([ms, ns, rr, S.frame & 1, S.frame]); if (process.env.WMARK) console.log(`FRAME ${S.frame} ${ms.toFixed(1)}`); let r = 0, wet = 0, wk = 0, L = 0; for (let b = 0; b < nb * nb; b++) { if (S.prevR[b]) r++; if (S.wetBlock[b]) wet++; if (S.wake[b]) wk++; } wst.push([r, wet, wk, S.maxD, S.maxU]); }; }
 const tst = [];
