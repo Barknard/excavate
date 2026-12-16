@@ -13,7 +13,14 @@
 //   8 heavy      frame time (CPU time) with everything at once: every machine on a long painted work area, the crane
 //                carrying props, the player shovelling, dragging, pouring water and tipping the bucket, in a sandbox
 //                booted with fixed dice so the same scene is timed each check; stays inside BUDGET_HEAVY_MS.
-//                --fast skips 6, 7 and 8
+//   9 clip       no machine part (arm, boom, bucket, blade, stabiliser) sinks more than tools/clip.mjs TOL into another
+//                machine's body (src/hull.js: a dump truck's bed is solid up to its rim): watched every other frame of
+//                stage 6's 30 s run, and of a 30 s run with the same dice each check where the excavator, the backhoe,
+//                the wheel loader and the skid steer each dig a painted patch with a dump truck beside them
+//  10 pour       the cement mixer pours what was brushed (row 48): a straight line, then an L-shaped patch, each on open
+//                ground near it. Most of the added height lands inside the brushed cells, little outside, evenly along
+//                the stroke and over the cells, with no sand appearing or vanishing (the drum's load counted).
+//                --fast skips 6, 7, 8, 9 and 10
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
@@ -94,6 +101,7 @@ export class WebGLRenderer { constructor() { this.shadowMap = {}; this.pr = 1; t
     walk(scene); this.info.render.calls = calls; this.info.render.triangles = Math.round(tris); } }\n`);
 fs.cpSync(SRC, path.join(RUN, 'src'), { recursive: true });
 fs.writeFileSync(path.join(RUN, 'package.json'), '{"type":"module"}');
+fs.copyFileSync(path.join(GAME, 'tools/clip.mjs'), path.join(RUN, 'clip.mjs'));
 const mod = (p) => import(pathToFileURL(path.join(RUN, 'src', p)).href);
 
 // 3 materials
@@ -172,27 +180,148 @@ globalThis.location = { protocol: 'http:', hostname: 'x', search: '?newmachines=
 globalThis.__t = 0; Object.defineProperty(globalThis, 'performance', { value: { now: () => globalThis.__t }, configurable: true });
 let raf = null; globalThis.requestAnimationFrame = (f) => { raf = f; };
 // the heavy stage boots its own sandbox with the same dice every time, so the same scene is timed on each check
-const HEAVY = process.argv[2] === 'heavy';
-if (HEAVY) { let seed = +(process.argv[3] || 12345); Math.random = () => { seed = (seed + 0x6d2b79f5) | 0; let r = Math.imul(seed ^ (seed >>> 15), 1 | seed); r = (r + Math.imul(r ^ (r >>> 7), 61 | r)) ^ r; return ((r ^ (r >>> 14)) >>> 0) / 4294967296; }; }
+const HEAVY = process.argv[2] === 'heavy', CLIP = process.argv[2] === 'clip', POUR = process.argv[2] === 'pour';
+if (HEAVY || CLIP || POUR) { let seed = +(process.argv[3] || 12345); Math.random = () => { seed = (seed + 0x6d2b79f5) | 0; let r = Math.imul(seed ^ (seed >>> 15), 1 | seed); r = (r + Math.imul(r ^ (r >>> 7), 61 | r)) ^ r; return ((r ^ (r >>> 14)) >>> 0) / 4294967296; }; }
 await import('./src/main.js');
 const X = globalThis.excavate;
-let t = 0; const run = (sec) => { for (let i = 0; i < sec * 60; i++) { t += 1000 / 60; globalThis.__t = t; raf(t); } };
+let t = 0; const run = (sec, each) => { for (let i = 0; i < sec * 60; i++) { t += 1000 / 60; globalThis.__t = t; raf(t); if (each) each(i); } };
 run(2);
 const out = { kinds: X.fleet.map((m) => m.kind), nan: [] };
 const V = X.excavator.root.position.constructor;
-if (!HEAVY) {
+// the clip watch (tools/clip.mjs), every other frame
+const W = (await import('./clip.mjs')).clipWatch(X, await import('three'), await import('./src/hull.js'));
+const watch = (i) => { if (i % 2 === 0) W.sample(+(t / 1000).toFixed(1)); };
+const clipOut = () => { out.clip = +W.worst.toFixed(3); out.clips = W.report().slice(0, 6); };
+if (CLIP) {
+  // the diggers at work beside their trucks: each digs a patch painted ahead of it, a dump truck parked within reach
+  const { Region } = await import('./src/region.js');
+  const trucks = X.fleet.filter((m) => m.kind === 'dumptruck');
+  ['excavator', 'backhoe', 'loader', 'skidsteer'].forEach((k, i) => {
+    const m = X.fleet.find((q) => q.kind === k), T = trucks[i];
+    if (!m || !T) return;
+    const p = m.root.position, h = m.heading || 0, s = k === 'backhoe' ? -1 : 1, fx = Math.sin(h) * s, fz = Math.cos(h) * s;
+    const reg = new Region(X.sand.size), x0 = p.x + fx * 4, z0 = p.z + fz * 4, x1 = p.x + fx * 8, z1 = p.z + fz * 8;
+    reg.line(x0, z0, x1, z1, 1.5, 0.3);
+    reg.stroke = { x: x0, z: z0, base: X.sand.heightAt(x0, z0), dx: fx, dz: fz };
+    T.root.position.set(p.x - fz * 5 - fx * 2, T.root.position.y, p.z + fx * 5 - fz * 2); T.heading = h;
+    X.select(m); X.input.areaOrder(m, reg);
+  });
+  X.select(null);
+  // (what went into the beds, so it shows the scene really loaded trucks)
+  let into = 0;
+  const G = X.particles.grains, pour = G.pourLoad.bind(G);
+  G.pourLoad = (o, want, x, y, z, vx, vy, vz, jit, to) => { const v = pour(o, want, x, y, z, vx, vy, vz, jit, to); if (to) into += v; return v; };
+  run(30, watch);
+  clipOut();
+  out.into = Math.round(into);
+} else if (POUR) {
+  // the mixer pours a brushed line, then a brushed L, each on the flattest open ground near it; for each: how much of
+  // the added height is inside the brushed cells, how even it is over the cells and along the stroke
+  const { Region } = await import('./src/region.js');
+  const C = await import('./src/contact.js');
+  const S = X.sand, M = X.fleet.find((m) => m.kind === 'mixer');
+  // Eddie's pump asks: the truck parks parallel to the shape, and no machine drives on fresh cement until it sets
+  let onFresh = 0; const onWho = new Set();
+  const feetOnFresh = () => {
+    for (const m of X.fleet) {
+      if (!m.root) continue;
+      const P = m.root.position, sh = Math.sin(m.heading || 0), ch = Math.cos(m.heading || 0);
+      for (const d of C.feet(m).slice(0, m.nBody || 99)) if (C.freshAt(X.fleet, P.x + sh * d[0] + ch * d[2], P.z + ch * d[0] - sh * d[2])) { onFresh++; onWho.add(m.kind); }
+    }
+  };
+  const mass = () => S.totalSand() + X.particles.grains.inFlight() + X.fleet.reduce((s, m) => s + (m.load || 0), 0);
+  const lim = S.size / 2 - 4, used = [];
+  const brush = (L) => {
+    // the stroke goes the way the mixer faces, a few units off its side; tried round it, the flattest open place wins
+    let best = null;
+    for (let a = 0; a < 12; a++) for (const d of [7, 10]) {
+      const h = M.heading + a * Math.PI / 6, fx = Math.sin(h), fz = Math.cos(h), sx = fz, sz = -fx, P = M.root.position;
+      const x0 = P.x + Math.sin(M.heading + a * Math.PI / 6 + 1.2) * d, z0 = P.z + Math.cos(M.heading + a * Math.PI / 6 + 1.2) * d;
+      const pts = L ? [[x0, z0], [x0 + fx * 7, z0 + fz * 7], [x0 + fx * 7 + sx * 5, z0 + fz * 7 + sz * 5]] : [[x0, z0], [x0 + fx * 9, z0 + fz * 9]];
+      if (pts.some(([x, z]) => Math.abs(x) > lim || Math.abs(z) > lim)) continue;
+      const reg = new Region(S.size);
+      for (let k = 1; k < pts.length; k++) reg.line(pts[k - 1][0], pts[k - 1][1], pts[k][0], pts[k][1], 1.1);
+      let bad = 0, g0 = Infinity, g1 = -Infinity;
+      for (const c of reg.list) {
+        const x = reg.cx(c), z = reg.cz(c), g = S.heightAt(x, z);
+        g0 = Math.min(g0, g); g1 = Math.max(g1, g);
+        bad += Math.abs(S.heightAt(x + 0.5, z) - S.heightAt(x - 0.5, z)) + Math.abs(S.heightAt(x, z + 0.5) - S.heightAt(x, z - 0.5));
+        if (S.w[S.idx(...S.toCell(x, z).map(Math.round))] > 0.01) bad += 5;
+        for (const o of X.fleet) if (o !== M && Math.hypot(o.root.position.x - x, o.root.position.z - z) < 4.5) bad += 5;
+        for (const u of used) if (u.contains(x, z, 2)) bad += 5;
+      }
+      const sc = bad / reg.count + (g1 - g0) * 0.2;
+      if (!best || sc < best.sc) best = { sc, reg, pts };
+    }
+    const { reg, pts } = best, [x0, z0] = pts[0], [x1, z1] = pts[1], len = Math.hypot(x1 - x0, z1 - z0);
+    reg.stroke = { x: x0, z: z0, base: S.heightAt(x0, z0), dx: (x1 - x0) / len, dz: (z1 - z0) / len };
+    used.push(reg);
+    return best;
+  };
+  out.pour = [];
+  for (const L of [false, true]) {
+    const { reg, pts } = brush(L), h0 = S.h.slice(), m0 = mass();
+    X.select(M);
+    const took = X.input.areaOrder(M, reg);
+    let t1 = 0;
+    const legs = []; for (let k = 1; k < pts.length; k++) legs.push(Math.atan2(pts[k][0] - pts[k - 1][0], pts[k][1] - pts[k - 1][1]));
+    let setups = 0, skew = 0, wasUp = false;
+    for (; t1 < 240; t1 += 1) {
+      for (let q = 0; q < 4; q++) {
+        run(0.25); feetOnFresh();
+        const up = M.legs >= 0.99;
+        if (up && !wasUp) { setups++; skew = Math.max(skew, Math.min(...legs.map((a) => Math.abs(Math.sin(M.heading - a))))); }
+        wasUp = up;
+      }
+      if (t1 > 3 && M.state === 'ready' && !M.orders.length) break;
+    }
+    const per = new Map();
+    let inS = 0, outS = 0;
+    for (let j = 0; j < S.n; j++) for (let i = 0; i < S.n; i++) {
+      const k = j * S.n + i, d = S.h[k] - h0[k], [x, z] = S.toWorld(i, j);
+      if (reg.contains(x, z)) { inS += d; const c = reg.cellOf(x, z); per.set(c, (per.get(c) || 0) + d); }
+      else if (d > 0 && reg.contains(x, z, 3)) outS += d;
+    }
+    const cells = [...per.values()].map((v) => v * S.dx * S.dx / 0.25), mean = cells.reduce((a, b) => a + b, 0) / cells.length;
+    const sd = Math.sqrt(cells.reduce((a, b) => a + (b - mean) ** 2, 0) / cells.length);
+    // along the stroke: the cells in six stretches from where it began, each stretch's average
+    const [x0, z0] = pts[0], [xe, ze] = pts[pts.length - 1], st = reg.stroke, bins = [0, 0, 0, 0, 0, 0], bn = [0, 0, 0, 0, 0, 0];
+    let u0 = Infinity, u1 = -Infinity;
+    for (const c of per.keys()) { const u = (reg.cx(c) - x0) * st.dx + (reg.cz(c) - z0) * st.dz; u0 = Math.min(u0, u); u1 = Math.max(u1, u); }
+    for (const [c, v] of per) { const u = (reg.cx(c) - x0) * st.dx + (reg.cz(c) - z0) * st.dz, b = Math.min(5, Math.floor((u - u0) / (u1 - u0 + 1e-6) * 6)); bins[b] += v * S.dx * S.dx / 0.25; bn[b]++; }
+    const along = bins.map((b, i) => b / Math.max(1, bn[i]));
+    out.pour.push({ shape: L ? 'L' : 'line', took, secs: t1, cells: reg.count, inFrac: +(inS / Math.max(1e-6, inS + outS)).toFixed(3), mean: +mean.toFixed(3),
+      cv: +(sd / Math.max(1e-6, mean)).toFixed(3), low: +(cells.filter((v) => v < mean * 0.3).length / cells.length).toFixed(3),
+      along: +(Math.min(...along) / Math.max(1e-6, Math.max(...along))).toFixed(3), drift: +(mass() - m0).toFixed(3), end: [xe, ze].map((v) => +v.toFixed(1)), setups, skew: +skew.toFixed(2) });
+  }
+  // a dump truck sent straight across the last pour while it is wet goes round it; once set, the pour is open again
+  {
+    const r = out.pour[out.pour.length - 1], reg = used[used.length - 1], T = X.fleet.find((m) => m.kind === 'dumptruck');
+    const I = reg.info(), st = reg.stroke, nx = -st.dz, nz = st.dx;
+    T.root.position.set(I.cx + nx * 5, T.root.position.y, I.cz + nz * 5); T.heading = Math.atan2(-nx, -nz);
+    X.select(T); T.command(new V(I.cx - nx * 5, 0, I.cz - nz * 5)); X.select(null);
+    const wet = reg.list.some((c) => C.freshAt(X.fleet, reg.cx(c), reg.cz(c)));
+    for (let k = 0; k < 80; k++) { run(0.25); feetOnFresh(); }
+    out.cross = { wet, moved: +Math.hypot(T.root.position.x - (I.cx + nx * 5), T.root.position.z - (I.cz + nz * 5)).toFixed(1) };
+    run(C.SET_S + 5);
+    out.cross.set = !reg.list.some((c) => C.freshAt(X.fleet, reg.cx(c), reg.cz(c)));
+  }
+  out.onFresh = onFresh; out.onWho = [...onWho];
+  for (const m of X.fleet) if (!Number.isFinite(m.root.position.x)) out.nan.push(m.kind);
+} else if (!HEAVY) {
 const mass = () => X.sand.totalSand() + X.particles.grains.inFlight() + X.fleet.reduce((s, m) => s + (m.load || 0), 0);
 const m0 = mass();
 const p0 = X.fleet.map((m) => m.root.position.clone());
 for (const m of X.fleet) if (m.command) { X.select(m); m.command(new V(m.root.position.x + 3, 0, m.root.position.z + 3)); }
-let nan = []; for (let i = 0; i < 30; i++) { run(1); for (const m of X.fleet) if (!Number.isFinite(m.root.position.x) || !Number.isFinite(m.heading ?? 0)) nan.push(m.kind); }
+let nan = []; for (let i = 0; i < 30; i++) { run(1, watch); for (const m of X.fleet) if (!Number.isFinite(m.root.position.x) || !Number.isFinite(m.heading ?? 0)) nan.push(m.kind); }
 out.nan = [...new Set(nan)];
 out.still = X.fleet.filter((m, i) => m.command && p0[i].distanceTo(m.root.position) < 0.3).map((m) => m.kind);
 out.massDrift = +(mass() - m0).toFixed(3);
 out.mass = +m0.toFixed(1);
+clipOut();
 for (const m of X.fleet) if (m.command) m.command(new V(m.root.position.x - 3, 0, m.root.position.z + 2));
 run(2); const tb = Date.now(); run(5); out.busyMs = +((Date.now() - tb) / 300).toFixed(2);
-} else {
+} else if (HEAVY) {
   // heavy: everything at once, as a child playing does it. Every machine gets a long painted work area ahead of it
   // (not a short drive), the crane carries props about, and one finger shovels, drags, pours water and tips the bucket
   // in turn, so the sand, the water, the flying grains, the redraws and the route searches all run together.
@@ -267,6 +396,15 @@ process.exit(0);
     if (Math.abs(res.massDrift) > Math.max(1, res.mass * 1e-3)) probs.push(`sand changed by ${res.massDrift} of ${res.mass}`);
     probs.length ? fail('run', probs.join('; ')) : ok('run', `${res.kinds.length} machines worked 30 s, sand drift ${res.massDrift}${res.still.length ? ', stayed put: ' + res.still.join(' ') : ''}`);
     res.busyMs > BUDGET_MS ? fail('speed', `${res.busyMs} ms a frame with everything busy (budget ${BUDGET_MS})`) : ok('speed', `${res.busyMs} ms a frame with everything busy (budget ${BUDGET_MS})`);
+    const cres = go('clip');
+    if (cres.err) fail('clip', 'the sandbox did not boot or run:\n' + cres.err);
+    else {
+      // gated on the diggers loading their trucks (fixed dice). The 30 s run above has no fixed dice, so its clips are
+      // only listed for now (row 66, the collision audit of every machine in every motion, makes them a gate)
+      const seen = res.clip > 0 ? `; the 30 s run (not gated yet, row 66): ${res.clips.slice(0, 2).join('; ')}` : '';
+      cres.clip > 0 ? fail('clip', `a machine part went into another machine's body:\n  ${cres.clips.join('\n  ')}`)
+        : ok('clip', `no machine part went into another machine (the diggers loading their trucks: ${cres.into} poured into beds)${seen}`);
+    }
     const runs = await Promise.all(HEAVY_SEEDS.map((sd) => goAsync('heavy', String(sd))));
     const bad = runs.find((r) => r.err);
     const hres = bad || { ...runs[0], heavyMs: +(runs.reduce((t, r) => t + r.heavyMs, 0) / runs.length).toFixed(2), heavyWorst: Math.max(...runs.map((r) => r.heavyWorst)),
@@ -277,6 +415,31 @@ process.exit(0);
       const hv = `${hres.heavyMs} ms a frame with every machine on a work area, the crane carrying and the player digging and pouring (worst frame ${hres.heavyWorst} ms, budget ${BUDGET_HEAVY_MS}; mean of seeds ${hres.each ? hres.each.join(' / ') : ''}); ${hres.draws ?? '?'} draw calls, ${hres.tris ? Math.round(hres.tris / 1000) + 'k' : '?'} triangles${sh}`;
       if (hres.nan.length) fail('heavy', 'NaN in ' + hres.nan.join(' '));
       else hres.heavyMs > BUDGET_HEAVY_MS ? fail('heavy', hv) : ok('heavy', hv);
+    }
+    // 9 pour: what the mixer pours follows the brushed shape
+    const pres = go('pour');
+    if (pres.err) fail('pour', 'the sandbox did not boot or run:\n' + pres.err);
+    else {
+      const probs = [], said = [];
+      for (const r of pres.pour) {
+        const tag = r.shape;
+        if (!r.took) probs.push(`${tag}: the mixer did not take the brushed shape`);
+        if (r.secs >= 240) probs.push(`${tag}: still pouring after 240 s`);
+        if (!(r.mean > 0.08)) probs.push(`${tag}: hardly anything poured (${r.mean} high on average)`);
+        if (!(r.inFrac >= 0.85)) probs.push(`${tag}: only ${Math.round(r.inFrac * 100)}% of the pour inside the brushed cells`);
+        if (!(r.cv <= 0.45) || !(r.low <= 0.1)) probs.push(`${tag}: uneven over the cells (spread ${r.cv}, ${Math.round(r.low * 100)}% of cells nearly bare)`);
+        if (!(r.along >= 0.6)) probs.push(`${tag}: uneven along the stroke (thinnest stretch ${Math.round(r.along * 100)}% of the thickest)`);
+        if (Math.abs(r.drift) > 0.5) probs.push(`${tag}: sand changed by ${r.drift}`);
+        said.push(`${tag} ${r.cells} cells in ${r.secs} s: ${Math.round(r.inFrac * 100)}% inside, ${r.mean} high, spread ${r.cv}, along ${r.along}`);
+        if (!(r.skew <= 0.26)) probs.push(`${tag}: parked across the shape, not parallel to it (${r.skew})`);
+        said[said.length - 1] += `, ${r.setups} set-up${r.setups === 1 ? '' : 's'}, parked within ${Math.round(Math.asin(Math.min(1, r.skew)) * 180 / Math.PI)} deg of parallel`;
+      }
+      if (pres.onFresh) probs.push(`a machine stood on fresh cement ${pres.onFresh} times (${pres.onWho.join(' ')})`);
+      if (!pres.cross.wet) probs.push('the pour was not marked fresh');
+      if (!pres.cross.set) probs.push('the pour had not set after the set time');
+      said.push(`no machine on fresh cement (a truck sent across drove ${pres.cross.moved} round it); set after the set time`);
+      if (pres.nan.length) probs.push('NaN in ' + pres.nan.join(' '));
+      probs.length ? fail('pour', probs.join('; ') + '\n  ' + said.join('\n  ')) : ok('pour', said.join('; '));
     }
   }
 }
