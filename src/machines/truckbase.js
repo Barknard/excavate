@@ -198,7 +198,10 @@ export class TruckBase extends Machine {
     // the middle) stays in reach
     const lat = back ? 3.0 : 3.2;
     const [x, z] = this.clampXZ(E.x + sx * lat, E.z + sz * lat, 0.5);
-    // (x, z) is where the bed goes: the truck backs it in there (bed: how far the bed sits behind the truck's middle)
+    // beside an excavator (x, z) is where the bed goes: the truck backs it in there (bed: how far the bed sits behind the
+    // truck's middle). A backhoe walks on along its trench between loads: its truck keeps the drive-up spot (it comes in
+    // backing already, and a bed backed in beside the trench ahead is in the backhoe's way)
+    if (back) return { x, z, pre: this.clampXZ(x - dx * 3.5, z - dz * 3.5, 0.5) };
     return { x, z, bed: Math.max(0.3, -this.spec.bed[2]), pre: this.clampXZ(x - dx * 3.5, z - dz * 3.5, 0.5) };
   }
   planArea(poly) {
