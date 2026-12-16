@@ -49,6 +49,7 @@ const CORE = { lake: 6.5, hill: 5.5, castle: 7, quarry: 5.5 };   // how far a sc
 const ALL_MAX = 330;      // seconds the whole build may take
 const KEEP_FRAC = { dig: 0.12, fill: 0.22, bring: 0.22 };   // what may be left undone when a part ends
 const PAINT_R = { push: 1.3, grade: 1.25, roll: 1.05, pour: 1.2 };
+const SOLO_DIG = 12;      // a dig part shorter than this (m, along its long way) is one digger's job
 const GATHER_NEAR = 12;   // the preserve: a machine farther than this past the scene's edge (or outside the window) drives over first
 const GATHER_MAX = 150;   // seconds the parts wait at most for the machines driving over
 const SURVEY_MAX = 45;    // seconds the pickup may take to look round the site before the foreman finishes the look
@@ -459,7 +460,11 @@ export class BuildWork {
       if (p.kind === 'trees') { p.state = 'run'; p.next = 0; p.tt = 0; return; }
       if (p.kind === 'props') { p.state = 'run'; p.t = 0; p.gainT = 0; return; }
       if (!this.host.fleet.some((m) => d.machines.includes(m.kind) && !m.parked)) { this.finishPart(p, 'skip'); return; }
-      const got = this.pick(d.machines, d.n || 1, this.centre(p.cells.length ? p.cells : J.P.list));
+      // a pit shorter than two swing circles gets one digger: two arms over a small hole only wait on each other,
+      // and the trucks of both crews jam the same rim. The spare digger stays parked clear (foreman.keepClear)
+      let n = d.n || 1;
+      if (p.kind === 'dig' && n > 1 && p.cells.length) { const I = regionOf(this.host.sand.size, p.cells).info(); if (I.amax - I.amin < SOLO_DIG) n = 1; }
+      const got = this.pick(d.machines, n, this.centre(p.cells.length ? p.cells : J.P.list));
       if (!got.length) { p.waitT += dt; if (p.waitT > WAIT_MAX) this.finishPart(p, 'skip'); return; }
       p.state = 'run'; p.t = 0; p.gainT = 0;
       if (p.kind === 'water') {

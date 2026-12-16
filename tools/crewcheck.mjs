@@ -1,0 +1,159 @@
+// Excavate's crew check (Lane C, row 63): how well the machines work together once they reach one spot.
+//   node tools/crewcheck.mjs [scene ...] [--secs N] [--json]
+// Boots the sandbox headless with fixed dice (like check.mjs heavy), starts a quick build (default: lake and quarry,
+// every machine that scene uses drives to one spot), runs it, and samples every machine four times a second:
+//   idle      on the job (a build part, a team, a work area or orders) but nothing has happened for 5 s (it has not
+//             moved, turned, loaded, tipped): waiting in a line, holding a full bucket up, standing about
+//   blocked   idle like that while it has a drive step to do: something in the way, a give-way, a swing-zone stop
+//   crowd     two machines on the job (not a digger and the truck it loads, nor a helper and its friend) closer than
+//             their sizes plus half a metre, counted per pair
+//   swing     a machine that is not the digger's loading truck standing inside a digging excavator's reach
+// and how much got built (cells done across the parts). Prints one line per scene and the totals:
+//   crew <scene>: idle 31% blocked 9% crowd 14 pair-s swing 3 s, built 78% in 180 s
+// Exit 1 only if the game fails to boot or run (the numbers are for comparing before and after a change).
+// Needs Node 18+ (and nothing else: the game's modules load with a stand-in for three, as in check.mjs).
+import fs from 'fs';
+import path from 'path';
+import os from 'os';
+import { spawnSync } from 'child_process';
+import { fileURLToPath, pathToFileURL } from 'url';
+
+const GAME = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const args = process.argv.slice(2);
+const flag = (k, d) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : d; };
+const SECS = +flag('--secs', 180);
+const JSONOUT = args.includes('--json');
+const SCENES = args.filter((a, i) => !a.startsWith('--') && args[i - 1] !== '--secs');
+const scenes = SCENES.length ? SCENES : ['lake', 'quarry'];
+
+const RUN = fs.mkdtempSync(path.join(os.tmpdir(), 'excavate-crew-'));
+fs.mkdirSync(path.join(RUN, 'node_modules/three'), { recursive: true });
+fs.writeFileSync(path.join(RUN, 'node_modules/three/package.json'), '{"name":"three","type":"module","main":"index.js"}');
+fs.writeFileSync(path.join(RUN, 'node_modules/three/index.js'), `export * from ${JSON.stringify(pathToFileURL(path.join(GAME, 'vendor/three.min.js')).href)};
+export class WebGLRenderer { constructor() { this.shadowMap = {}; this.pr = 1; } setPixelRatio(p) { this.pr = p; } getPixelRatio() { return this.pr; } setSize() {} render(scene) { scene.updateMatrixWorld(); } }\n`);
+fs.cpSync(path.join(GAME, 'src'), path.join(RUN, 'src'), { recursive: true });
+fs.writeFileSync(path.join(RUN, 'package.json'), '{"type":"module"}');
+const runner = path.join(RUN, 'run.mjs');
+fs.writeFileSync(runner, `
+const ctx2d = new Proxy({}, { get: (t, k) => k === 'createLinearGradient' || k === 'createRadialGradient' || k === 'createPattern' ? () => ({ addColorStop() {} }) : k === 'getImageData' ? () => ({ data: new Uint8ClampedArray(4) }) : k === 'createImageData' ? (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }) : k === 'measureText' ? () => ({ width: 10 }) : (typeof k === 'string' && /^[a-z]/.test(k) ? (() => {}) : undefined), set: () => true });
+const mkEl = () => ({ width: 0, height: 0, style: { setProperty() {} }, setAttribute() {}, dataset: {}, classList: { add() {}, remove() {}, toggle() {}, contains: () => false }, getContext: () => ctx2d, addEventListener() {}, removeEventListener() {}, appendChild() {}, remove() {}, querySelectorAll: () => [], querySelector: () => ({ dataset: {} }), getBoundingClientRect: () => ({ left: 0, top: 0, width: 1024, height: 768, bottom: 768 }), setPointerCapture() {} });
+const canvas = mkEl();
+globalThis.document = { createElement: mkEl, createElementNS: mkEl, getElementById: () => canvas, head: mkEl(), body: mkEl(), addEventListener() {}, hidden: false };
+globalThis.cancelAnimationFrame = () => {};
+globalThis.window = globalThis; Object.defineProperty(globalThis, 'navigator', { value: { vibrate() {} }, configurable: true });
+globalThis.innerWidth = 1024; globalThis.innerHeight = 768; globalThis.devicePixelRatio = 2; globalThis.addEventListener = () => {};
+const store = {}; globalThis.localStorage = { getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = v; } };
+globalThis.location = { protocol: 'http:', hostname: 'x', search: '?newmachines=1' };
+globalThis.__t = 0; Object.defineProperty(globalThis, 'performance', { value: { now: () => globalThis.__t }, configurable: true });
+let raf = null; globalThis.requestAnimationFrame = (f) => { raf = f; };
+let seed = +(process.env.SEED || 1) * 7919 + 12345; Math.random = () => { seed = (seed + 0x6d2b79f5) | 0; let r = Math.imul(seed ^ (seed >>> 15), 1 | seed); r = (r + Math.imul(r ^ (r >>> 7), 61 | r)) ^ r; return ((r ^ (r >>> 14)) >>> 0) / 4294967296; };
+await import('./src/main.js');
+const { isFree } = await import('./src/team.js');
+const X = globalThis.excavate;
+const SCENE = process.argv[2], SECS = +process.argv[3];
+let t = 0; const step = () => { t += 1000 / 60; globalThis.__t = t; raf(t); };
+for (let i = 0; i < 120; i++) step();
+
+const area = { x: 0, z: 0, ra: 12, rb: 9 };
+if (!X.builder.build(SCENE, area, { go: true })) { console.log(JSON.stringify({ err: 'the build did not start' })); process.exit(0); }
+const J = X.builder.work.J;
+const on = (m) => !m.parked && m.kind !== 'crane' && m.kind !== 'worker' && (J.owner.has(m) || !isFree(m));
+const ms = X.fleet.filter((m) => m.root && m.kind !== 'crane');
+const S = { by: {}, idle: 0, blocked: 0, onT: 0, crowd: 0, swing: 0, samples: 0 };
+const per = new Map(ms.map((m) => [m, { on: 0, idle: 0, blocked: 0 }]));
+const last = new Map(ms.map((m) => [m, { x: m.root.position.x, z: m.root.position.z, h: m.heading || 0, load: m.load || 0, tilt: m.tilt || 0, at: 0 }]));
+const F = X.fleet.foreman;
+const DT = 0.25, N = Math.round(SECS / DT), QUIET = 5;
+let endT = -1;
+// partners: a digger and the truck it loads, a helper and the machine it helps (they work side by side on purpose)
+const mates = (A, B) => {
+  const one = (a, b) => a.helping === b || a.atHelper === b || a.assisting === b || (a.job && a.job.mate === b && F && F.roleOf(a) === 'load') || (a.target && a.target.help === b);
+  return one(A, B) || one(B, A);
+};
+for (let k = 0; k < N; k++) {
+  for (let i = 0; i < 15; i++) step();
+  S.samples++;
+  const now = (k + 1) * DT, live = [];
+  for (const m of ms) {
+    const L = last.get(m), p = m.root.position;
+    // something happened: it drove or turned a little way, its load changed, or its bed tipped
+    if (Math.hypot(p.x - L.x, p.z - L.z) + Math.abs((m.heading || 0) - L.h) * 1.5 > 0.4 || Math.abs((m.load || 0) - L.load) > 1 || Math.abs((m.tilt || 0) - L.tilt) > 0.1) {
+      L.x = p.x; L.z = p.z; L.h = m.heading || 0; L.load = m.load || 0; L.tilt = m.tilt || 0; L.at = now;
+    }
+    if (!on(m)) { L.at = now; continue; }
+    live.push(m);
+    const P = per.get(m); P.on++; S.onT += DT;
+    if (now - L.at < QUIET) continue;   // a pause of a few seconds is part of the work
+    const st = m.steps && m.steps[0];
+    if (st && st.k === 'drive' && !st.hold) { S.blocked += DT; P.blocked++; }
+    else { S.idle += DT; P.idle++; }
+  }
+  // crowding: body to body closer than a metre, between two machines on the job
+  for (let a = 0; a < live.length; a++) for (let b = a + 1; b < live.length; b++) {
+    const A = live[a], B = live[b], pa = A.root.position, pb = B.root.position;
+    const gap = Math.hypot(pa.x - pb.x, pa.z - pb.z) - (A.radius || 1.5) - (B.radius || 1.5);
+    if (gap < 0.5 && !mates(A, B)) { S.crowd += DT; const key = [A.kind, B.kind].sort().join('-') + (F && (F.roleOf(A) || F.roleOf(B)) ? '(' + (F.roleOf(A) || '') + '/' + (F.roleOf(B) || '') + ')' : ''); S.by[key] = (S.by[key] || 0) + DT; }
+  }
+  if (process.env.TRACE && k % (+process.env.TRACE * 4) === 0) {
+    const f = (v) => v.toFixed(1);
+    console.error('t=' + (k * DT).toFixed(0) + ' ' + live.map((m) => { const st = m.steps && m.steps[0]; return (m.label || m.kind).replace(/ /g, '') + '[' + m.state + (st ? '/' + st.k + (st.queue ? 'Q' : '') + (st.giveWay ? 'G' : '') : '') + (m.job ? ' j:' + m.job.kind : '') + (F && F.roleOf(m) ? ' r:' + F.roleOf(m) : '') + (m.load ? ' L' + m.load.toFixed(0) : '') + (m.blocker ? ' B:' + (m.blocker.label || m.blocker.kind || 'x').replace(/ /g, '') : '') + (st && st.k === 'drive' ? ' ->' + st.x.toFixed(1) + ',' + st.z.toFixed(1) : '') + (m._swing ? ' SW' : '') + (m.job && m.job.side ? ' side' : '') + '] ' + f(m.root.position.x) + ',' + f(m.root.position.z); }).join(' | '));
+    const pairs = [];
+    for (let a = 0; a < live.length; a++) for (let b = a + 1; b < live.length; b++) { const A = live[a], B = live[b]; const g = Math.hypot(A.root.position.x - B.root.position.x, A.root.position.z - B.root.position.z) - (A.radius || 1.5) - (B.radius || 1.5); if (g < 0.5 && !mates(A, B)) pairs.push((A.label||A.kind).replace(/ /g,'') + '-' + (B.label||B.kind).replace(/ /g,'') + ':' + g.toFixed(1)); }
+    console.error('   crowd ' + pairs.join(' '));
+  }
+  if (F) for (const Z of F.zones) for (const m of live) {
+    if (m === Z.owner || F.exempt(m, Z.owner)) continue;
+    if (Math.hypot(m.root.position.x - Z.x, m.root.position.z - Z.z) < Z.r - 0.5) S.swing += DT;
+  }
+  if (endT < 0 && (!X.builder.id && !(J && !J.ending && X.builder)) ) endT = k * DT;
+  if (endT < 0 && J.ending) endT = k * DT;
+}
+let cells = 0, done = 0;
+for (const p of J.parts) if (p.cells && p.cells.length && !p.dropped) { cells += p.cells.length; done += p.nDone || (p.done ? p.done.reduce((s, v) => s + (v ? 1 : 0), 0) : 0); }
+const pc = (v) => S.onT ? Math.round(v / S.onT * 100) : 0;
+const out = { scene: SCENE, secs: SECS, idle: pc(S.idle), blocked: pc(S.blocked), crowd: +S.crowd.toFixed(1), swing: +S.swing.toFixed(1),
+  built: cells ? Math.round(done / cells * 100) : 0, ended: endT, onSecs: +S.onT.toFixed(0),
+  crowdBy: Object.entries(S.by).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k, v]) => k + ' ' + v.toFixed(0)),
+  parts: J.parts.map((p) => p.id + ':' + p.state),
+  worst: [...per].filter(([, P]) => P.on).map(([m, P]) => [m.label || m.kind, Math.round((P.idle + P.blocked) / P.on * 100), Math.round(P.blocked / P.on * 100)]).sort((a, b) => b[1] - a[1]).slice(0, 6),
+  radio: X.radio && X.radio.stats ? X.radio.stats : null, foreman: F ? { backins: F.stats.backins, turns: F.stats.turns, waits: F.stats.swingWaits, joins: F.stats.joins } : null };
+console.log(JSON.stringify(out));
+process.exit(0);
+`);
+// each scene runs with a few dice (SEEDS, default 3) side by side, and the numbers are averaged: one run alone is too
+// much a matter of luck (who reached the site first) to compare a change by
+const SEEDS = (process.env.SEEDS || '1,2,3').split(',').map(Number);
+const { spawn } = await import('child_process');
+const one = (sc, seed) => new Promise((done) => {
+  const ch = spawn(process.execPath, [runner, sc, String(SECS)], { cwd: RUN, env: { ...process.env, SEED: String(seed) } });
+  let out = '', err = '';
+  ch.stdout.on('data', (b) => { out += b; }); ch.stderr.on('data', (b) => { err += b; });
+  ch.on('close', () => {
+    if (process.env.TRACE) console.log(err);
+    let o; try { o = JSON.parse(out.trim().split('\n').pop()); } catch { o = { err: (err || out).slice(-2500) }; }
+    done(o);
+  });
+});
+const res = [];
+for (const sc of scenes) {
+  const runs = await Promise.all(SEEDS.map((sd) => one(sc, sd)));
+  const bad = runs.find((o) => o.err);
+  const avg = (k) => +(runs.reduce((a, o) => a + (o[k] || 0), 0) / runs.length).toFixed(1);
+  const o = bad ? { scene: sc, err: bad.err } : { scene: sc, idle: avg('idle'), blocked: avg('blocked'), crowd: avg('crowd'), swing: avg('swing'), built: avg('built'), runs };
+  res.push(o);
+  if (!JSONOUT) {
+    if (o.err) console.log(`FAIL crew ${sc}: ${o.err}`);
+    else {
+      console.log(`crew ${sc}: idle ${o.idle}% blocked ${o.blocked}% crowd ${o.crowd} pair-s swing ${o.swing} s, built ${o.built}% in ${SECS} s (mean of ${runs.length})`);
+      if (process.env.VERBOSE) for (const r of runs) console.log(`  idle ${r.idle} blocked ${r.blocked} crowd ${r.crowd} built ${r.built} worst: ${r.worst.map((w) => `${w[0]} ${w[1]}%`).join(', ')}\n    crowd by: ${r.crowdBy.join(', ')}\n    parts: ${r.parts.join(' ')}`);
+    }
+  }
+}
+const all = res.filter((o) => !o.err);
+if (all.length > 1 && !JSONOUT) {
+  const m = (k) => +(all.reduce((a, o) => a + o[k], 0) / all.length).toFixed(1);
+  console.log(`crew all: idle ${m('idle')}% blocked ${m('blocked')}% crowd ${m('crowd')} pair-s swing ${m('swing')} s, built ${m('built')}%`);
+}
+if (JSONOUT) console.log(JSON.stringify(res));
+fs.rmSync(RUN, { recursive: true, force: true });
+process.exit(res.some((o) => o.err) ? 1 : 0);
