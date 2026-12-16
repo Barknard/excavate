@@ -13,6 +13,7 @@
 import { World, WATER_LEVEL, G, B, hash2 } from './biomes.js';
 import { RainDamp } from './damp.js';
 import { Geology } from './geology.js';
+import { season } from './season.js';
 
 export const CHUNK = 16;              // world units a chunk
 export const FINE = 128;              // fine cells a chunk side (0.125 units, the sandbox's own cell)
@@ -29,6 +30,11 @@ const SUB = FINE / CN;                // fine cells a coarse cell side (4)
 // ---------------- the world (biomes.js makes it from the seed) ----------------
 export const WATER = WATER_LEVEL;     // the lake and the puddles sit at this level (the river runs down to it: WS)
 const GRASS_T = 0.06;                 // how thick the grass lies on the soil
+// Row 55 winter (season.js): snow lies this thick over the land, outside the desert, the beach and the jungle, the
+// yard and the tracks (the work spots stay as they are), the water, and bare rock (too steep to hold it); dry enough
+// to stay snow (SNOW_M), so it plows and piles as snow, not slush
+const SNOW_T = 0.22, SNOW_M = 0.12, TRACK_CLEAR = 3.4, YARD_CLEAR = YARD + 3;
+const NO_SNOW = new Set([B.DESERT, B.BEACH, B.JUNGLE]);
 const GROUND_LAYER = 0.004;           // as in sim.js: thinner than this, a top layer is not there at all
 const STEEP = 0.6;                    // steeper than this (about 31 degrees) fresh ground is held by its rock
 
@@ -139,7 +145,19 @@ export class ChunkStore {
       }
       const WS = this.WS;
       this.Wm[cell] = (a + b + c + d) * 0.25 < (WS[k] + WS[k + 1] + WS[k + W] + WS[k + W + 1]) * 0.25 - 0.004 ? 1 : 0;
+      if (season.now === 'winter') this.snowOn(cell, xc, zc, o);
     }
+  }
+
+  // row 55 winter: a snow skin on coarse cell `cell` (at xc, zc; o: the world's sample there), over what was on top
+  snowOn(cell, xc, zc, o) {
+    const g = this.K[cell], u = this.U[cell];
+    if (o.water || this.Wm[cell] || this.M[cell] > 200 || NO_SNOW.has(o.b)) return;
+    if (Math.max(Math.abs(xc), Math.abs(zc)) < YARD_CLEAR || o.track < TRACK_CLEAR) return;
+    if (g === G.ROCK || g === G.RED || u === G.ROCK || u === G.RED || g === G.SNOW) return;
+    const under = g === G.GRASS ? u : g;
+    this.K[cell] = this.K0[cell] = G.SNOW; this.U[cell] = this.U0[cell] = under;
+    this.M[cell] = Math.min(this.M[cell], Math.round(SNOW_M * 255)); this.S[cell] = Math.min(this.S[cell], Math.round(SNOW_M * 254));
   }
 
   static chunkOf(x, z) { return [Math.floor((x - MAP_X0) / CHUNK), Math.floor((z - MAP_Z0) / CHUNK)]; }
@@ -275,7 +293,7 @@ export class ChunkStore {
         // how thick the top layer is: grass a thin skin on its soil, loose ground on rock down to the rock
         let t = 0;
         if (g !== u) {
-          t = u === G.ROCK || u === G.RED ? h - rk : GRASS_T;
+          t = u === G.ROCK || u === G.RED ? h - rk : g === G.SNOW ? SNOW_T : GRASS_T;
           if (t < GROUND_LAYER) { g = u; t = 0; }
         }
         A.mat[k] = g; A.under[k] = u; A.top[k] = t;
