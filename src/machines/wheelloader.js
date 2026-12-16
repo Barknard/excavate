@@ -109,7 +109,7 @@ export class WheelLoader extends LoaderBase {
     this.tiltRam.set(this._a2, tr(0.45, 1.08, this._b2));
   }
   animate(dt) {
-    const st = clamp(this.kappa * 1.2, -0.45, 0.45);
+    const st = clamp(this.kappa * 1.2, -0.34, 0.34);   // (no further: the lift arms swing back into the cab front, row 66)
     this.steerVis += (st - this.steerVis) * Math.min(1, dt * 4);
     this.front.rotation.y = this.steerVis;
     const a = this.travel / 0.48;

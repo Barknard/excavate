@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import * as FD from '../fleetdetail.js';
 import { trackSag, sagAt, SAG_N } from '../ride.js';
 import { Machine, _w } from './machine.js';
+import { backToLane, laneStep, sweepLanes } from '../lanework.js';
 import { BK, CB, DK, LR, Ram, ST, TAU, TEMPLATES, Y, YD, box, cab, clamp, cyl, ease, lamp, lampMarker, tailLamps, lerp, marker, mats, pin, precleaner, profile, rails, rbox, sphere, stack, tube, HEFT } from './kit.js';
 
 // ======================================================================================================================
@@ -238,14 +239,13 @@ export class Bulldozer extends Machine {
         if (d > 11) start = { x: p.x - ux * 10, z: p.z - uz * 10 };
       }
     }
-    const steps = [this.bladeTo(1, 0.4)];
+    const steps = this.bladeT < 0.98 ? [this.bladeTo(1, 0.4)] : [];
     if (start) {
+      // the next pass starts back along the lane it just pushed (or the one beside it): it backs straight up to it, as
+      // a dozer does on site, rather than turning round, driving there and turning round again (lanework.js laneBack)
       const face = Math.atan2(end.x - start.x, end.z - start.z);
-      // the next push the same way, starting back where this one began: back down the cut just made to it, as a
-      // dozer does, rather than turning round at the pile
-      const back = this.backAlong(start, face, 0.2);
-      if (back) steps.push(back);
-      steps.push({ k: 'drive', x: start.x, z: start.z, face, tol: 0.15 });
+      const lane = backToLane(this, start.x, start.z, face);
+      steps.push({ k: 'drive', x: start.x, z: start.z, face, tol: 0.15, lane });
     }
     steps.push(this.bladeTo(0, 0.6));
     steps.push({ k: 'drive', x: end.x, z: end.z, work: true, tool: this.pushTool, speed: 1.1, tol: 0.15 });
@@ -257,9 +257,13 @@ export class Bulldozer extends Machine {
   planArea(poly) {
     // a painted stroke: the blade's edge starts just short of where the paint starts and stops a little past where it
     // ends, so the heap it pushes is left as a pile just beyond the paint
-    if (this.planStroke) return this.planPasses(poly, DZ.BW * 0.85, { ext0: DZ.BLADE_Z + 0.25, ext1: 0.6 - DZ.BLADE_Z, oneWay: true, cap: 10 });
+    // (lanes in order across the patch, so it only ever backs over to the lane beside: lanework.js sweepLanes)
+    if (this.planStroke) return sweepLanes(this.planPasses(poly, DZ.BW * 0.85, { ext0: DZ.BLADE_Z + 0.25, ext1: 0.6 - DZ.BLADE_Z, oneWay: true, cap: 10 }), this.planStroke);
     return this.planPasses(poly, DZ.BW * 0.85, { ext0: 0.8, ext1: 1.4, oneWay: true, cap: 10 });
   }
+
+  // backing up a lane between pushes (lanework.js laneStep); every other drive as usual
+  driveStep(dt, s) { return laneStep(this, dt, s, (d, q) => super.driveStep(d, q)); }
 
   // a pass that still stands well above its level (it cuts only DZ_CUT deep in one go) is pushed again
   orderDone(T) { this.passAgain(T, DZ.BLADE_Z, DZ_REPEAT, DZ_LEFT); }

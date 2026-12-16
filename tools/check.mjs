@@ -312,6 +312,24 @@ if (!FAST && !failed && !process.env.NOPOUR && fs.existsSync(path.join(GAME, 'to
   if (r.status === 0) ok('pour', `${n} pour checks passed (line and L pours, no driving on fresh cement)`);
   else fail('pour', (bad.length ? bad.join('; ') : 'the pour check did not run:\n' + String(r.stderr || out).slice(-2000)));
 }
+// 11 work: a tapped tree or rock gets that very one worked and finished by the tree cutter or rock breaker, and a tap on open ground stays a move (Lane U's meter, tools/workcheck.mjs, fixed dice)
+if (!FAST && !failed && !process.env.NOWORK && fs.existsSync(path.join(GAME, 'tools/workcheck.mjs'))) {
+  const r = spawnSync(process.execPath, [path.join(GAME, 'tools/workcheck.mjs')], { cwd: GAME, encoding: 'utf8', timeout: 3 * 60 * 1000 });
+  const out = String(r.stdout || '');
+  const bad = out.split('\n').filter((l) => l.startsWith('FAIL'));
+  const n = out.split('\n').filter((l) => l.startsWith('ok')).length;
+  if (r.status === 0) ok('work', `${n} tap-to-work checks passed (tree cutter, rock breaker, tap on open ground)`);
+  else fail('work', (bad.length ? bad.join('; ') : 'the work check did not run:\n' + String(r.stderr || out).slice(-2000)));
+}
+// 12 grip: wheels slow and spin in mud and soupy sand, tracks hold better, slick clay stalls a wheeled climb (Lane U's meter, tools/gripcheck.mjs, fixed dice)
+if (!FAST && !failed && !process.env.NOGRIP && fs.existsSync(path.join(GAME, 'tools/gripcheck.mjs'))) {
+  const r = spawnSync(process.execPath, [path.join(GAME, 'tools/gripcheck.mjs')], { cwd: GAME, encoding: 'utf8', timeout: 3 * 60 * 1000 });
+  const out = String(r.stdout || '');
+  const bad = out.split('\n').filter((l) => l.startsWith('FAIL'));
+  const n = out.split('\n').filter((l) => l.startsWith('ok')).length;
+  if (r.status === 0) ok('grip', `${n} wet ground grip checks passed (mud, soupy sand, slick clay; wheels vs tracks)`);
+  else fail('grip', (bad.length ? bad.join('; ') : 'the grip check did not run:\n' + String(r.stderr || out).slice(-2000)));
+}
 fs.rmSync(RUN, { recursive: true, force: true });
 console.log(failed ? `\n${failed} stage(s) failed: do not push` : '\nall checks passed');
 process.exit(failed ? 1 : 0);

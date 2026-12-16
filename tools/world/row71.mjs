@@ -82,7 +82,8 @@ const rk = patch(rx, rz, 2, SOIL, 0.15);
 const tDry = G.cost(rx, rz, truck), dDry = G.cost(rx, rz, dozer), stDry = G.at(rx, rz, {}).state;
 for (const k of rk) s.m[k] = 1;
 const tWet = G.cost(rx, rz, truck), dWet = G.cost(rx, rz, dozer), stWet = G.at(rx, rz, {}).state;
-need(tWet > tDry * 1.6 && (tWet - tDry) > 2 * (dWet - dDry), `soil ${stDry} -> ${stWet}: truck ${tDry.toFixed(2)} -> ${tWet.toFixed(2)}, tracked ${dDry.toFixed(2)} -> ${dWet.toFixed(2)}`);
+// (flat mud costs 1 over the speed kept there: about 1.56 for a truck, 1.2 for a dozer, ride.js Heft numbers)
+need(tWet > tDry * 1.4 && (tWet - tDry) > 2 * (dWet - dDry), `soil ${stDry} -> ${stWet}: truck ${tDry.toFixed(2)} -> ${tWet.toFixed(2)}, tracked ${dDry.toFixed(2)} -> ${dWet.toFixed(2)}`);
 // slick clay on a slope costs wheels more than slick clay on the flat
 const fl = { on: true, obstacle: 0, slope: 0, water: 0, firm: 0.32, grip: 0.18, kind: CLAY, road: 0 };
 const sl = { ...fl, slope: 0.3 };
