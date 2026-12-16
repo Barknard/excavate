@@ -1321,7 +1321,7 @@ export class Input {
   clearHold() { if (this.holdTimer) { clearTimeout(this.holdTimer); this.holdTimer = null; } }
 
   // ---- row 81: drawing a road. The finger draws its centre line (roadline.js keeps the bends gentle); the plan shows
-  // its four layers as it grows; on lift a long enough road goes to the crew's build (builder.road), else it fades.
+  // its five layers as it grows; on lift a long enough road goes to the crew's build (builder.road), else it fades.
   roadClip() {
     return (x, z) => {
       const P = this.preserveApi();
