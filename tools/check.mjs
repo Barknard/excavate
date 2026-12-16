@@ -74,8 +74,22 @@ try {
 const RUN = fs.mkdtempSync(path.join(os.tmpdir(), 'excavate-check-'));
 fs.mkdirSync(path.join(RUN, 'node_modules/three'), { recursive: true });
 fs.writeFileSync(path.join(RUN, 'node_modules/three/package.json'), '{"name":"three","type":"module","main":"index.js"}');
-fs.writeFileSync(path.join(RUN, 'node_modules/three/index.js'), `export * from ${JSON.stringify(pathToFileURL(path.join(GAME, 'vendor/three.min.js')).href)};
-export class WebGLRenderer { constructor() { this.shadowMap = {}; this.pr = 1; globalThis.__renders = 0; } setPixelRatio(p) { this.pr = p; } getPixelRatio() { return this.pr; } setSize() {} render(scene) { globalThis.__renders++; scene.updateMatrixWorld(); } }\n`);
+const THREE_URL = JSON.stringify(pathToFileURL(path.join(GAME, 'vendor/three.min.js')).href);
+// the stand-in renderer draws nothing; when globalThis.__countDraws is on it counts what a real one would draw:
+// one call per visible mesh, line or points object (one per material group), skipping what the camera cannot see
+fs.writeFileSync(path.join(RUN, 'node_modules/three/index.js'), `export * from ${THREE_URL};
+import { Frustum, Matrix4 } from ${THREE_URL};
+const fr = new Frustum(), pv = new Matrix4();
+export class WebGLRenderer { constructor() { this.shadowMap = {}; this.pr = 1; this.info = { render: { calls: 0, triangles: 0 } }; globalThis.__renders = 0; } setPixelRatio(p) { this.pr = p; } getPixelRatio() { return this.pr; } setSize() {}
+  render(scene, camera) { globalThis.__renders++; scene.updateMatrixWorld(); if (!globalThis.__countDraws || !camera) return;
+    camera.updateMatrixWorld(); pv.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse); fr.setFromProjectionMatrix(pv);
+    let calls = 0, tris = 0;
+    const walk = (o) => { if (!o.visible) return;
+      if ((o.isMesh || o.isLine || o.isPoints || o.isSprite) && o.geometry && (o.frustumCulled === false || o.isInstancedMesh || fr.intersectsObject(o))) {
+        const g = o.geometry, n = Array.isArray(o.material) ? Math.max(1, g.groups.length) : 1; calls += n;
+        if (o.isMesh) { const c = g.index ? g.index.count : (g.attributes.position ? g.attributes.position.count : 0); tris += c / 3 * (o.isInstancedMesh ? o.count : 1); } }
+      for (const k of o.children) walk(k); };
+    walk(scene); this.info.render.calls = calls; this.info.render.triangles = Math.round(tris); } }\n`);
 fs.cpSync(SRC, path.join(RUN, 'src'), { recursive: true });
 fs.writeFileSync(path.join(RUN, 'package.json'), '{"type":"module"}');
 const mod = (p) => import(pathToFileURL(path.join(RUN, 'src', p)).href);
@@ -219,6 +233,12 @@ run(2); const tb = Date.now(); run(5); out.busyMs = +((Date.now() - tb) / 300).t
   for (let i = 0; i < 360; i++) { const f0 = process.cpuUsage(); tick(); const f = process.cpuUsage(f0); worst = Math.max(worst, (f.user + f.system) / 1000); }
   const cu = process.cpuUsage(c0);
   out.heavyMs = +((cu.user + cu.system) / 1000 / 360).toFixed(2); out.heavyWorst = Math.round(worst);
+  // after the timing: what a real renderer would draw (close, far and in between), and how the fleet spent the time
+  globalThis.__countDraws = true;
+  let calls = [], tris = 0;
+  for (let i = 0; i < 30; i++) { tick(); const ri = (X.renderer || X.playlog?.renderer)?.info?.render; if (ri) { calls.push(ri.calls); tris = Math.max(tris, ri.triangles); } }
+  out.draws = calls.length ? Math.max(...calls) : null; out.tris = tris;
+  const sm = X.playlog?.summary?.(); if (sm) out.shares = sm.machines;
   for (const m of X.fleet) if (!Number.isFinite(m.root.position.x)) out.nan.push(m.kind);
 }
 console.log(JSON.stringify(out));
@@ -241,7 +261,8 @@ process.exit(0);
     const hres = go('heavy');
     if (hres.err) fail('heavy', 'the sandbox did not boot or run:\n' + hres.err);
     else {
-      const hv = `${hres.heavyMs} ms a frame with every machine on a work area, the crane carrying and the player digging and pouring (worst frame ${hres.heavyWorst} ms, budget ${BUDGET_HEAVY_MS})`;
+      const sh = hres.shares ? `; fleet time ${Object.entries(hres.shares).map(([k, v]) => k + ' ' + Math.round(v * 100) + '%').join(', ')}` : '';
+      const hv = `${hres.heavyMs} ms a frame with every machine on a work area, the crane carrying and the player digging and pouring (worst frame ${hres.heavyWorst} ms, budget ${BUDGET_HEAVY_MS}); ${hres.draws ?? '?'} draw calls, ${hres.tris ? Math.round(hres.tris / 1000) + 'k' : '?'} triangles${sh}`;
       if (hres.nan.length) fail('heavy', 'NaN in ' + hres.nan.join(' '));
       else hres.heavyMs > BUDGET_HEAVY_MS ? fail('heavy', hv) : ok('heavy', hv);
     }

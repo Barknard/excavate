@@ -30,6 +30,7 @@ import { Teams } from './teamup.js';   // teams: a ring in the team's colour und
 import { track as trackRegions } from './region.js';
 import { PRESERVE, PRESERVE_SPAN, Preserve } from './preserve.js';   // the Nature Preserve (hidden address ?preserve=1)
 import { Weather } from './weather.js';   // weather hook: clouds, showers that make puddles, sunny spells that dry them
+import { playlog } from './playlog.js';   // row 64: frame times, draw calls, stuck machines and errors, saved from the parent panel
 
 // The site is huge: 64 x 64 units of sand. At the starting zoom you have to zoom out about four times
 // before the edges come into view.
@@ -571,7 +572,7 @@ function frame(now) {
   requestAnimationFrame(frame);
   let dt = Math.min(0.1, (now - last) / 1000);
   last = now;
-  if (panel.isOpen && quiet > 30) return;
+  if (panel.isOpen && quiet > 30) { playlog.tick(dt, false); return; }
 
   acc += dt; time += dt;
   let steps = 0;
@@ -614,12 +615,13 @@ function frame(now) {
 
   // when nothing at all is moving, stop drawing to save the battery
   quiet = busy ? 0 : quiet + 1;
-  if (quiet > 30) return;
+  if (quiet > 30) { playlog.tick(dt, false); return; }
   drawScene();
+  playlog.tick(dt, true);
 
   // if this device struggles, draw at a lower resolution instead of stuttering
   frameAvg += (dt * 1000 - frameAvg) * 0.05;
-  if (frameAvg > 24 && dpr > 1) { if (++slowFrames > 120) { dprDrop += 0.25; layoutCamera(); slowFrames = 0; frameAvg = 16; } }
+  if (frameAvg > 24 && dpr > 1) { if (++slowFrames > 120) { dprDrop += 0.25; layoutCamera(); playlog.dprDrop(dpr); slowFrames = 0; frameAvg = 16; } }
   else slowFrames = 0;
 }
 
@@ -648,6 +650,7 @@ if (preserve) preserve.attach({ scene, camera, cam, canvas, scenery, select, wak
 layoutCamera();
 select(TOOLS.includes(store.data.tool) ? store.data.tool : 'shovel');
 terrain.updateAll();
+playlog.attach({ renderer, fleet, mode: preserve ? 'preserve' : 'sandbox', seed: preserve ? preserve.seed : undefined });
 requestAnimationFrame((t) => { last = t; frame(t); });
 document.body.classList.add('ready');
 
@@ -663,4 +666,4 @@ if (/[?&]animals=1/.test(location.search || '')) import('./animals.js').then((m)
 if (preserve) import('./animals.js').then((m) => preserve.addAnimals(m, { scene, camera, fleet, audio, crew, input, view: viewInfo, playing: sitePlaying }));   // the preserve's animals, each in its area
 
 // for testing from the console
-window.excavate = { ambience, sand, excavator, fleet, select, toolbar, selBox, daylight, cam, audio, store, input, marker, terrain, particles, goodnight, extras, turnMe, fullScreen, crane, crew, radio, builder, buildArea, preserve, weather, teams };   // weather hook: excavate.weather.set('rain') forces a state
+window.excavate = { ambience, sand, excavator, fleet, select, toolbar, selBox, daylight, cam, audio, store, input, marker, terrain, particles, goodnight, extras, turnMe, fullScreen, crane, crew, radio, builder, buildArea, preserve, weather, teams, playlog };   // weather hook: excavate.weather.set('rain') forces a state
