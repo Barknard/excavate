@@ -59,6 +59,8 @@ import { dropFor, showAuto, hideAuto, pileAxes, aimDrop } from './teamup.js';   
 import { Region, inArea } from './region.js';
 import { trackSag, sagAt, SAG_N } from './ride.js';
 import { CHUNK, NCX, NCZ, MAP_X0, MAP_Z0 } from './chunks.js';
+import { boxPoints } from './hull.js';
+import { groundLift } from './tooldepth.js';
 
 const { CB, rbox, box, cyl, pin, rod, sphere, profile, tube, torus, marker, cab, lamp, stack, precleaner, rails, Ram, lampMarker,
   solve2, poseStep, propsOf, AX_X, ease, clamp, wrapAngle } = K;
@@ -357,7 +359,17 @@ export class Feller extends Machine {
     const p = this.pose;
     if (!p || !this.upper) return;
     this.upper.rotation.y = p.swing;
-    const [a1, s] = solve2(p.r, p.y, FB.L1, FB.L2);
+    let [a1, s] = solve2(p.r, p.y + (this.headUp || 0), FB.L1, FB.L2);
+    // row 67: the head (its saw and arms) never deeper in the ground than a cut: on a slope its uphill edge would go
+    // into the bank, so it rides that much higher (a taller stump), easing back down as the ground allows
+    if (this.sand && this.root.parent) {
+      this.fboom.rotation.x = -a1; this.fstick.rotation.x = -(s - a1); this.fhang.rotation.x = s;
+      this.root.updateMatrixWorld(true);
+      const pts = this._headPts || (this._headPts = boxPoints(this.fhang, new Set(), 1));
+      const lift = groundLift(this.sand, this.fhang, pts, 0.3);
+      const up = this.headUp || 0, want = lift > 0 ? up + lift : up > 0 && !groundLift(this.sand, this.fhang, pts, 0.26) ? Math.max(0, up - 0.02) : up;
+      if (want !== up) { this.headUp = Math.min(1, want); [a1, s] = solve2(p.r, p.y + this.headUp, FB.L1, FB.L2); }
+    }
     this.fboom.rotation.x = -a1;
     this.fstick.rotation.x = -(s - a1);
     this.fhang.rotation.x = s;   // the head hangs upright whatever the arm does
