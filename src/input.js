@@ -1278,7 +1278,7 @@ export class Input {
     const m = this.load;
     if (this.carry <= 0 || !this.carryAt || this.asleep) { const was = m.visible; m.visible = false; return was; }
     const size = Math.cbrt(this.carry * this.dx2) * 0.62;
-    const a = this.carryAt, g = this.sand.inside(a.x, a.z) ? this.sand.heightAt(a.x, a.z) : 0;
+    const a = this.carryAt, g = this.sand.heightAt(a.x, a.z);
     m.visible = true;
     m.scale.setScalar(size);
     m.position.set(a.x, g + 0.35 + size * 0.5 + Math.sin(time * 2.2) * 0.04, a.z);
