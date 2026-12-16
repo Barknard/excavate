@@ -330,6 +330,15 @@ if (!FAST && !failed && !process.env.NOGRIP && fs.existsSync(path.join(GAME, 'to
   if (r.status === 0) ok('grip', `${n} wet ground grip checks passed (mud, soupy sand, slick clay; wheels vs tracks)`);
   else fail('grip', (bad.length ? bad.join('; ') : 'the grip check did not run:\n' + String(r.stderr || out).slice(-2000)));
 }
+// 14 roll: the roller works a strip in lanes, forward and back, facing the way of the strip, no loops (Lane U's meter, tools/rollcheck.mjs, fixed dice)
+if (!FAST && !failed && !process.env.NOROLL && fs.existsSync(path.join(GAME, 'tools/rollcheck.mjs'))) {
+  const r = spawnSync(process.execPath, [path.join(GAME, 'tools/rollcheck.mjs')], { cwd: GAME, encoding: 'utf8', timeout: 3 * 60 * 1000 });
+  const out = String(r.stdout || '');
+  const bad = out.split('\n').filter((l) => l.startsWith('FAIL'));
+  const n = out.split('\n').filter((l) => l.startsWith('ok')).length;
+  if (r.status === 0) ok('roll', `${n} roller checks passed (lanes forward and back, no loops)`);
+  else fail('roll', (bad.length ? bad.join('; ') : 'the roll check did not run:\n' + String(r.stderr || out).slice(-2000)));
+}
 fs.rmSync(RUN, { recursive: true, force: true });
 console.log(failed ? `\n${failed} stage(s) failed: do not push` : '\nall checks passed');
 process.exit(failed ? 1 : 0);
