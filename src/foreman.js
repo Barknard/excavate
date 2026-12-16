@@ -53,9 +53,14 @@ import { SiteCards } from './sitecards.js';
 import { isFree, greet, areasOf, YIELD, depotOf, depotDump, areaKind, pileKind, pileHasEnough, pileStocked } from './team.js';
 import { GROUND } from './materials.js';
 import { dropFor, sandSpots, showAuto, hideAuto, pileAxes } from './teamup.js';   // the team's unload flag, planted by the child (jobring.js Drop spot)
+import { logOrder } from './orderlog.js';   // (row 47) the grown-up's order log
 import { overlapAt, hit } from './contact.js';
+import { moverOf } from './ground.js';
+import { playlog } from './playlog.js';
 
 const TICK = 0.25;                 // seconds between the foreman's looks at the site
+const STUCK_T = 2;                 // seconds without getting anywhere before a driving machine backs out (stuckTick)
+const NOGO_T = 45;                 // how long it keeps clear of the spot it got stuck on
 const SWING_R = 5.7;               // excavator reach (4.6) plus tail swing and a little room
 const QUEUE_D = SWING_R + 3.4;     // trucks wait this far from the digger
 const SLOT_GAP = 4.6;              // between trucks waiting in line
@@ -94,6 +99,24 @@ function quiet(reg) {
 }
 function copyRegion(a) { return a.minus(new Region(a.size, a.ox, a.oz)); }
 
+// where a machine stuck against something backs out to: it tries straight back and back on part lock either way,
+// in short steps, and takes the way that stays clear the longest (up to 2.8 m); dir is the way it was going
+function backOutPoint(m, dir) {
+  const p = m.root.position, R = (m.spec && m.spec.steer === 'wheel' && m.spec.turnR) || 0;
+  let best = null, bl = -1;
+  for (const k of R ? [0, 0.6, -0.6] : [0]) {
+    let x = p.x, z = p.z, h = m.heading, l = 0;
+    while (l < 2.8) {
+      const dh = -dir * 0.4 * k / (R || 1), mh = h + dh / 2;
+      const nx = x - Math.sin(mh) * dir * 0.4, nz = z - Math.cos(mh) * dir * 0.4;
+      if (m.collides && m.collides(nx, nz, h + dh)) break;
+      x = nx; z = nz; h += dh; l += 0.4;
+    }
+    if (l > bl + 0.3) { bl = l; best = [x, z, l]; }
+  }
+  return bl >= 0.8 ? best : [p.x - Math.sin(m.heading) * dir * 2.5, p.z - Math.cos(m.heading) * dir * 2.5, bl];
+}
+
 export class Foreman {
   constructor({ sand, fleet }) {
     this.sand = sand; this.fleet = fleet;
@@ -108,7 +131,7 @@ export class Foreman {
     this.cards = null;               // the cards (made the first time a plan shows)
     this._g = {};
     this.stats = { crews: 0, backins: 0, turns: 0, joins: 0, holds: 0, swingWaits: 0, clears: 0, breaks: 0, fells: 0, phases: [], ms: 0, ticks: 0,
-      plans: 0, steps: [] };
+      plans: 0, steps: [], stuck: 0, unstuck: [] };
   }
 
   // ------------------------------------------------------------------ the ground
@@ -170,11 +193,109 @@ export class Foreman {
     this.fillTick();
     for (let i = this.chains.length - 1; i >= 0; i--) if (this.chainTick(this.chains[i])) this.chains.splice(i, 1);
     this.planTick();
+    this.stuckTick();
+    this.dropTick();
     if ((this.keepT = (this.keepT || 0) - TICK) <= 0) { this.keepT = KEEP_T; this.keepClear(); }
     if ((this.stockT = (this.stockT || 0) - TICK) <= 0) { this.stockT = STOCK_T; this.restock(); }
     this.stats.ticks++;
     if (t0) this.stats.ms += performance.now() - t0;
     return false;   // the foreman never keeps the picture drawing by itself
+  }
+
+  // ------------------------------------------------------------------ stuck on the ground (row 70)
+  // Eddie: "some machines are getting stuck on cliff or rock". A machine on a drive that has not got anywhere for
+  // STUCK_T (not moved a third of a metre, not got nearer its goal) with no other machine beside it is stuck on the
+  // ground itself: it backs out to where it was a few metres ago, keeps clear of the spot ahead of it for a while (its
+  // own noGo, which the planners in nav.js and travel.js read) and plans its way again. Traffic (another machine right
+  // there) is left to giving way; work passes (a dozer pushing into a heap) and shuffles of its own are left alone.
+  stuckTick() {
+    const g = this._g;
+    for (const m of this.fleet) {
+      if (!m.root) continue;
+      if (m._noGo && m._noGo.length) m._noGo = m._noGo.filter((o) => o.until > this.now);
+      const p = m.root.position, s = m.steps && m.steps[0];
+      const W = m._stk || (m._stk = { x: p.x, z: p.z, t: 0, bd: Infinity, step: null, tries: 0 });
+      const driving = s && s.k === 'drive' && !s.hold && !s.work && !s.backout && !s.giveWay && !s.aside && !s.search && !m.parked && !asleep(m) && (s.t || 0) > 1;
+      if (!driving || W.step !== s) { W.step = driving ? s : null; W.t = 0; W.x = p.x; W.z = p.z; W.bd = Infinity; if (!driving) W.tries = 0; continue; }
+      const gd = Math.hypot(s.x - p.x, s.z - p.z);
+      if (Math.hypot(p.x - W.x, p.z - W.z) > 0.35 || gd < W.bd - 0.3) { W.x = p.x; W.z = p.z; W.bd = Math.min(W.bd, gd); W.t = 0; continue; }
+      if ((W.t += TICK) < STUCK_T) continue;
+      W.t = 0;
+      const rad = m.radius || 1.6;
+      if (this.fleet.some((o) => o !== m && o.root && !o.prop && Math.hypot(o.root.position.x - p.x, o.root.position.z - p.z) < rad + (o.radius || 1.6) + 0.6)) continue;
+      // what it is up against: the ground just ahead of the way it was going
+      // which way it was pushing: toward whatever last stopped it, else the way the wheels were turning
+      let dir = m.reversing ? -1 : 1;
+      const bk = m.blocker, bp = bk && (bk.root ? bk.root.position : bk.x !== undefined ? bk : null);
+      if (bp && Math.hypot(bp.x - p.x, bp.z - p.z) < rad + (bk.radius || 1) + 1.5) dir = (bp.x - p.x) * Math.sin(m.heading) + (bp.z - p.z) * Math.cos(m.heading) >= 0 ? 1 : -1;
+      const fx = Math.sin(m.heading) * dir, fz = Math.cos(m.heading) * dir;
+      const ax = p.x + fx * (rad * 0.9 + 0.6), az = p.z + fz * (rad * 0.9 + 0.6);
+      let cause = 'stuck';
+      const G = m.sand && m.sand.ground;
+      if (G && typeof G.at === 'function') {
+        const mv = moverOf(m);
+        G.at(ax, az, g);
+        if (g.obstacle === 2) cause = 'boulder';
+        else if (g.slope > mv.maxSlope) cause = 'cliff';
+        else if (g.water > mv.maxWade) cause = 'water';
+        else if (G.at(p.x, p.z, g).slope > mv.maxSlope * 0.8) cause = 'slope';
+      }
+      if (++W.tries > 3) {
+        // the same drive stuck again and again: stop calmly where it is rather than keep trying
+        s.done = true; W.tries = 0;
+        playlog.event('stuck', { machine: m.label || m.kind, x: +p.x.toFixed(1), z: +p.z.toFixed(1), cause, gaveUp: true });
+        continue;
+      }
+      (m._noGo || (m._noGo = [])).push({ x: ax, z: az, r: Math.max(1.2, rad * 0.8), until: this.now + NOGO_T });
+      // back away from it: straight back, or back on a part lock either way, whichever stays clear the longest
+      let [bx, bz, bl] = backOutPoint(m, dir), back = true;
+      if (bl < 0.8) { const o = backOutPoint(m, -dir); if (o[2] > bl) { [bx, bz] = o; back = false; } }   // boxed in behind: out the other way
+      if (m.clampXZ) [bx, bz] = m.clampXZ(bx, bz);
+      // a leg of a planned route goes (it may lead over the very spot): the drive it was part of plans again from there
+      while (m.steps[0] && m.steps[0].leg) m.steps.shift();
+      const nx = m.steps[0];
+      if (nx && nx.k === 'drive') { nx.route = null; nx.search = null; nx.legsDone = false; nx.turned = 0; }
+      m.steps.unshift({ k: 'drive', x: bx, z: bz, rev: back === (dir > 0), tol: 0.6, maxT: 7, noRoute: true, backout: true, touch: true });
+      m.v = 0; m.drive = null; m.kf = 0; m.kt = 0; m.esc = null; m.blockT = 0;   // no wriggle left over from the drive it was stuck on
+      m._replan = true;   // a long drive across the preserve (travel.js) plans again round the spot
+      this.stats.stuck++;
+      if (this.stats.unstuck.length < 40) this.stats.unstuck.push({ m: m.label || m.kind, cause, x: +p.x.toFixed(1), z: +p.z.toFixed(1), t: +this.now.toFixed(1) });
+      playlog.event('stuck', { machine: m.label || m.kind, x: +p.x.toFixed(1), z: +p.z.toFixed(1), cause });
+    }
+  }
+
+  // a truck bringing sand to a build tips at its spots in turn: before it takes the next, the foreman puts first one
+  // that nobody stands on, outside every digger's swing, and not where another truck is tipping (row 70, Eddie:
+  // "it's like all of them are ... not talking or coordinating"); the nearest such spot to the truck, so it does not
+  // cross the site to a far one
+  dropTick() {
+    for (const t of this.fleet) {
+      const j = t.job, Zs = t.dumpZone;
+      if (t.kind !== 'dumptruck' || !j || j.kind !== 'bring' || !j.build || !Zs || Zs.length < 2 || t.hauling()) continue;
+      const n = Zs.length, i0 = t.dumpNext % n, p = t.root.position;
+      const busy = (z) => {
+        for (const Z of this.zones) if (Z.owner !== t && Math.hypot(z.x - Z.x, z.z - Z.z) < Z.r + 0.5) return true;
+        for (const o of this.fleet) {
+          if (o === t || !o.root || o.prop || o.kind === 'worker') continue;
+          const op = o.root.position;
+          if (Math.hypot(z.x - op.x, z.z - op.z) < (o.radius || 1.6) + (t.radius || 1.6) * 0.7 + 0.4) return true;
+          const g = o.kind !== 'dumptruck' ? null : o.target && o.target.haul ? o.target : o.orders && o.orders.find((q) => q.haul);
+          if (g && Math.hypot(z.x - g.x, z.z - g.z) < 2.5) return true;
+        }
+        return false;
+      };
+      if (!busy(Zs[i0])) continue;
+      let best = -1, bd = Infinity;
+      for (let k = 1; k < n; k++) {
+        const i = (i0 + k) % n, z = Zs[i];
+        if (busy(z)) continue;
+        const d = Math.hypot(z.x - p.x, z.z - p.z);
+        if (d < bd) { bd = d; best = i; }
+      }
+      if (best < 0) continue;
+      const a = Zs[i0]; Zs[i0] = Zs[best]; Zs[best] = a;
+      this.stats.dropSwaps = (this.stats.dropSwaps || 0) + 1;
+    }
   }
 
   say(kind, a, b) { const R = this.fleet.radio; if (R && a && b && a !== b) R.event(kind, a, b); }
@@ -824,6 +945,7 @@ export class Foreman {
     const boss = ch.boss && !ch.boss.parked && !asleep(ch.boss) ? ch.boss : null;
     if (boss) { this.say('step', boss, m); this.stats.turns++; }
     else if (ch.from && !ch.from.parked) { this.say('turn', ch.from, m); this.stats.turns++; }
+    logOrder(m, 'plan step: ' + step);   // (row 47) the grown-up's order log
     this.phase(ch.what, step, [m]);
     return false;
   }
@@ -959,6 +1081,7 @@ export class Foreman {
   showPlan(cards, boss = null) {
     const plan = this.plan = { cards, boss, over: false, overT: 0, key: '' };
     this.stats.plans++;
+    logOrder(boss || 'pickup', 'plan: ' + cards.map((c) => c.act).join(', '), { pics: cards.length > 1 ? cards.map((c) => c.who || c.m) : null });   // (row 47)
     if (!this.cards && typeof document !== 'undefined' && document.body) {
       this.cards = new SiteCards({ fleet: this.fleet, onPick: (m) => this.pickMachine(m) });
     }
@@ -1008,6 +1131,7 @@ export class Foreman {
     const boss = J.boss && !J.boss.parked && !asleep(J.boss) ? J.boss : null;
     if (boss && to && boss !== to) { this.say('step', boss, to); this.stats.turns++; }
     else if (from && to && from !== to) { this.say('turn', from, to); this.stats.turns++; }
+    if (to) logOrder(to, 'plan step: ' + p.id);   // (row 47) the grown-up's order log
   }
   phaseEnd(J, p, state) {
     this.stats.phases.push(`${J.id}:${p.id}:${state}`);

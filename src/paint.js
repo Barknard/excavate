@@ -6,6 +6,8 @@
 // brush goes over it (begin's judge, region.js): where it can't work, the paint goes on grey instead of orange, so the
 // child sees at once what the machine will take (input.js keeps only the orange part; the grey fades away).
 // Also: a soft dotted orange line that links two machines for a moment when one calls the other to help.
+// The work glow (row 40): a tap on a tree or a rock with the feller buncher or the rock breaker picked lights it up for
+// about a second (glow): a soft warm glow round it and a soft ring on the ground at its foot, fading in and out.
 import * as THREE from 'three';
 import { Region, CELL } from './region.js';
 
@@ -13,6 +15,7 @@ const ORANGE = new THREE.Color(0xff7a1a);
 const GREY = new THREE.Color(0xeae6de);   // painted where the machine can't work: a pale chalky wash that shows on grass, dirt and gravel
 const LIFT = 0.04;
 const LINK_DOTS = 22, LINK_LIFE = 3.2;
+const GLOW_LIFE = 1.15;                   // seconds a tapped tree or rock glows (row 40)
 
 function speckleTexture() {
   const S = 64;
@@ -75,6 +78,8 @@ export class PaintLayer {
     this.group.add(this.linkMesh);
     this.links = [];
     this._m = new THREE.Matrix4();
+    this.glows = [];          // the work glow (row 40): { x, y, z, h, r, t }, made on first use (glowMeshes)
+    this.glowLife = GLOW_LIFE;   // (tests and screenshots on a slow renderer may hold it longer)
   }
 
   ground(x, z) { const s = this.sand; return (s.inside(x, z) ? s.surfaceAt(x, z) : s.far ? s.heightAt(x, z) : 0) + LIFT; }
@@ -117,6 +122,74 @@ export class PaintLayer {
   drop(region) { if (region) { region.finishAll(); this.loose.add(region); } }
   // a stroke that was merged into an area already on show: hide it at once (the area shows those cells now)
   forget(region) { if (region) { region.finished = true; region.easing = false; } }
+  // an unpainted patch round (x, z), shown as nothing: the place a long drive goes to for a tapped tree or rock (input.js
+  // workTap hands it to the preserve's areaTrip, which wants a patch to drive to)
+  spot(x, z, r) {
+    const s = this.sand, out = s.far && !s.inside(x, z, 0.05);
+    const reg = out ? new Region(s.size, Math.round(x / 16) * 16, Math.round(z / 16) * 16) : new Region(s.size);
+    reg.stamp(x, z, r);
+    for (const c of reg.list) { reg.want[c] = 0; reg.cur[c] = 0; }
+    reg.easing = false;
+    return reg;
+  }
+
+  // ---------- the work glow (row 40) ----------
+  // light up what a tap gave a machine to work: t { x, y (its foot), z, h (how tall), r (how wide) }
+  glow(t) {
+    if (!t || !Number.isFinite(t.x) || !Number.isFinite(t.z)) return;
+    this.glowMeshes();
+    const y = Number.isFinite(t.y) ? t.y : this.ground(t.x, t.z) - 0.04;
+    // a newer tap's glow replaces the last; its age is read off the clock (t0), so it lasts about a second however
+    // slowly the frames come
+    this.glows = [{ x: t.x, y, z: t.z, h: Math.max(0.4, t.h || 1), r: Math.max(0.35, t.r || 0.6), t: 0, t0: performance.now() }];
+  }
+  glowMeshes() {
+    if (this.glowSet) return;
+    // one soft round spot texture: warm white in the middle, nothing at the edge
+    const c = document.createElement('canvas'); c.width = c.height = 64;
+    const g = c.getContext('2d');
+    if (g && g.createRadialGradient && g.fillRect) {
+      const gr = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+      gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.45, 'rgba(255,255,255,.55)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+      g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
+    }
+    const tex = new THREE.CanvasTexture(c);
+    const warm = 0xfff0b8;
+    // the glow round the thing itself (a sprite: always facing the camera), the soft spot and the ring at its foot
+    const aura = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, color: warm, transparent: true, opacity: 0, depthWrite: false }));
+    const spot = new THREE.Mesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({ map: tex, color: warm, transparent: true, opacity: 0, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -8 }));
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.86, 1, 40).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -8 }));
+    for (const o of [aura, spot, ring]) { o.visible = false; o.renderOrder = 3; o.frustumCulled = false; this.group.add(o); }
+    this.glowSet = { aura, spot, ring };
+  }
+  updateGlow() {
+    const G = this.glowSet, w = this.glows[0];
+    if (!G || (!w && !G.aura.visible)) return false;
+    if (w) w.t = (performance.now() - w.t0) / 1000;
+    if (!w || w.t >= this.glowLife) {
+      this.glows.length = 0;
+      G.aura.visible = G.spot.visible = G.ring.visible = false;
+      return true;
+    }
+    // fades in quickly, holds, and fades out gently; the ring opens out a little as it goes
+    const k = w.t / this.glowLife, a = Math.min(1, w.t / 0.15) * Math.min(1, (1 - k) / 0.55);
+    const e = a * a * (3 - 2 * a);
+    G.aura.position.set(w.x, w.y + w.h * 0.5, w.z);
+    // wider and taller than the thing itself, so the soft light shows all round its edges
+    G.aura.scale.set(w.r * 4.6 + 1.2, w.h * 1.8 + 1.2, 1);
+    G.aura.material.opacity = 0.6 * e;
+    G.spot.position.set(w.x, w.y + 0.06, w.z);
+    G.spot.scale.setScalar(w.r * 3.2 + 0.6);
+    G.spot.material.opacity = 0.5 * e;
+    const rr = w.r * 1.25 + 0.35 + 0.25 * k;
+    G.ring.position.set(w.x, w.y + 0.07, w.z);
+    G.ring.scale.setScalar(rr);
+    G.ring.material.opacity = 0.75 * e;
+    G.aura.visible = G.spot.visible = G.ring.visible = true;
+    return true;
+  }
 
   // ---------- teamwork ----------
   link(a, b) {
@@ -153,6 +226,7 @@ export class PaintLayer {
       this.shown.delete(r); this.loose.delete(r); changed = true;
     }
     if (this.updateLinks(dt)) changed = true;
+    if (this.updateGlow()) changed = true;
     return changed;
   }
 
