@@ -145,6 +145,8 @@ const PACK_MID = 128;      // a fresh sandbox is half packed (pack[] is 0 loose 
 const PACK_HOLD = 0.7;
 const packHold = (p) => (p > PACK_MID ? 1 - PACK_HOLD * (p - PACK_MID) / (255 - PACK_MID) : 1);
 const ROCK_CUT = 0.22;     // the preserve's rock: a bite into it takes this share of what it would take of loose ground
+const TOP_TO_SIDE = 1.0;   // an overfull blade (bladePush): this share of what it sheds goes off its ends, the rest over the top
+// (row 83: dozerpath.mjs, a 0.33 m cut: with 0.85 the lane went down 0.12 m a pass, with all of it off the ends 0.30 m)
 // the beach (see makeBeach): the sea strip holds its water level, topped up gently when water runs off along a trench
 const SEA_TOL = 0.003;     // the sea is topped up only when it has dropped more than this (so it can sleep)
 const SEA_RATE = 0.06;     // how fast a low sea cell is topped up (depth per paced second): calm, not a flood
@@ -795,7 +797,8 @@ export class Sand {
     if (this.grainPush) this.grainPush(cx, cz, fx, fz, halfW, (cx - st.px) * fx + (cz - st.pz) * fz);   // (row 67: loose grains in the way ride ahead)
     // the strip between the blade and the tracks: anything above cutY there is taken every frame (sand that slumps
     // back off the heap can't get past the blade; settle alone would let it run back under it)
-    const BAND = 0.7;
+    const BAND = 1.3;   // (row 82: the whole strip up to the tracks, which roll it flat; a shorter strip left the sand slumping
+    // in behind it as 5 cm lumps)
     const BACK = 1.35, TOP0 = 0.85;   // spill over the top lands between these distances behind the edge
     const SIDE = 0.45;   // spill off the ends lands this far out past them
     const LMAX = 1.3, TANR = 0.62;   // the heap reaches ahead to its height over its slope, at most LMAX
@@ -896,6 +899,10 @@ export class Sand {
     let side = Math.min(got * 0.6, vol * adv * (0.04 + 0.3 * Math.max(0, fill - 0.5)));
     let top = fill > 1 ? Math.min(got * 0.6 - side, Math.max(0, vol - room) * 0.12 + vol * adv * (fill - 1)) : 0;
     if (top < 0) top = 0;
+    // (row 83: an overfull blade sheds what it can't hold off its ends into the ridges (TOP_TO_SIDE), not over the top.
+    // Spilt over the top it fell back on the cut it came from, and the next frame cut it again: the lane went up and
+    // down under the blade and hardly got any lower, pass after pass)
+    if (sw[1] || sw[2]) { side += top * TOP_TO_SIDE; top *= 1 - TOP_TO_SIDE; }
     if (!sw[3]) top = 0;
     if (!sw[1] && !sw[2]) side = 0;
     const fwd = got - side - top;
