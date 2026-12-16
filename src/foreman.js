@@ -843,7 +843,10 @@ export class Foreman {
       const w = m._swing;
       if (!w) continue;
       const live = this.zones.find((z) => z.owner === w.z.owner);
-      const p = m.root.position, out = Math.hypot(p.x - w.z.x, p.z - w.z.z) > w.z.r + 1;
+      // out: past the edge swingGate stops it at (the zone grown by half the machine), so a long truck standing at that
+      // edge is still waiting there (play test: with out at the zone + 1 m its wait was cleared and started again every
+      // frame, never reaching WAIT_MAX, and the truck stood at the edge for two minutes)
+      const p = m.root.position, out = Math.hypot(p.x - w.z.x, p.z - w.z.z) > w.z.r + (m.radius || 1.5) * 0.5 + 0.5;
       if (!live || out || w.t > WAIT_MAX) {
         if (!live && !w.told && w.t > 0.4) { w.told = true; this.say('clear', w.z.owner, m); this.stats.clears++; }
         if (out || this.now - w.at > 20) m._swing = null;
