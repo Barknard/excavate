@@ -34,6 +34,18 @@ const TREE_R = 1.2;         // how near a tree's trunk counts as the tree
 const STEEP_TRACK = 0.62, STEEP_SKID = 0.5, STEEP_WHEEL = 0.45;   // rise over run: about 32, 27 and 24 degrees
 const WADE_TRACK = 0.35, WADE_WHEEL = 0.25;                       // water deeper than this is out
 
+// Row 71: how fast each kind of machine still goes on flat soaked ground, against dry soil ('soupy' sand, 'mud' soil
+// and mud, 'slick' clay), from the play lane's grip numbers (ride.js Heft, lane/play 397822f; tracks the middle of
+// their spread). A route over it costs 1 over that, so a wheeled truck pays about 1.5 for mud and a dozer about 1.2.
+// (The slopes each one stalls on are the crew lane's no-go in nav.js; the slope term in cost stays as a soft extra.)
+const WET_SPEED = {
+  //       tracks skid  pickup roller loader wheels
+  soupy: [0.85, 0.72, 0.78, 0.61, 0.67, 0.69],
+  mud:   [0.83, 0.68, 0.74, 0.56, 0.62, 0.64],
+  slick: [0.90, 0.86, 0.88, 0.80, 0.83, 0.85],
+};
+const wetClass = (kind, tracked, skid) => tracked ? 0 : skid ? 1 : kind === 'pickup' ? 2 : kind === 'roller' ? 3 : kind === 'loader' || kind === 'mixer' ? 4 : 5;
+
 // a machine's numbers for driving: Lane V's machine limits (m.limits.climb, .wade; row 49) when set, else by steering
 export function moverOf(m) {
   const S = (m && m.spec) || {}, hs = (m && m.halfSize) || S.halfSize || { x: 1, z: 1.5 };
@@ -44,6 +56,7 @@ export function moverOf(m) {
     maxSlope: L && L.climb > 0 ? L.climb : tracked ? STEEP_TRACK : skid ? STEEP_SKID : STEEP_WHEEL,
     maxWade: L && L.wade > 0 ? L.wade : tracked ? WADE_TRACK : WADE_WHEEL,
     plow: !!m && m.kind === 'snowplow',
+    wetClass: wetClass(m ? m.kind : '', tracked, skid),
   };
 }
 
@@ -155,10 +168,14 @@ export class GroundQuery {
     if (!g.on || g.obstacle === 2 || g.slope > mv.maxSlope || g.water > mv.maxWade) return Infinity;
     let c = 1 + g.slope * g.slope * (mv.tracked ? 10 : 16);
     if (g.water > 0.03) c += 1.5 + g.water * 12;
-    const soft = 0.5 - g.firm;
-    if (soft > 0) c += soft * (mv.tracked ? 1 : 5);
-    const slip = 0.75 - g.grip;
-    if (slip > 0 && !mv.tracked) c += slip * 4;
+    const ws = WET_SPEED[g.state];
+    if (ws) c += 1 / ws[mv.wetClass ?? wetClass(mv.kind, mv.tracked, mv.skid)] - 1;   // soaked: the flat slowdown (row 71)
+    else {
+      const soft = 0.5 - g.firm;
+      if (soft > 0) c += soft * (mv.tracked ? 1 : 5);
+      const slip = 0.75 - g.grip;
+      if (slip > 0 && !mv.tracked) c += slip * 4;
+    }
     if (!mv.tracked) c += g.slope * (1 - g.grip) * 8;   // (row 71: a slick slope is worse than a slick flat)
     if (g.kind === SNOW && !mv.tracked && !mv.plow) c += 0.8;
     if (g.obstacle === 1) c += mv.tracked ? 2 : 4;
