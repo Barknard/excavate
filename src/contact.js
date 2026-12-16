@@ -70,7 +70,7 @@ const PROPS = { boulder: [[0, 0.72]], boulder2: [[0, 0.66]], log: [[-0.36, 0.3],
 // 0.3 outside, so two trucks met corner into corner). Bodies touch bodies and props by these boxes; the circles stay
 // for the route planners (nav, travel), the grains and the trees (fell.js), and a machine without a box.
 const BOX = {
-  excavator: [[-0.01, 1.51, 0, 1.13, 0.05]],
+  // (not the excavator: it keeps its two body circles, see TURN)
   pickup: [[-0.04, 1.96, 0, 0.95, 0.05]],
   bulldozer: [[-1.64, 0.26, 0, 0.5, 0.05], [0.04, 1.33, 0, 1.09, 0.05], [1.66, 0.2, 0, 1.17, 0.05]],
   loader: [[-1.92, 0.26, 0, 0.58, 0.05], [-0.77, 0.8, 0, 1.05, 0.05]],
@@ -93,10 +93,9 @@ const BOX = {
 // parts that turn on their own pivot (a digger's house, an articulated front frame): [part, pivot z, pivot x, boxes in
 // the part's own frame]; the boxes turn with the part
 const TURN = {
-  // (the work light high on the boom's foot is left out: it clears a truck's side). The house's tail is rounded, not
-  // square: its corners reach 1.95 from the pivot (measured off the model), not the 2.08 a square box gives, and a
-  // truck at its loading spot stands just outside that swing, as a real one stands clear of the counterweight
-  excavator: ['upper', 0, 0, [[-0.21, 1.03, 0.02, 0.88, 0.4]]],
+  // (not the excavator: modelled, its house as it swings (corners 1.95 m from the pivot, a rounded box) met a truck
+  // waiting at its loading spot, and in the lake runs the digger stuck against it while the trucks waited; it keeps
+  // its two body circles until the loading spots stand clear of the swing, row 66)
   feller: ['upper', 0, 0, [[-0.12, 0.95, 0.1, 0.79, 0.05]]],
   rockbreaker: ['upper', 0, 0, [[-0.06, 0.95, 0.1, 0.74, 0.05]]],
   loader: ['front', 0, 0, [[0.69, 0.7, 0, 1.05, 0.05]]],
