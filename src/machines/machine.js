@@ -338,8 +338,11 @@ export class Machine {
       const p = new THREE.Vector3(x, this.ground(x, z), z);
       p.order = true; p.area = true;
       if (st) { p.base = st.base; if (o.seq !== undefined) p.seq = seq0 + o.seq; }
-      // dug deeper (the mouse wheel's depth, input.js): the level it works to is that much under the stroke's start
-      if (st && st.deep > 0) { p.base = st.base - st.deep; p.deep = st.deep; }
+      // dug deeper (the mouse wheel's depth, input.js, or cells painted again: their level, row 41): the level it works
+      // to is that much under the stroke's start. The depth is the deepest level among this pass's or spot's own cells
+      // (region.js deepOf; the stroke's st.deep where the area has no levels)
+      const deep = part.deepOf ? part.deepOf(o.cells, st) : (st && st.deep > 0 ? st.deep : 0);
+      if (deep > 0) { p.deep = deep; if (st) p.base = st.base - deep; }
       if (o.to) p.to = { x: clamp(o.to.x, -LIM, LIM), z: clamp(o.to.z, -LIM, LIM) };
       if (o.dumpAt) p.dumpAt = { x: clamp(o.dumpAt.x, -LIM, LIM), z: clamp(o.dumpAt.z, -LIM, LIM) };
       if (o.cells) p.cells = o.cells;
