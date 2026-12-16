@@ -57,6 +57,8 @@ export class Preserve {
     sand.far = this.win; sand.bound = BOUND; sand.yTop = this.store.top + 2;
     this.win.loadAll();
     this.win.warm();
+    // the yard's stockpiles (biomes.js PILES, laid with the ground) as a small depot for the crew's haul jobs (row 62)
+    this.depot = new Depot(sand, this.store);
     // the elevation lines as the shaders show them: the grown-ups' setting, faded out when zoomed far out
     this.shown = { value: 1 };
     this.terrain = new WindowTerrain(sand, this.win, this.shown);
@@ -576,6 +578,64 @@ export class Preserve {
     for (const k in g.attributes) far += g.attributes[k].array.byteLength;
     far += g.index.array.byteLength;
     return { lattice, fineChunks: S.fine.size, fine, windowMeshes: slots, farMesh: far, flora: this.flora.memory(), marks: 1024 * 1024 * 4 };
+  }
+}
+
+// The yard's stockpiles (row 62), for the crew's haul jobs. The heaps themselves are ordinary loose ground, laid with
+// the rest of the world (biomes.js PILES), so a machine digs, scoops and loads them like any other ground and a new
+// day (or the smooth button) brings them back full. This only says where they are and how much is left.
+//   depot.piles               [{ name, kind, x, z, r }]: kind the ground's kind (materials.js), name 'sand', 'soil',
+//                             'gravel' (road base) or 'rock'; r how far its foot reaches from (x, z)
+//   depot.kinds()             the kinds the yard holds, by name
+//   depot.find(kind, x, z)    the pile of that kind (a name or a kind number) nearest (x, z), or null
+//   depot.amount(pile)        world volume still in it (above the yard's level, within its reach), 0 when used up
+//   depot.full(pile)          the same when it was laid (amount / full: how much is left, 0..1)
+//   depot.scoopAt(pile, x, z) a spot on its side facing (x, z), where a bucket bites in; null when it is used up
+export class Depot {
+  constructor(sand, store) {
+    this.sand = sand; this.store = store;
+    this.piles = (store.world.piles || []).map((p) => ({ name: p.name, kind: p.kind, x: p.x, z: p.z, r: p.r }));
+    this._full = new Map();
+    for (const p of this.piles) this._full.set(p, this.amount(p));
+  }
+  kinds() { return this.piles.map((p) => p.name); }
+  find(kind, x = 0, z = 0) {
+    let best = null, bd = Infinity;
+    for (const p of this.piles) {
+      if (p.kind !== kind && p.name !== kind) continue;
+      const d = Math.hypot(p.x - x, p.z - z);
+      if (d < bd) { bd = d; best = p; }
+    }
+    return best;
+  }
+  full(p) { return this._full.get(p) || 0; }
+  // the volume above the yard's level within its reach: the live ground in the sim window, the saved ground elsewhere
+  amount(p) {
+    const s = this.sand, R = p.r + 0.5;
+    if (s.inside(p.x, p.z, R)) {
+      const [ci, cj] = s.toCell(p.x, p.z), rc = R / s.dx, n = s.n;
+      let v = 0;
+      for (let j = Math.max(0, Math.floor(cj - rc)), j1 = Math.min(n - 1, Math.ceil(cj + rc)); j <= j1; j++)
+        for (let i = Math.max(0, Math.floor(ci - rc)), i1 = Math.min(n - 1, Math.ceil(ci + rc)); i <= i1; i++) {
+          if ((i - ci) ** 2 + (j - cj) ** 2 > rc * rc) continue;
+          const d = s.h[j * n + i] - BASE;
+          if (d > 0) v += d;
+        }
+      return v * s.dx * s.dx;
+    }
+    const st = 0.25;
+    let v = 0;
+    for (let z = p.z - R; z <= p.z + R; z += st) for (let x = p.x - R; x <= p.x + R; x += st) {
+      if ((x - p.x) ** 2 + (z - p.z) ** 2 > R * R) continue;
+      const d = this.store.heightAt(x, z) - BASE;
+      if (d > 0) v += d;
+    }
+    return v * st * st;
+  }
+  scoopAt(p, x, z) {
+    if (!p || this.amount(p) < 0.05 * this.full(p)) return null;
+    const dx = x - p.x, dz = z - p.z, d = Math.hypot(dx, dz) || 1;
+    return { x: p.x + dx / d * p.r * 0.6, z: p.z + dz / d * p.r * 0.6 };
   }
 }
 

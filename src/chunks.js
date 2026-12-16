@@ -11,6 +11,7 @@
 // yard lines up with whole chunks. North is -z, east is +x.
 
 import { World, WATER_LEVEL, G, B, hash2 } from './biomes.js';
+import { RainDamp } from './damp.js';
 
 export const CHUNK = 16;              // world units a chunk
 export const FINE = 128;              // fine cells a chunk side (0.125 units, the sandbox's own cell)
@@ -68,6 +69,8 @@ export class ChunkStore {
     this.generate();
     this.genMs = Date.now() - t0;
     this.pristine = ['H', 'R', 'WS', 'K', 'U', 'M', 'P', 'S', 'Wm'].map((k) => [k, this[k].slice()]);
+    this.H0 = this.pristine[0][1];   // the ground as laid (row 45: how deep each spot has been dug)
+    this.damp = new RainDamp();      // what a shower has left on open ground (row 42, damp.js)
   }
 
   // the world as the seed made it again (the grown-ups' smooth button)
@@ -140,6 +143,42 @@ export class ChunkStore {
     return Math.hypot(this.heightAt(x + e, z) - this.heightAt(x - e, z), this.heightAt(x, z + e) - this.heightAt(x, z - e)) / (2 * e);
   }
 
+  // Row 45: the height of the ground as laid (the same smooth curve fillInto makes it with) at the fine cells of a
+  // V x V patch whose first cell is fine cell (gi0, gj0) of the whole map, into out (row stride V)
+  refInto(gi0, gj0, V, out) {
+    const W = this.W, H = this.H0, col = new Float64Array(4), rr = [0, 0, 0, 0];
+    for (let b = 0; b < V; b++) {
+      const gj = Math.min(LZ * SUB - 1, gj0 + b), r = gj >> 2, wz = CRW[gj & 3];
+      rr[0] = Math.max(0, r - 1); rr[1] = r; rr[2] = Math.min(LZ, r + 1); rr[3] = Math.min(LZ, r + 2);
+      for (let a = 0; a < V; a++) {
+        const gi = Math.min(LX * SUB - 1, gi0 + a);
+        out[b * V + a] = crAt(H, W, gi >> 2, rr, CRW[gi & 3], wz, col);
+      }
+    }
+  }
+
+  // Row 42: a chunk coming into the sim window gets the shower's dampness (damp.js) on its open ground, as the far
+  // ground has shown it; one going out keeps only the wetness the shower does not explain (a puddle's, the water
+  // truck's), so the far ground goes on drying it with the rest of the land instead of keeping it wet for ever. A
+  // cell's resting wetness: the least it keeps (A.shore, x 1/254; 255 the lake).
+  dampIn(A, n, o) {
+    const D = this.damp;
+    if (!D.any || !A.shore) return;
+    for (let j = 0; j < FINE; j++) for (let k = o + j * n, ke = k + FINE; k < ke; k++) {
+      if (A.w[k] > 0) continue;
+      const sh = A.shore[k], d = D.at(A.mat[k], sh === 255 ? 1 : sh / 254);
+      if (A.m[k] < d) A.m[k] = d;
+    }
+  }
+  dampOut(m, mat, shore, N) {
+    const D = this.damp;
+    if (!D.any) return;
+    for (let k = 0; k < N; k++) {
+      const f = shore ? (shore[k] === 255 ? 1 : shore[k] / 254) : 0;
+      if (m[k] > f && m[k] <= D.at(mat[k], f) + 0.02) m[k] = f;
+    }
+  }
+
   // A chunk's detail, written into sand-shaped arrays (row stride `n`, starting at cell `o`): the saved detail if the
   // chunk was played on, otherwise rebuilt from the coarse grid (smooth heights and rock, kinds with slightly ragged
   // borders, water up to the water level wherever the ground lies below it). A.rock and A.shore are filled when the
@@ -158,6 +197,7 @@ export class ChunkStore {
         if (A.shore) { if (saved.shore) A.shore.set(saved.shore.subarray(s, s + FINE), d); else A.shore.fill(0, d, d + FINE); }
         A.fresh.fill(0, d, d + FINE);
       }
+      this.dampIn(A, n, o);
       return !!saved.w;
     }
     const W = this.W, H = this.H, R = this.R, WS = this.WS, K = this.K, U = this.U, M = this.M, P = this.P, S = this.S, seed = this.seed;
@@ -218,6 +258,7 @@ export class ChunkStore {
         if (u === G.ROCK || u === G.RED) { A.mat[k] = u; A.top[k] = 0; }
       }
     }
+    this.dampIn(A, n, o);
     return wet;
   }
 
@@ -251,6 +292,7 @@ export class ChunkStore {
     s.w = keep(wet, s.w, A.w, Float32Array);
     s.rock = keep(rocky, s.rock, A.rock, Float32Array);
     s.shore = keep(shored, s.shore, A.shore, Uint8Array);
+    this.dampOut(s.m, s.mat, s.shore, N);
     this.coarseFrom(cx, cz, A, n, o);
   }
 
@@ -271,7 +313,10 @@ export class ChunkStore {
     }
     for (let r = 0; r < CN; r++) for (let q = 0; q < CN; q++) {
       const k = o + (r * SUB + 2) * n + q * SUB + 2, c = (r0 + r) * LX + q0 + q;
-      this.K[c] = A.mat[k]; this.U[c] = A.under[k]; this.M[c] = Math.round(Math.min(1, A.m[k]) * 255);
+      // (wetness the shower explains is left out, as in the saved detail: see dampOut)
+      let mk = A.m[k];
+      if (this.damp.any && A.w[k] <= 0) { const f = A.shore ? (A.shore[k] === 255 ? 1 : A.shore[k] / 254) : 0; if (mk > f && mk <= this.damp.at(A.mat[k], f) + 0.02) mk = f; }
+      this.K[c] = A.mat[k]; this.U[c] = A.under[k]; this.M[c] = Math.round(Math.min(1, mk) * 255);
       this.P[c] = A.pack[k];
       if (A.shore) this.S[c] = A.shore[k];
       this.Wm[c] = A.w[k] > 0.005 || A.w[k - 1] > 0.005 || A.w[k - n - 1] > 0.005 || A.w[k - n] > 0.005 ? 1 : 0;

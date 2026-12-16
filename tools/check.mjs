@@ -26,6 +26,7 @@ const TOOLS = process.env.TOOLS || '/tmp/tools/node_modules';
 const BUDGET_MS = +(process.env.BUDGET_MS || 12);
 // heavy measured 11.2 to 12.0 ms here (CPU time, December 2026, after the perf pass); the default leaves 40% over that
 const BUDGET_HEAVY_MS = +(process.env.BUDGET_HEAVY_MS || 16);
+const CREW_IDLE = 20, CREW_BLOCKED = 4, CREW_CROWD = 200;   // crew stage limits (Lane C, row 63; idle has 2 points of room over its 18% ask, since quarry sits at 17.7%)
 const HEAVY_SEEDS = (process.env.HEAVY_SEEDS || '12345,777,4242').split(',').map(Number);
 const FAST = process.argv.includes('--fast');
 let failed = 0;
@@ -277,6 +278,17 @@ process.exit(0);
       if (hres.nan.length) fail('heavy', 'NaN in ' + hres.nan.join(' '));
       else hres.heavyMs > BUDGET_HEAVY_MS ? fail('heavy', hv) : ok('heavy', hv);
     }
+  }
+}
+// 9 crew: how well the machines work together on two quick builds (Lane C's meter, tools/crewcheck.mjs, fixed dice)
+if (!FAST && !failed && !process.env.NOCREW && fs.existsSync(path.join(GAME, 'tools/crewcheck.mjs'))) {
+  const r = spawnSync(process.execPath, [path.join(GAME, 'tools/crewcheck.mjs'), 'lake', 'quarry', '--secs', '120', '--json'], { encoding: 'utf8', timeout: 10 * 60 * 1000 });
+  let res = null; try { res = JSON.parse((r.stdout || '').trim().split('\n').pop()); } catch {}
+  if (!res) fail('crew', 'the crew check did not run:\n' + String(r.stderr || r.stdout).slice(-2000));
+  else {
+    const line = res.map((c) => `${c.scene} idle ${c.idle}% blocked ${c.blocked}% crowd ${c.crowd} pair-s, built ${c.built}%`).join('; ');
+    const over = res.filter((c) => c.idle > CREW_IDLE || c.blocked > CREW_BLOCKED || c.crowd > CREW_CROWD).map((c) => c.scene);
+    over.length ? fail('crew', `${line} (limits idle ${CREW_IDLE}%, blocked ${CREW_BLOCKED}%, crowd ${CREW_CROWD}; over in ${over.join(' ')})`) : ok('crew', line);
   }
 }
 fs.rmSync(RUN, { recursive: true, force: true });

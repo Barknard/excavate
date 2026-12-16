@@ -14,6 +14,7 @@
 import * as THREE from 'three';
 import { CHUNK, CS, CN, NCX, NCZ, LX, LZ, MAP_X0, MAP_Z0, WATER } from './chunks.js';
 import { grainAt, queueRange } from './windowterrain.js';
+import { digByte } from './terrain.js';
 
 const P = CN + 1;                // lattice points a chunk side (33)
 const CG = P * P, CV = CG + 4 * P;
@@ -42,6 +43,11 @@ export class FarTerrain {
     white.needsUpdate = true; white.colorSpace = THREE.SRGBColorSpace;
     material.map = white;
     material.polygonOffset = true; material.polygonOffsetFactor = 1; material.polygonOffsetUnits = 2;
+    // the shower's dampness (row 42, damp.js): the shader reads the store's numbers straight from its array
+    const ud = material.userData;
+    if (ud.damp) ud.damp.value = store.damp.v;
+    this.dampOn = ud.dampOn || { value: 0 };
+    this.dampShown = new Float32Array(store.damp.v.length);
     this.mesh = new THREE.Mesh(geo, material);
     this.mesh.name = 'far-terrain';
     this.mesh.receiveShadow = true; this.mesh.matrixAutoUpdate = false;
@@ -92,7 +98,7 @@ export class FarTerrain {
   }
 
   buildChunk(c) {
-    const S = this.store, H = S.H, W = S.W, K = S.K, M = S.M;
+    const S = this.store, H = S.H, W = S.W, K = S.K, M = S.M, H0 = S.H0 || H, R = S.R;
     const cx = c % NCX, cz = (c / NCX) | 0, q0 = cx * CN, r0 = cz * CN, base = c * CV;
     const pos = this.pos.array, nrm = this.nrm.array, col = this.col.array, ga = this.gmat.array, g2 = this.gmat2.array, g3 = this.gmat3.array;
     for (let b = 0; b < P; b++) for (let a = 0; a < P; a++) {
@@ -109,6 +115,8 @@ export class FarTerrain {
       ga[v * 4] = g === 1 ? 255 : 0; ga[v * 4 + 1] = g === 2 ? 255 : 0; ga[v * 4 + 2] = g === 3 ? 255 : 0; ga[v * 4 + 3] = S.P ? S.P[cell] : g === 2 ? 190 : 128;
       g2[v * 4] = g === 4 ? 255 : 0; g2[v * 4 + 1] = g === 5 ? 255 : 0; g2[v * 4 + 2] = g === 6 ? 255 : 0; g2[v * 4 + 3] = g === 7 ? 255 : 0;
       g3[v * 4] = g === 8 ? 255 : 0;
+      // row 45: how deep it is dug below the ground as laid, and the loose ground left over the rock (as the window)
+      g3[v * 4 + 2] = digByte(H0[k] - y); g3[v * 4 + 3] = R ? digByte(y - R[k]) : 255;
     }
     this.buildWater(c);
     for (let side = 0; side < 4; side++) for (let t = 0; t < P; t++) {
@@ -118,6 +126,19 @@ export class FarTerrain {
       for (let u = 0; u < 4; u++) { ga[s * 4 + u] = ga[e * 4 + u]; g2[s * 4 + u] = g2[e * 4 + u]; g3[s * 4 + u] = g3[e * 4 + u]; }
     }
     this.built[c] = S.version[c];
+  }
+
+  // Row 42: the shower's dampness (damp.js) moves on; the far ground shows it. Returns true when it has moved far
+  // enough to be seen since it was last drawn (so the picture rests between those steps while the ground dries).
+  stepDamp(dt, rain, dryMul) {
+    const D = this.store.damp;
+    if (!D.step(dt, rain, dryMul) && !this.dampOn.value) return false;
+    const on = D.any ? 1 : 0, sh = this.dampShown, v = D.v;
+    let far = on !== this.dampOn.value;
+    for (let k = 0; k < v.length && !far; k++) if (Math.abs(v[k] - sh[k]) > 0.01) far = true;
+    this.dampOn.value = on;
+    if (far) sh.set(v);
+    return far;
   }
 
   // a chunk's water: each lattice point's depth (from the coarse heights, but only beside a cell that holds water, so
