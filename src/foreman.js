@@ -356,7 +356,11 @@ export class Foreman {
     const arriving = C.actives.some((t) => t.state !== 'ready' || !this.inReach(d, t));
     C.arriveT = arriving ? (C.arriveT || 0) + TICK : 0;
     // (a truck still shuffling into place after a few seconds: the next one may come in on the other side meanwhile)
-    if (C.actives.length < 2 && (!arriving || C.arriveT > 5)) {
+    // a backhoe loads only its own truck (backhoe.js dumpReady: helping or haulMate), so one truck at a time is called
+    // in and that truck is made its haulMate; the others wait their turn in the line (a truck beside it that it never
+    // loads, while its haulMate stands in the line, held its bucket up for minutes)
+    const oneMate = d.kind === 'backhoe';
+    if (C.actives.length < (oneMate ? 1 : 2) && (!arriving || C.arriveT > 5)) {
       let best = null, bd = Infinity;
       for (const t of C.trucks) {
         if (this.role(C, t) !== 'queue' || t.parked || asleep(t) || t.load >= t.fillAt() * 0.95 || this.now < (t._fmBench || 0)) continue;
@@ -379,6 +383,7 @@ export class Foreman {
         best._fmCalled = false;
       }
     }
+    if (oneMate && C.actives[0] && d.haulMate !== C.actives[0]) d.haulMate = C.actives[0];
     // the call: once the truck is near enough to hear it (a far truck is still driving over from where it was)
     for (const A of C.actives) {
       if (A._fmCalled || Math.hypot(A.root.position.x - p.x, A.root.position.z - p.z) > 16) continue;
