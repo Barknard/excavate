@@ -3,7 +3,7 @@ import * as D from '../detail.js';
 import * as FD from '../fleetdetail.js';
 import { alongStroke } from '../region.js';
 import { LIM, Machine, _w } from './machine.js';
-import { BK, CB, DK, LR, Ram, ST, Y, YD, axle, box, cab, clamp, cyl, ease, gridInside, lamp, lampMarker, tailLamps, lerp, lerpAngle, loadKind, loadLook, marker, mats, pin, pointInPolygon, precleaner, profile, rbox, stack, steerWheel, tube, HEFT } from './kit.js';
+import { BK, CB, DK, LR, Ram, ST, Y, YD, axle, box, cab, clamp, cyl, ease, gridInside, lamp, lampMarker, tailLamps, lerp, lerpAngle, loadKind, loadLook, marker, mats, pin, pointInPolygon, precleaner, profile, rbox, stack, steerWheel, tube, wrapAngle, HEFT } from './kit.js';
 import { loaderBucket } from './loaderbase.js';
 import { partLocal } from '../grains.js';
 import { anyNear, boxPoints, liftFor } from '../hull.js';
@@ -267,7 +267,7 @@ export class Backhoe extends Machine {
   plan(o) {
     const R = -BH.SW[2] + 1.9;
     const steps = [this.armStep(0.5, () => ({ swing: 0, ...this.tuck() }))];
-    steps.push(...this.approachRear(o, R));
+    steps.push(...this.trenchStep(o, R));
     if (o.help) steps.push(this.holdStep(o));   // helping: wait for the truck before digging
     steps.push({ k: 'anim', dur: 1.0, fn(k) { this.stab = ease(k); this.front = ease(k); this.work = 0.6; return 0.6; } });
     steps.push({ k: 'call', fn() {
@@ -390,7 +390,32 @@ export class Backhoe extends Machine {
     return a;
   }
 
-  planArea(poly) { const s = gridInside(poly, 1.7, 6); return this.planStroke ? alongStroke(s, this.planStroke, 1.7) : s; }
+  planArea(poly) {
+    const s = gridInside(poly, 1.7, 6), st = this.planStroke;
+    if (!st) return s;
+    for (const q of s) q.dir = [st.dx, st.dz];   // the way the trench runs (row 49: it digs along it, stepping forward)
+    return alongStroke(s, st, 1.7);
+  }
+  // Getting the hoe end onto spot o (row 49). Along a painted trench a backhoe faces the way the trench runs and digs
+  // behind itself: lined up already with the next spot just behind, it drives straight forward a short way (the hoe
+  // trails behind, as on site); from further off it drives in forward, lined up, so the rear lands on the spot; a spot
+  // well off to the side of where it stands gets the usual backing in.
+  trenchStep(o, R) {
+    if (!o.dir) return this.approachRear(o, R);
+    const [ux, uz] = o.dir, face = Math.atan2(ux, uz);
+    const [cx, cz] = this.clampXZ(o.x + ux * R, o.z + uz * R);
+    if (Math.hypot(cx - (o.x + ux * R), cz - (o.z + uz * R)) > 0.3) return this.approachRear(o, R);
+    const [lx, lz] = this.toLocal(cx, cz), lined = Math.abs(wrapAngle(face - this.heading)) < 0.3;
+    // (a spot a little to one side of its line, the next one across the trench, is dug from the line with the swing)
+    if (lined && Math.abs(lx) < 1.3 && lz > -0.6 && lz < 3.6) {
+      if (Math.abs(lz) < 0.25) return [];
+      const [fx, fz] = this.fwd(), p = this.root.position;
+      return [{ k: 'drive', x: p.x + fx * lz, z: p.z + fz * lz, rev: lz < 0, tol: 0.2 }];
+    }
+    const p = this.root.position;
+    if (Math.hypot(cx - p.x, cz - p.z) > 4) return [{ k: 'drive', x: cx, z: cz, face, tol: 0.3 }];
+    return this.approachRear(o, R);
+  }
   // a Dig set deeper (input.js, the mouse wheel): the spot is dug again until it is that much deeper than one visit
   // (three scoops take about BH_VISIT off the ground the spot had when it was painted, T.y)
   orderDone(T) { if (T) this.spotAgain(T, T.y - BH_VISIT - (T.deep || 0)); }
