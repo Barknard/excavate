@@ -217,10 +217,12 @@ export class Foreman {
       const p = m.root.position, s = m.steps && m.steps[0];
       const W = m._stk || (m._stk = { x: p.x, z: p.z, t: 0, bd: Infinity, step: null, tries: 0 });
       const driving = s && s.k === 'drive' && !s.hold && !s.work && !s.backout && !s.giveWay && !s.aside && !s.search && !m.parked && !asleep(m) && (s.t || 0) > 1;
-      if (!driving || W.step !== s) { W.step = driving ? s : null; W.t = 0; W.x = p.x; W.z = p.z; W.bd = Infinity; if (!driving) W.tries = 0; continue; }
+      if (!driving || W.step !== s) { W.step = driving ? s : null; W.t = 0; W.x = p.x; W.z = p.z; W.h = m.heading; W.bd = Infinity; if (!driving) W.tries = 0; continue; }
       if (this.now - (m._freshT ?? -9) < 1) { W.t = 0; continue; }   // waiting at the edge of a fresh pour (freshGate)
       const gd = Math.hypot(s.x - p.x, s.z - p.z);
-      if (Math.hypot(p.x - W.x, p.z - W.z) > 0.35 || gd < W.bd - 0.3) { W.x = p.x; W.z = p.z; W.bd = Math.min(W.bd, gd); W.t = 0; continue; }
+      // getting somewhere: a third of a metre, nearer the goal, or turning (a crawler pivoting round on the spot)
+      const dh = Math.abs(Math.atan2(Math.sin(m.heading - (W.h ?? m.heading)), Math.cos(m.heading - (W.h ?? m.heading))));
+      if (Math.hypot(p.x - W.x, p.z - W.z) > 0.35 || gd < W.bd - 0.3 || dh > 0.3) { W.x = p.x; W.z = p.z; W.h = m.heading; W.bd = Math.min(W.bd, gd); W.t = 0; continue; }
       if ((W.t += TICK) < STUCK_T) continue;
       W.t = 0;
       const rad = m.radius || 1.6;
