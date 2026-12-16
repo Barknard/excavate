@@ -419,6 +419,7 @@ function commanded(m) { builder.release(m, true); cam.follow = m; wakeRender(); 
 
 // ---------------- session and saving ----------------
 let started = false, dirtySave = false, saveClock = 0;
+let waterClock = 0;   // the water ripples' own clock: it runs only while the picture is drawn, so ripples never jump when a drag wakes it
 function saveNow() {
   store.save();   // settings only; the sand starts fresh on every visit
   dirtySave = false;
@@ -608,7 +609,7 @@ function frame(now) {
   scene.fog.color.copy(daylight.bg);
   particles.uniforms.uTint.value.copy(daylight.tint);
   particles.waterfx.uniforms.uTint.value.copy(daylight.tint);
-  if (terrain.waterUniforms) { terrain.waterUniforms.uTime.value = time; terrain.waterUniforms.uTint.value.copy(daylight.tint); }
+  if (terrain.waterUniforms) { terrain.waterUniforms.uTime.value = waterClock; terrain.waterUniforms.uTint.value.copy(daylight.tint); }
 
   saveClock += dt;
   if (saveClock > 20) { saveClock = 0; if (dirtySave) saveNow(); }
@@ -617,6 +618,7 @@ function frame(now) {
   quiet = busy ? 0 : quiet + 1;
   if (quiet > 30) { playlog.tick(dt, false); return; }
   drawScene();
+  waterClock += dt;
   playlog.tick(dt, true);
 
   // if this device struggles, draw at a lower resolution instead of stuttering

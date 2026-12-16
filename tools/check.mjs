@@ -17,7 +17,7 @@
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
-import { execFileSync, spawnSync } from 'child_process';
+import { execFileSync, spawnSync, spawn } from 'child_process';
 import { fileURLToPath, pathToFileURL } from 'url';
 
 const GAME = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -26,6 +26,7 @@ const TOOLS = process.env.TOOLS || '/tmp/tools/node_modules';
 const BUDGET_MS = +(process.env.BUDGET_MS || 12);
 // heavy measured 11.2 to 12.0 ms here (CPU time, December 2026, after the perf pass); the default leaves 40% over that
 const BUDGET_HEAVY_MS = +(process.env.BUDGET_HEAVY_MS || 16);
+const HEAVY_SEEDS = (process.env.HEAVY_SEEDS || '12345,777,4242').split(',').map(Number);
 const FAST = process.argv.includes('--fast');
 let failed = 0;
 const ok = (stage, msg) => console.log(`ok   ${stage}: ${msg}`);
@@ -81,7 +82,7 @@ fs.writeFileSync(path.join(RUN, 'node_modules/three/index.js'), `export * from $
 import { Frustum, Matrix4 } from ${THREE_URL};
 const fr = new Frustum(), pv = new Matrix4();
 export class WebGLRenderer { constructor() { this.shadowMap = {}; this.pr = 1; this.info = { render: { calls: 0, triangles: 0 } }; globalThis.__renders = 0; } setPixelRatio(p) { this.pr = p; } getPixelRatio() { return this.pr; } setSize() {}
-  render(scene, camera) { globalThis.__renders++; scene.updateMatrixWorld(); if (!globalThis.__countDraws || !camera) return;
+  render(scene, camera) { globalThis.__renders++; scene.onBeforeRender?.(this, scene, camera, null); scene.updateMatrixWorld(); if (!globalThis.__countDraws || !camera) return;
     camera.updateMatrixWorld(); pv.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse); fr.setFromProjectionMatrix(pv);
     let calls = 0, tris = 0;
     const walk = (o) => { if (!o.visible) return;
@@ -171,7 +172,7 @@ globalThis.__t = 0; Object.defineProperty(globalThis, 'performance', { value: { 
 let raf = null; globalThis.requestAnimationFrame = (f) => { raf = f; };
 // the heavy stage boots its own sandbox with the same dice every time, so the same scene is timed on each check
 const HEAVY = process.argv[2] === 'heavy';
-if (HEAVY) { let seed = 12345; Math.random = () => { seed = (seed + 0x6d2b79f5) | 0; let r = Math.imul(seed ^ (seed >>> 15), 1 | seed); r = (r + Math.imul(r ^ (r >>> 7), 61 | r)) ^ r; return ((r ^ (r >>> 14)) >>> 0) / 4294967296; }; }
+if (HEAVY) { let seed = +(process.argv[3] || 12345); Math.random = () => { seed = (seed + 0x6d2b79f5) | 0; let r = Math.imul(seed ^ (seed >>> 15), 1 | seed); r = (r + Math.imul(r ^ (r >>> 7), 61 | r)) ^ r; return ((r ^ (r >>> 14)) >>> 0) / 4294967296; }; }
 await import('./src/main.js');
 const X = globalThis.excavate;
 let t = 0; const run = (sec) => { for (let i = 0; i < sec * 60; i++) { t += 1000 / 60; globalThis.__t = t; raf(t); } };
@@ -194,6 +195,8 @@ run(2); const tb = Date.now(); run(5); out.busyMs = +((Date.now() - tb) / 300).t
   // heavy: everything at once, as a child playing does it. Every machine gets a long painted work area ahead of it
   // (not a short drive), the crane carries props about, and one finger shovels, drags, pours water and tips the bucket
   // in turn, so the sand, the water, the flying grains, the redraws and the route searches all run together.
+  // measured at dusk, so every lamp, beacon and headlight is lit (the worst case for the lights)
+  if (X.daylight) X.daylight.elapsed = X.daylight.sessionLength - 40;
   const { Region } = await import('./src/region.js');
   const lim = X.sand.size / 2 - 3, ox = X.sand.ox || 0, oz = X.sand.oz || 0;
   const clx = (v) => Math.max(ox - lim, Math.min(ox + lim, v)), clz = (v) => Math.max(oz - lim, Math.min(oz + lim, v));
@@ -248,6 +251,11 @@ process.exit(0);
     const r = spawnSync(process.execPath, [runner, ...a], { cwd: RUN, encoding: 'utf8', timeout: 15 * 60 * 1000 });
     try { return JSON.parse((r.stdout || '').trim().split('\n').pop()); } catch { return { err: String(r.stderr || r.stdout).slice(-2500) }; }
   };
+  // the heavy scene is chaotic: one seed can swing by several ms from a small change elsewhere, so the gate takes
+  // the mean of HEAVY_SEEDS boots (run side by side; each is timed by its own CPU use)
+  const goAsync = (...a) => new Promise((done) => { const ch = spawn(process.execPath, [runner, ...a], { cwd: RUN }); let o = '', e = '';
+    ch.stdout.on('data', (d) => { o += d; }); ch.stderr.on('data', (d) => { e += d; });
+    ch.on('close', () => { try { done(JSON.parse(o.trim().split('\n').pop())); } catch { done({ err: String(e || o).slice(-2500) }); } }); });
   let res = go();
   if (res.err) { fail('run', 'the sandbox did not boot or run:\n' + res.err); res = null; }
   if (res) {
@@ -258,11 +266,14 @@ process.exit(0);
     if (Math.abs(res.massDrift) > Math.max(1, res.mass * 1e-3)) probs.push(`sand changed by ${res.massDrift} of ${res.mass}`);
     probs.length ? fail('run', probs.join('; ')) : ok('run', `${res.kinds.length} machines worked 30 s, sand drift ${res.massDrift}${res.still.length ? ', stayed put: ' + res.still.join(' ') : ''}`);
     res.busyMs > BUDGET_MS ? fail('speed', `${res.busyMs} ms a frame with everything busy (budget ${BUDGET_MS})`) : ok('speed', `${res.busyMs} ms a frame with everything busy (budget ${BUDGET_MS})`);
-    const hres = go('heavy');
+    const runs = await Promise.all(HEAVY_SEEDS.map((sd) => goAsync('heavy', String(sd))));
+    const bad = runs.find((r) => r.err);
+    const hres = bad || { ...runs[0], heavyMs: +(runs.reduce((t, r) => t + r.heavyMs, 0) / runs.length).toFixed(2), heavyWorst: Math.max(...runs.map((r) => r.heavyWorst)),
+      nan: [...new Set(runs.flatMap((r) => r.nan))], each: runs.map((r) => r.heavyMs) };
     if (hres.err) fail('heavy', 'the sandbox did not boot or run:\n' + hres.err);
     else {
       const sh = hres.shares ? `; fleet time ${Object.entries(hres.shares).map(([k, v]) => k + ' ' + Math.round(v * 100) + '%').join(', ')}` : '';
-      const hv = `${hres.heavyMs} ms a frame with every machine on a work area, the crane carrying and the player digging and pouring (worst frame ${hres.heavyWorst} ms, budget ${BUDGET_HEAVY_MS}); ${hres.draws ?? '?'} draw calls, ${hres.tris ? Math.round(hres.tris / 1000) + 'k' : '?'} triangles${sh}`;
+      const hv = `${hres.heavyMs} ms a frame with every machine on a work area, the crane carrying and the player digging and pouring (worst frame ${hres.heavyWorst} ms, budget ${BUDGET_HEAVY_MS}; mean of seeds ${hres.each ? hres.each.join(' / ') : ''}); ${hres.draws ?? '?'} draw calls, ${hres.tris ? Math.round(hres.tris / 1000) + 'k' : '?'} triangles${sh}`;
       if (hres.nan.length) fail('heavy', 'NaN in ' + hres.nan.join(' '));
       else hres.heavyMs > BUDGET_HEAVY_MS ? fail('heavy', hv) : ok('heavy', hv);
     }
