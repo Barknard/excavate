@@ -8,7 +8,7 @@ const s = X.sand, D = X.preserve.fell, P = X.particles;
 X.weather.set('clear', true); X.weather.left = 1e9;
 run(1);
 const calls = [];
-const fake = { touch(kind, x, z, v) { calls.push([kind, x, z, v]); return true; } };
+const fake = { touch(kind, x, z, v, st) { calls.push([kind, x, z, v, st]); return true; } };
 const fails = [];
 const need = (ok, what) => { if (!ok) fails.push(what); console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); };
 need(P.audio === X.audio, 'the preserve hands particles the game audio');
@@ -29,10 +29,10 @@ P.worked({ x, y: g, z }, 6, 1);
 const [ci, cj] = s.toCell(x, z), c = Math.round(cj) * s.n + Math.round(ci);
 for (let dj = -2; dj <= 2; dj++) for (let di = -2; di <= 2; di++) { const kk = c + dj * s.n + di; s.mat[kk] = 1; s.m[kk] = 1; }
 calls.length = 0; P.worked({ x, y: g, z }, 6, 1);
-need(calls[0] && calls[0][0] === 'mud', `soaked soil sounds as mud (${calls[0] && calls[0][0]})`);
+need(calls[0] && calls[0][0] === 'soil' && calls[0][4] === 'mud', `soaked soil: soil, state mud (${calls[0] && calls[0].join(' ')})`);
 for (let dj = -2; dj <= 2; dj++) for (let di = -2; di <= 2; di++) s.w[c + dj * s.n + di] = 0.2;
 calls.length = 0; P.worked({ x, y: g, z }, 6, 1);
-need(calls[0] && calls[0][0] === 'water', `in water it sounds as water (${calls[0] && calls[0][0]})`);
+need(calls[0] && calls[0][0] === 'water' && calls[0][4] === 'flooded', `in water: water, flooded (${calls[0] && calls[0].join(' ')})`);
 calls.length = 0; P.pour({ x, y: g + 1, z }, g, 6, 0, 2);
 need(calls.some((q) => q[0] === 'gravel'), 'a gravel load pouring sounds as gravel');
 // a tree going over: treefall at the start, chips at the stump, then nothing more from the old creak and whump

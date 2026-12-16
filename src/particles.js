@@ -220,7 +220,7 @@ export class Particles {
     for (let k = 0; k < fine; k++) this.spawn(GRAIN, p.x + this.rnd(0.5), p.y + this.rnd(0.15), p.z + this.rnd(0.5), this.rnd(0.3), -0.5 - Math.random(), this.rnd(0.3), 0.11 + Math.random() * 0.07, 2, c, 0, 1, 0.05);
     // dust where a dry load lands, in the load's own colour (gravel makes none, a wet load none, snow a white puff)
     const gk = g < 0 ? this.sand.materialAt(p.x, p.z) : g;
-    this.touch(wet > 0.6 ? 'mud' : TOUCH_NAME[gk], p.x, p.z, n / 10);
+    this.touch(TOUCH_NAME[gk], p.x, p.z, n / 10, wet > 0.6 ? 'soupy' : wet > 0.3 ? 'damp' : 'dry');
     if (gk === SNOW_K) { if (Math.random() < 0.5) this.powder({ x: p.x, y: groundY + 0.05, z: p.z }, 1); }
     else if (Math.random() < 0.4 && wet < 0.6 && gk !== GRAVEL_K && gk !== MUD_K) this.dust({ x: p.x, y: groundY + 0.1, z: p.z }, 1, gk);
   }
@@ -260,7 +260,7 @@ export class Particles {
     const f = feelOf(g, water > 0.02 ? 1 : s.sample(s.m, p.x, p.z), undefined, this._feel), st = f.state;
     const q = Math.max(1, Math.round(n * 0.35));
     // its sound (audio.js rate-limits each kind): water when it is in water, else the ground's own, wet or dry
-    this.touch(water > 0.03 ? 'water' : g === MUD_K || st === 'mud' || st === 'soupy' ? 'mud' : st === 'slick' ? 'clay' : TOUCH_NAME[g], p.x, p.z, n / 8);
+    this.touch(water > 0.03 ? 'water' : TOUCH_NAME[g], p.x, p.z, n / 8, water > 0.03 ? 'flooded' : st);
     if (water > 0.03) {   // working in standing water: it splashes, whatever is under it
       this.splash({ x: p.x, y: s.heightAt(p.x, p.z) + water, z: p.z }, Math.min(8, 2 + q));
       if (this.waterfx) this.waterfx.ring(p.x, p.z, 0.08);
@@ -294,10 +294,11 @@ export class Particles {
     }
   }
 
-  // the sound of something worked at (x, z), strength 0..1 (audio.touch; nothing when no audio is set)
-  touch(kind, x, z, v) {
+  // the sound of something worked at (x, z), strength 0..1, state its wetness (materials.js feelOf state, or
+  // 'flooded'; audio.js picks squelch, slush or splash from it). Nothing when no audio is set.
+  touch(kind, x, z, v, state) {
     const A = this.audio;
-    if (A && A.touch) A.touch(kind, x, z, v < 0.2 ? 0.2 : v > 1 ? 1 : v);
+    if (A && A.touch) A.touch(kind, x, z, v < 0.2 ? 0.2 : v > 1 ? 1 : v, state);
   }
 
   // a tree cut or pushed over at (p.x, p.z): pale wood chips and bark flicked out, and a puff of sawdust (row 69)
