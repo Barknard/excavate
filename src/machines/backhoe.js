@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import * as D from '../detail.js';
 import * as FD from '../fleetdetail.js';
 import { alongStroke } from '../region.js';
+import { cutFloor } from '../bite.js';
 import { LIM, Machine, _w } from './machine.js';
 import { BK, CB, DK, LR, Ram, ST, Y, YD, axle, box, cab, clamp, cyl, ease, gridInside, lamp, lampMarker, tailLamps, lerp, lerpAngle, loadKind, loadLook, marker, mats, pin, pointInPolygon, precleaner, profile, rbox, stack, steerWheel, tube, wrapAngle, HEFT } from './kit.js';
 import { loaderBucket } from './loaderbase.js';
@@ -358,7 +359,7 @@ export class Backhoe extends Machine {
         for (const q of [BH_TEETH, BH_CUT]) {
           const w = this.hbucket.localToWorld(this.t3.copy(q));
           if (!this.sand.inside(w.x, w.z, 0.3)) continue;
-          const c = this.sand.cutBelow(w.x, w.z, 0.3, Math.max(0, w.y), room - got, mo);
+          const c = this.sand.cutBelow(w.x, w.z, 0.3, Math.max(0, cutFloor(this, w.x, w.z, w.y)), room - got, mo);   // (row 77: not under a dig's floor)
           got += c; mw += c * mo.v;
           if (c > gk) { gk = c; km = mo.mat; }
         }
@@ -367,7 +368,7 @@ export class Backhoe extends Machine {
           const m = mw / got, t = this.hbucket.localToWorld(this.t3.copy(BH_TEETH)), tx = t.x, tz = t.z;
           const ty = Math.max(t.y, this.sand.heightAt(tx, tz)) + 0.04;
           const C = this.hbucket.localToWorld(this.t3.copy(BH_LOAD));
-          const up = this.particles.grains.toss(got * BH_TOSS, tx, ty, tz, C.x, C.y + 0.08, C.z, m, km, this, 0.25, 0.2);
+          const up = this.particles.grains.toss(got * (this.particles.grains.share ? this.particles.grains.share(this, BH_TOSS) : BH_TOSS), tx, ty, tz, C.x, C.y + 0.08, C.z, m, km, this, 0.25, 0.2);
           const rest = got - up;
           if (rest > 0) { this.loadMoist = (this.loadMoist * this.load + m * rest) / (this.load + rest); loadKind(this, km, rest); this.load += rest; }
           if (Math.random() < 0.3) this.particles.spray(this.hbucket.localToWorld(this.t3.copy(BH_TEETH)), 2, km);

@@ -236,7 +236,10 @@ export class Snowplow extends TruckBase {
     if (avail > 0) {
       const sg = a >= 0 ? 1 : -1;
       const W = this.local(sg * (SP.HW * ca + 0.32), SP.PZ - sg * SP.HW * sa - 0.15);
-      this.sand.addMound(clamp(W.x, -LIM - 1, LIM + 1), clamp(W.z, -LIM - 1, LIM + 1), 0.34, avail, moist, km);
+      // (row 67, ?grains=mpm: the child's own plow spills it as sand points rolling off the blade's end)
+      const G0 = this.particles.grains, [ofx, ofz] = this.fwd();
+      const took = G0 && G0.spill ? G0.spill(this, W.x, W.z, avail, moist, km, sg * ofz * 0.8 + ofx * 0.3, -sg * ofx * 0.8 + ofz * 0.3) : 0;
+      if (took < avail) this.sand.addMound(clamp(W.x, -LIM - 1, LIM + 1), clamp(W.z, -LIM - 1, LIM + 1), 0.34, avail - took, moist, km);
       if (Math.random() < 0.3) { _w.set(W.x, this.ground(W.x, W.z) + 0.25, W.z); this.particles.trickle(_w, 1, km); }
     }
     this.plowing = 0.4;

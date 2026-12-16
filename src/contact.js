@@ -44,7 +44,6 @@ const HEAD_REACH = 4.4;           // the furthest a felling head reaches from th
 
 // bodies, fitted to the models (see the head comment): two or three circles as wide as the body along its length
 const STAB_X = 0.62, STAB_L = 0.83;   // a backhoe's stabiliser mount (out from its middle) and leg length (backhoe.js)
-const STAB_UP = 1.6;   // past this turn a leg is folded up for driving (row 66)
 // a cement mixer's pump outriggers (pump.js LEGS: z of the front and back pair, sliding out from out0 to out1 beside
 // it, as the mixer's legs go 0 .. 1): a circle round each jack's foot while they are out (row 66)
 const MLEG_Z = [0.72, -2.0], MLEG_X0 = 0.55, MLEG_X1 = 1.72, MLEG_R = 0.26;
@@ -126,11 +125,9 @@ function body(m) {
   const CR = CORNER;
   for (const [zc, hz, xc, hx, r] of BOX[m.kind] || []) {
     if (hz + r < CR * 1.5 || hx + r < CR * 1.5) continue;
-    // each circle sits inside the box, touching its two sides at the corner: it falls short of the very corner by
-    // under 0.15, less than the 0.18 the planner keeps clear of every circle, so a route still never cuts a corner.
-    // (Passing through the corner, it stood 0.1 out past the box's sides, and a backhoe zigzagged its trench past a
-    // parked truck's front corner, row 66.)
-    const ez = hz + r - CR, ex = hx + r - CR;
+    // each circle passes through the box's corner, so the planner never sees less than the move rule (it stands a
+    // little out of the box's sides near the corner, which only keeps a route a touch further off)
+    const ez = hz + r - CR * Math.SQRT1_2, ex = hx + r - CR * Math.SQRT1_2;
     for (const sz of [1, -1]) for (const sx of [1, -1]) m._body.push([zc + sz * ez, CR, xc + sx * ex]);
   }
   let R = 0;
@@ -160,11 +157,9 @@ export function feet(m) {
       out.push(T[0], T[1]);
       R = Math.max(R, Math.hypot(z, w / 4) + r);
     }
-  } else if (m.kind === 'backhoe' && m.stabs && Math.abs((m.stabs[0] && m.stabs[0].rotation.z) || 0) < STAB_UP) {
-    // a backhoe's stabiliser legs stand out past its body beside its back wheels, swinging (straight out at the
-    // half-way point) or put down: a circle round each foot plate, from the leg's turn now. Folded up for driving they
-    // ride high beside the cab, over another machine's side, and count for nothing: as circles they made the backhoe
-    // zigzag past a truck parked beside its trench (row 66)
+  } else if (m.kind === 'backhoe' && m.stabs) {
+    // a backhoe's stabiliser legs stand out past its body beside its back wheels, folded up (they lean out), swinging
+    // (straight out at the half-way point) or put down: a circle round each foot plate, from the leg's turn now
     for (let k = 0; k < 2; k++) {
       const a = Math.abs((m.stabs[k] && m.stabs[k].rotation.z) || 0), x = STAB_X + STAB_L * Math.sin(a);   // its foot plate (0.3 square) in a circle
       T[k][0] = -1.35; T[k][1] = 0.24; T[k][2] = k ? -x : x;

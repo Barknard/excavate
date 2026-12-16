@@ -38,6 +38,7 @@ import * as THREE from 'three';
 import { toonGradient } from './toon.js';
 import { GROUND } from './sim.js';
 import { feet } from './contact.js';
+import { Mpm, MPM } from './mpm.js';
 
 const MAX = 720;
 const FEWER = 0.65;   // bigger grains, fewer of them (see size)
@@ -124,6 +125,11 @@ export class Grains {
     this.pb = new Float32Array([Infinity, -Infinity, Infinity, -Infinity]); this.scooped = 0; this.pushed = 0;
     sand.grainCut = (x, z, r, cutY) => this.scoop(x, z, r, cutY);
     sand.grainPush = (cx, cz, fx, fz, halfW, step) => this.shove(cx, cz, fx, fz, halfW, step);
+    // row 67, Eddie's pick (?grains=mpm, method 7): real sand in flight moves as material points (mpm.js); the lumps
+    // with no sand in them (chips, rolls) stay grains here. Its mesh rides on this one, so the scene needs nothing new.
+    this.mpm = MPM ? new Mpm(sand) : null;
+    if (this.mpm) { this.mesh.add(this.mpm.mesh); this.mesh.add(this.mpm.skin); }
+    if (this.mpm) sand.grainBlade = (cx, cz, fx, fz, halfW, cutY, got, moist, km, adv) => this.mpm.push(cx, cz, fx, fz, halfW, cutY, got, moist, km, adv);
     this.free = new Int32Array(MAX);
     for (let i = 0; i < MAX; i++) this.free[i] = MAX - 1 - i;
     this.nFree = MAX;
@@ -222,8 +228,9 @@ export class Grains {
   // outside a step ago (one thrown from inside a body, as from a bucket tipped over the cab, flies on); one on the ground
   // (x0, z0 NaN) is always pushed out, so a machine shoves the grains it drives into aside.
   // Writes the new place to P (returns true if it moved).
-  bodyHit(i, x, y, z, x0, y0, z0, gr, skip) {
-    const B = this.mb, R = this.mr, D = this.drum, P = this.p, V = this.v, i3 = i * 3;
+  // (P, V: whose places and speeds; the material points' too, mpm.js)
+  bodyHit(i, x, y, z, x0, y0, z0, gr, skip, P = this.p, V = this.v) {
+    const B = this.mb, R = this.mr, D = this.drum, i3 = i * 3;
     let hit = false;
     for (let q = 0; q < this.nM; q++) {
       const mo = q * 4, lim = B[mo + 2];
@@ -275,6 +282,12 @@ export class Grains {
   }
 
   spawn(x, y, z, vx, vy, vz, r, vol, moist, state = FLY, mat = -1, to = null) {
+    if (this.mpm && state === FLY && vol > 0) {
+      // (method 7: the sand goes as points; what doesn't fit under their cap goes straight where it was going)
+      const put = this.mpm.add(x, y, z, vx, vy, vz, vol, moist, mat, to, 0);
+      if (put < vol - 1e-7) { const rest = vol - put, took = to ? to.takeGrain(rest, moist, mat) : 0; this.deposit(x, z, rest - took, moist, mat); }
+      return -1;
+    }
     if (!this.nFree) {
       // no grain free: the sand goes straight where it was going (into the catcher, else the ground below)
       const took = to && vol > 0 ? to.takeGrain(vol, moist, mat) : 0;
@@ -387,6 +400,26 @@ export class Grains {
     return v;
   }
 
+  // row 67, method 7 (?grains=mpm), the machine the child drives:
+  // share: how much of its bucket's bite is thrown up into the bucket as sand points (all of it, while there's room;
+  // otherwise `base`, as before). The points fly in, the bucket's steel carries them, and it takes them as its load.
+  share(to, base) { const M = this.mpm; return M && to && to.selected && M.n < M.pushCap ? 1 : base; }
+  // spill: what rolls off its blade's end (a grader's or plow's windrow) as points, moving (vx, vz) off the blade;
+  // returns the sand taken (0: not ours or no room, the caller lays it down as before)
+  spill(by, x, z, vol, moist, mat, vx, vz) {
+    const M = this.mpm, s = this.sand;
+    if (!M || !by || !by.selected || M.n >= M.pushCap || !(vol > 0) || !s.inside(x, z, 0.2)) {
+      if (by && by._spill && by._spill.v > 0 && s.inside(x, z)) { s.addMound(x, z, 0.3, by._spill.v, moist, mat); by._spill.v = 0; }   // (what it still held)
+      return 0;
+    }
+    const PV = M.pv, o = by._spill || (by._spill = { v: 0 });
+    (this.spillers || (this.spillers = new Set())).add(by);
+    o.v += vol;
+    while (o.v >= PV && M.n < M.pushCap + 20) { M.add(x + this.rnd(0.15), s.heightAt(x, z) + 0.12 + Math.random() * 0.1, z + this.rnd(0.15), vx + this.rnd(0.2), 0.4, vz + this.rnd(0.2), PV, moist, mat, null, 0); o.v -= PV; }
+    if (o.v > PV * 3) { s.addMound(x, z, 0.3, o.v - PV, moist, mat); o.v = PV; }   // (no room: the rest lies down)
+    return vol;
+  }
+
   chips(x, y, z, n, moist = 0.2, speed = 1.6, mat = -1) { this.fling(x, y, z, 0, moist, n, speed, 2.6, 0, 0, mat); }
 
   roll(x, z, dirx, dirz, moist = 0.2, mat = -1) {
@@ -397,13 +430,16 @@ export class Grains {
   }
 
   clear() {
+    if (this.mpm) this.mpm.clear();
+    if (this.spillers) { for (const o of this.spillers) o._spill.v = 0; this.spillers.clear(); }
     for (let i = 0; i <= this.hi; i++) if (this.st[i]) { this.release(i); this.vol[i] = 0; this.kill(i); }
     this.hi = -1; this.mesh.count = 0; this.sand.slideN = 0;
     this.mesh.instanceMatrix.needsUpdate = true;
   }
 
   inFlight() {
-    let v = 0;
+    let v = this.mpm ? this.mpm.inFlight() : 0;
+    if (this.spillers) for (const o of this.spillers) v += o._spill.v;
     for (let i = 0; i <= this.hi; i++) if (this.st[i] === FLY || this.st[i] === PILE) v += this.vol[i];
     return v;
   }
@@ -499,11 +535,13 @@ export class Grains {
       }
       s.slideN = 0;
     }
-    if (!this.alive) { if (this.mesh.count) { this.mesh.count = 0; } return false; }
+    let pts = false, bodied = false;
+    if (this.mpm) { if (this.mpm.n) { this.bodies(); bodied = true; } pts = this.mpm.step(dt, this); }
+    if (!this.alive) { if (this.mesh.count) { this.mesh.count = 0; } return pts; }
     const frame = ++this.frame;
     const P = this.p, V = this.v, lim = s.size / 2 - 0.05, e = s.dx * 1.5, ox = s.ox || 0, oz = s.oz || 0;
     let hi = -1, piles = 0, bx0 = Infinity, bx1 = -Infinity, bz0 = Infinity, bz1 = -Infinity;
-    this.bodies();
+    if (!bodied) this.bodies();
     const nM = this.nM;
     const hyb = this.hybrid, over = hyb && (this.pileN > PILE_CAP || this.colMs > COL_MS);
     if (hyb && this.alive > 1) {
@@ -627,6 +665,6 @@ export class Grains {
     const im = this.mesh.instanceMatrix;
     im.clearUpdateRanges(); im.addUpdateRange(0, (hi + 1) * 16); im.needsUpdate = true;
     if (this.colorsDirty) { const ic = this.mesh.instanceColor; ic.clearUpdateRanges(); ic.addUpdateRange(0, (hi + 1) * 3); ic.needsUpdate = true; this.colorsDirty = false; }
-    return this.alive > 0;
+    return this.alive > 0 || pts;
   }
 }

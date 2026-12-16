@@ -148,7 +148,7 @@ export class LoaderBase extends Machine {
       // part of the bite rolls up over the lip into the bucket as grains (caught there: takeGrain), the rest is in
       const m = mw / got, c = this.local((Math.random() - 0.5) * L.width * 0.8, lz + 0.05), cx = c.x, cz = c.z;
       const C = this.loadMesh.getWorldPosition(this._lc || (this._lc = new THREE.Vector3()));
-      const up = this.particles.grains.toss(got * TOSS, cx, this.ground(cx, cz) + 0.04, cz, C.x + (cx - C.x) * 0.5, C.y + 0.1, C.z + (cz - C.z) * 0.5, m, km, this, 0.3, 0.2);
+      const up = this.particles.grains.toss(got * (this.particles.grains.share ? this.particles.grains.share(this, TOSS) : TOSS), cx, this.ground(cx, cz) + 0.04, cz, C.x + (cx - C.x) * 0.5, C.y + 0.1, C.z + (cz - C.z) * 0.5, m, km, this, 0.3, 0.2);
       const rest = got - up;
       if (rest > 0) { this.loadMoist = (this.loadMoist * this.load + m * rest) / (this.load + rest); loadKind(this, km, rest); this.load += rest; }
       if (Math.random() < 0.3) { _w.set(cx, this.ground(cx, cz) + 0.05, cz); this.particles.spray(_w, 2, km); }

@@ -36,6 +36,17 @@ import { addLamp, watchScene, LAMPS } from './lights.js';
 // 0.8 turns a second: each soft swell toward the viewer lasts half as long again as it did at 1.2 (Eddie: "make that
 // effect longer by 50%")
 const SPIN_HZ = 0.8;
+// row 84 (Eddie: "all the beacon lights for all the vehicles are in perfect unison ... i do not want that"): each
+// beacon's motor runs a little fast or slow (up to 6% either way, so 0.75 to 0.85 turns a second, still smooth and
+// slow) and starts at its own angle, like real beacons from different makers: they drift in and out of step. Its own
+// dice (not Math.random: the game's seeded dice stay as they were)
+let beaconSeed = 0x9e3779b9;
+function beaconDie() {
+  beaconSeed = (beaconSeed + 0x6d2b79f5) | 0;
+  let t = beaconSeed;
+  t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
 const TAU = Math.PI * 2;
 const BULB_Y = 0.118;
 // horizontal direction from the scene toward the camera; starts at the game's corner view (+x, +z) and follows the real
@@ -252,7 +263,8 @@ export class Beacon {
     // the game's fixed-dice tests see the same world)
     const tick = (Math.random() * 3) | 0;
     this.level = 0;
-    this.angle = Math.random() * TAU;
+    this.angle = (Math.random() + beaconDie()) % 1 * TAU;
+    this.spinHz = SPIN_HZ * (0.94 + 0.12 * beaconDie());   // (row 84: each its own speed)
     this.lit = true; // force the first update to settle the off look
     const g = this.group = new THREE.Group();
     g.scale.setScalar(scale);
@@ -325,7 +337,7 @@ export class Beacon {
     const seen = this.probe.look(dt);
     // the motor spins up and down with the power
     const spin = Math.min(1, L * 1.4);
-    this.angle = (this.angle + dt * TAU * SPIN_HZ * spin) % TAU;
+    this.angle = (this.angle + dt * TAU * this.spinHz * spin) % TAU;
     this.rotor.rotation.y = this.angle;
     const lx = Math.sin(this.angle), lz = Math.cos(this.angle);
     const ct = Math.cos(BEAM_TILT);
@@ -353,23 +365,44 @@ export class Beacon {
   }
 }
 
-// ---------- the site manager's light bar (rows 50, 72) ----------
+// ---------- the site manager's light bar (rows 50, 72, 75) ----------
 // A full-width amber bar across the pickup's roof in place of the round beacon: N amber lens sections (6 on the pickup)
-// under a clear cover, dark end caps. Each section is its own strobe and fires on its own random beat (row 72, Eddie:
-// "a random strobe in 6 sections ... realistic light effects"): a single or double flash, each a sharp rise and a quick
-// fade (no square on/off), then a random rest. The lens glows hot near-white at the peak of a flash and keeps a dim lit
-// amber between; a soft glow blooms over each section while it flashes; the amber light the bar throws on its own roof,
-// the ground, trees and machines nearby (a lamp of lights.js) brightens and leans toward the sections that are flashing,
-// smoothed, so the big lit areas only swell and ease and never strobe.
-// Photosensitive safety (hard rule, toddlers): a section flashes at most 2 times in any second (a burst of 1 or 2 flashes
-// 0.13 s apart, then at least 1 s of rest), the flashing areas are only the small lenses and their glows, and the light
-// on the scene is smoothed (it cannot change faster than a gentle swell).
+// under a clear cover, dark end caps. It flashes the way a real amber warning bar does (row 75, Eddie: "realistic
+// light effects ... the right strobe patterns ... the light flashes need to hit off all surfaces, like the rotating
+// beacons"): the bar steps through the patterns real bars ship with (a bar's "cycle all" mode), each for a few seconds:
+//   quad alternating   the left half bursts four quick flashes, then the right half
+//   double alternating two quick flashes a side
+//   center and outside the middle pair and the four outer sections take turns, four flashes each
+//   sweep              the sections fire one after another left to right and back, like a traffic advisor
+//   triple all         every section three quick flashes together, then a rest
+// Each flash of a lens is a sharp near-white peak (about 50 ms, three frames) with dim lit amber between, a soft glow
+// blooming over the section.
+// The light it throws (a lamp of lights.js, the same lamp term as the beacons, stronger than a beacon at its peak):
+// amber all round from the side that is bursting, so the ground, its own roof and bonnet, the machines, trees and
+// water nearby flash with each burst and the light jumps from side to side as the bar alternates.
+// Photosensitive safety (hard rule, toddlers): on the big lit areas a whole burst is one flash: the scene light rises
+// at the start of a burst, holds while it lasts (a ripple under 10% of its level inside it, which does not count as a
+// flash) and eases off after it, and every pattern keeps bursts at most 2.5 a second over the whole bar, with a dark moment between patterns (real
+// SAE J845 amber bars burst 1 to 2 times a second a side), under the limit of 3 flashes a second. Only the small
+// lenses and their glows flash at a real bar's quick rate inside a burst. barFlashes() below measures it.
 // Never through solid things: the glows use the same occlusion probe as the beacon; the lenses and cover are ordinary
 // depth-tested meshes. Cheap: the sections are one instanced mesh with a colour each (one draw), the base and caps one
-// mesh, the cover one, and the glows ride the shared lamp glow batch of lights.js (no draw of their own). Its own dice (not Math.random: the game's
-// seeded dice stay as they were) and no allocation per frame.
+// mesh, the cover one, and the glows ride the shared lamp glow batch of lights.js (no draw of their own). Its own dice
+// (not Math.random: the game's seeded dice stay as they were) and no allocation per frame.
 // API as Beacon: new LightBar({ dotTexture, width, n, occ }), group, update(dt, time, on) -> lit or fading
-const BAR_GAP = 0.13, BAR_REST = [1.0, 2.2], BAR_RISE = 0.025, BAR_FADE = 0.07;
+const FL_ON = 0.05, FL_RISE = 0.012, FL_FADE = 0.022;   // one lens flash: up in 12 ms, held to 50 ms, gone in about 40
+const PAT_SECS = 5.5;   // how long each pattern runs before the next
+const PAT_REST = 0.45;  // a dark moment between two patterns (so the change never squeezes in an extra flash)
+// a pattern: its cycle (s) and its bursts: [start in the cycle (s), sections ('L' left half, 'R' right, 'C' centre
+// pair, 'O' outer four, 'A' all, or a section index list), flashes, flash period (s)]; 'sweep' fires one section at a
+// time across and back
+const PATTERNS = [
+  { name: 'quad alternating', cycle: 0.86, bursts: [[0, 'L', 4, 0.085], [0.43, 'R', 4, 0.085]] },
+  { name: 'double alternating', cycle: 0.8, bursts: [[0, 'L', 2, 0.1], [0.4, 'R', 2, 0.1]] },
+  { name: 'center and outside', cycle: 0.86, bursts: [[0, 'C', 4, 0.085], [0.43, 'O', 4, 0.085]] },
+  { name: 'sweep', cycle: 1.2, sweep: 0.075 },
+  { name: 'triple all', cycle: 0.75, bursts: [[0, 'A', 3, 0.09]] },
+];
 let BS = null, BAR_SEED = 0x2f6b1d;
 function barShared() {
   if (BS) return BS;
@@ -381,6 +414,46 @@ function barDice(seed) {
   let a = seed >>> 0;
   return () => { a = (a + 0x6d2b79f5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 }
+// which sections a burst names, as a bit mask
+function groupMask(g, n) {
+  const h = n >> 1, all = (1 << n) - 1;
+  if (Array.isArray(g)) return g.reduce((m, k) => m | (1 << k), 0);
+  if (g === 'L') return (1 << h) - 1;
+  if (g === 'R') return all & ~((1 << h) - 1);
+  if (g === 'C') return n % 2 ? 1 << h : (1 << (h - 1)) | (1 << h);
+  if (g === 'O') return all & ~groupMask('C', n);
+  return all;
+}
+// the bar's state at time t into a pattern (no allocation): out.lens (bit mask of the sections lit now, each at the
+// peak of a quick flash), out.burst (bit mask of the sections whose burst is under way: the scene light's envelope),
+// out.since (s since this burst began, or -1), out.ripple (0..1, the quick flashes inside the burst)
+function patternAt(P, t, n, out) {
+  out.lens = 0; out.burst = 0; out.since = -1; out.ripple = 0;
+  if (t < 0) return out;
+  const tc = t % P.cycle;
+  if (P.sweep) {
+    const steps = 2 * n - 2, s = P.sweep, k0 = Math.floor(tc / s);
+    if (k0 < steps) {
+      const k = k0 < n ? k0 : 2 * n - 2 - k0, u = tc - k0 * s;
+      out.burst = (1 << n) - 1; out.since = tc; out.sweepAt = k + u / s;
+      const f = u < FL_RISE ? u / FL_RISE : u < FL_ON ? 1 : Math.max(0, 1 - (u - FL_ON) / FL_FADE);
+      if (f > 0) { out.lens = 1 << k; out.ripple = f; }
+    }
+    return out;
+  }
+  const M = (P._m || (P._m = {}))[n] || (P._m[n] = P.bursts.map((B) => groupMask(B[1], n)));
+  for (let i = 0; i < P.bursts.length; i++) {
+    const [b0, , nf, per] = P.bursts[i], u = tc - b0, len = (nf - 1) * per + FL_ON + FL_FADE;
+    if (u < 0 || u >= len) continue;
+    const mask = M[i];
+    out.burst |= mask; out.since = u;
+    const k = Math.min(nf - 1, Math.floor(u / per)), v = u - k * per;
+    const f = v < FL_RISE ? v / FL_RISE : v < FL_ON ? 1 : Math.max(0, 1 - (v - FL_ON) / FL_FADE);
+    if (f > 0 && v < per) { out.lens |= mask; out.ripple = Math.max(out.ripple, f); }
+  }
+  return out;
+}
+const _pat = { lens: 0, burst: 0, since: -1, ripple: 0, sweepAt: 0 };
 export class LightBar {
   constructor({ dotTexture, width = 1.4, n = 6, occ = null } = {}) {
     const bs = barShared();
@@ -388,11 +461,15 @@ export class LightBar {
     const tick = (Math.random() * 3) | 0;   // (drawn first, as a beacon's: see Beacon)
     this.level = 0; this.lit = true;
     this.dice = barDice(BAR_SEED = (BAR_SEED * 1103515245 + 12345) >>> 0);
-    // each section: time to its next flash, flashes left in this burst, time since its last flash began, how bright now
-    this.next = new Float32Array(n); this.left = new Uint8Array(n); this.since = new Float32Array(n).fill(9); this.flash = new Float32Array(n);
-    this.flashes = new Uint32Array(n);   // (counted, for the checks)
-    for (let k = 0; k < n; k++) this.next[k] = this.dice() * 1.2;
-    this.glowAll = 0; this.glowX = 0;
+    // where it is in its patterns (each bar starts at its own pattern and phase, so two bars never flash together)
+    this.pat = (this.dice() * PATTERNS.length) | 0;
+    this.patT = this.dice() * PAT_SECS;
+    this.t = 0;
+    // each section: time since its last lens flash began, how bright now (0..1), lens flashes counted (for the checks)
+    this.since = new Float32Array(n).fill(9); this.flash = new Float32Array(n); this.flashes = new Uint32Array(n);
+    this.lensWas = 0;
+    // the light on the scene: its envelope (0..1), the side it comes from (x along the bar)
+    this.env = 0; this.glowX = 0; this.burstWas = 0;
     const g = this.group = new THREE.Group();
     const sw = width / n;
     // the lens sections: one instanced mesh, a colour per section
@@ -417,18 +494,20 @@ export class LightBar {
     // the glows: a soft bloom over each section while it flashes, drawn with every other lamp glow in the one shared
     // batch of lights.js (VehicleLights adds these records to its own): no draw of its own
     this.glows = [];
-    for (let k = 0; k < n; k++) this.glows.push({ m: g, lens: false, gcol: new THREE.Color(0xffb347), op: 0, ox: -width / 2 + sw * (k + 0.5), oy: 0.13, oz: 0.04, size: 0.58 });   // (above the cover: not hidden in its own lens)
+    for (let k = 0; k < n; k++) this.glows.push({ m: g, lens: false, gcol: new THREE.Color(0xffc060), op: 0, ox: -width / 2 + sw * (k + 0.5), oy: 0.13, oz: 0.04, size: 0.75 });   // (above the cover: not hidden in its own lens)
     this.probe = new Probe(g, 0.06, tick);   // the visibility probe, as the beacon's
-    // the light it casts (lights.js): amber all round from the bar, leaning toward the sections that flash
-    this.lamp = addLamp({ obj: g, at: [0, 0.06, 0], color: 0xff8f2a, power: 1.1, kind: 'bar', reach: 6.5, spill: 1, occ });
+    // the light it casts (lights.js): amber all round from the side that bursts, brighter than a beacon at its peak and
+    // reaching further (a beacon on the pickup's roof reaches about 8.5)
+    this.lamp = addLamp({ obj: g, at: [0, 0.06, 0], color: 0xff9a30, power: 2.3, kind: 'bar', reach: 9.5, spill: 1, occ });
   }
+  get pattern() { return PATTERNS[this.pat].name; }
   update(dt, time, on = 1) {
     on = on > 1 ? 1 : on < 0 ? 0 : on;
     this.level += (on - this.level) * Math.min(1, dt * 4);
     const L = this.level, n = this.n, c = _barC;
     if (L < 0.003 && on <= 0) {
       if (this.lit) {
-        this.lit = false; this.level = 0; this.lamp.i = 0; this.glowAll = 0;
+        this.lit = false; this.level = 0; this.lamp.i = 0; this.env = 0; this.lensWas = 0; this.burstWas = 0;
         c.setRGB(0.3, 0.1, 0.015);
         for (let k = 0; k < n; k++) { this.segs.setColorAt(k, c); this.flash[k] = 0; this.since[k] = 9; this.glows[k].op = 0; }
         this.segs.instanceColor.needsUpdate = true;
@@ -438,33 +517,47 @@ export class LightBar {
     }
     this.lit = true;
     const seen = this.probe.look(dt);
-    const sw = this.width / n, dark = 1 + 0.4 * LAMPS.dark;
-    let sum = 0, mx = 0;
-    for (let k = 0; k < n; k++) {
-      // the beat: a flash starts when its wait runs out (only while powered up), then the next in the burst or a rest
-      if (on > 0.5 && (this.next[k] -= dt) <= 0) {
-        this.since[k] = 0; this.flashes[k]++;
-        if (this.left[k] > 0) this.left[k]--;
-        else this.left[k] = this.dice() < 0.5 ? 1 : 0;   // (a double flash: one more after this)
-        this.next[k] = this.left[k] > 0 ? BAR_GAP : BAR_REST[0] + this.dice() * (BAR_REST[1] - BAR_REST[0]);
-      }
-      const t = this.since[k] += dt;
-      const f = t < BAR_RISE ? t / BAR_RISE : Math.exp(-(t - BAR_RISE) / BAR_FADE);
-      this.flash[k] = f;
-      const v = L * f;   // (the lens keeps a dim lit amber between flashes, hot near-white at a flash's peak)
-      c.setRGB(Math.min(1, 0.3 + 0.15 * L + 0.6 * v), Math.min(1, 0.1 + 0.05 * L + 0.45 * v), 0.015 + 0.2 * v * v);
-      this.segs.setColorAt(k, c);
-      this.glows[k].op = v > 0.02 ? Math.min(1, v * 0.85 * seen * dark) : 0;
-      sum += f; mx += f * (-this.width / 2 + sw * (k + 0.5));
+    // the pattern: runs while powered up; the next one after PAT_SECS, started at the top of its cycle
+    let P = PATTERNS[this.pat];
+    if (on > 0.5) {
+      this.t += dt; this.patT += dt;
+      if (this.patT >= PAT_SECS && this.t % P.cycle < dt * 1.5) { this.pat = (this.pat + 1) % PATTERNS.length; this.patT = 0; this.t = -PAT_REST; P = PATTERNS[this.pat]; }
     }
+    const S = on > 0.5 ? patternAt(P, this.t, n, _pat) : (_pat.lens = 0, _pat.burst = 0, _pat.ripple = 0, _pat);
+    const sw = this.width / n, dark = 1 + 0.4 * LAMPS.dark;
+    let sx = 0, sn = 0;
+    for (let k = 0; k < n; k++) {
+      const bit = 1 << k, lit = (S.lens & bit) !== 0;
+      if (lit && !(this.lensWas & bit)) { this.since[k] = 0; this.flashes[k]++; }
+      this.since[k] += dt;
+      // the lens: snaps up with the flash, falls off fast after it (a few frames), dim lit amber between
+      const f = lit ? Math.max(S.ripple, this.flash[k]) : this.flash[k] * Math.exp(-dt / 0.02);
+      this.flash[k] = f;
+      const v = L * f;
+      c.setRGB(Math.min(1, 0.3 + 0.15 * L + 0.7 * v), Math.min(1, 0.1 + 0.05 * L + 0.62 * v), 0.015 + 0.35 * v * v);
+      this.segs.setColorAt(k, c);
+      this.glows[k].op = v > 0.02 ? Math.min(1, v * seen * dark) : 0;
+      if (S.burst & bit) { sx += -this.width / 2 + sw * (k + 0.5); sn++; }
+    }
+    this.lensWas = S.lens;
     this.segs.instanceColor.needsUpdate = true;
-    // the light on the scene: a smoothed share of the flashing (it swells and eases, it does not strobe), from where it is
-    const a = Math.min(1, dt * 5);
-    this.glowAll += (Math.min(1, sum / 2) - this.glowAll) * a;
-    if (sum > 0.05) this.glowX += (mx / sum - this.glowX) * a;
-    this.lamp.at.x = this.glowX;
-    this.lamp.i = L * (0.55 + 0.6 * this.glowAll);
+    // the light on the scene: one flash a burst. It rises in about 30 ms when a burst begins, holds while it lasts (a
+    // ripple of 6% with the quick lens flashes, under the 10% that counts as a flash) and eases off after it (about 90 ms)
+    const burst = S.burst !== 0;
+    if (burst) {
+      this.env += (1 - this.env) * Math.min(1, dt / 0.03);
+      // it comes from the side that is bursting (the sweep: from the section firing now)
+      this.glowX = P.sweep ? -this.width / 2 + sw * (S.sweepAt + 0.5) : sx / sn;
+    } else this.env *= Math.exp(-dt / 0.09);
+    this.burstWas = S.burst;
+    this.lamp.at.x = this.glowX * 1.3;   // (a little out past the bar's end: the light reads as coming from that side)
+    this.lamp.i = L * (0.1 + 0.9 * this.env * (0.94 + 0.06 * (burst ? S.ripple : 0)));
     return true;
   }
 }
 const _barC = new THREE.Color();
+// the bar's flash count for the checks: bursts a second on the big lit areas, over a whole pattern cycle each
+// (a burst is one flash there, see the top of this section)
+export function barFlashes() {
+  return PATTERNS.map((P) => ({ name: P.name, perSec: +((P.sweep ? 1 : new Set(P.bursts.map((b) => b[0])).size) / P.cycle).toFixed(2) }));
+}

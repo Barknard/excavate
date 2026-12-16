@@ -16,6 +16,7 @@ import { edgePoints, holdArm, ownBox } from './armclip.js';
 import { partLocal } from './grains.js';
 import { groundLift } from './tooldepth.js';
 import { setUnloadSpot, unloadSpotOf } from './teamup.js';
+import { biteShape, cutFloor, atFloor } from './bite.js';
 import { aroundFixed, clearOfFixed } from './crane.js';
 import { feet, settle, settled, takenBy, overlapAt, blocked, traffic, bump, backOff, sideStep, clearOf, askAside, takeGiveWay, passGiveWay, standoff, moved as movedNow } from './contact.js';
 
@@ -43,6 +44,9 @@ const LOAD_C = new THREE.Vector3(0, 0.05, 0.42);     // the middle of the load i
 // ground, not all at once), and this share of each bite is thrown up into the bucket as grains (the rest goes in
 // straight away, under them)
 const FILL_T = 0.85, TOSS = 0.4;
+// one scoop's phases (s): reach, drop in, drag and curl (scaled by the bite's drag), lift, swing, dump, return
+const DIG_DUR = [0.9, 0.55, 1.4, 0.75, 1.0, 1.1, 0.8];
+const NO_BITE = { depth: 1, drag: 1, entry: 0, curl: 0, fill: 1 };
 
 const ease = (t) => t < 0 ? 0 : t > 1 ? 1 : t * t * (3 - 2 * t);
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -1289,8 +1293,12 @@ export class Excavator {
     // else, with a truck of its team on its way, it digs and holds the full bucket up until the truck is beside it
     this.dump = this.truckInReach() || this.groundDump();
     this.plan = { swing: pol.swing, r: Math.max(2.0, Math.min(4.6, pol.r)), g: gT };
+    // row 78: this bite's own cut (how deep, how long a drag, how steep in, how far it curls, how full), from the ground
+    this.bite = biteShape(this, this.sand, T.x, T.z, this.bite || {});
     this.fromPose = { ...this.pose };
     this.bitten = false;
+    // row 77: a spot of a scene's dig already down to its floor takes no scoop (straight to the end of this one)
+    if (!(this.load > 0) && atFloor(this, this.sand, T.x, T.z)) this.phase = 6;
   }
   // how many other machines the swing from a to b would carry the arm (at the reach it carries a full bucket) or the back
   // of the house into: points along the arc against each nearby machine's body circles (both sides of its middle)
@@ -1329,25 +1337,25 @@ export class Excavator {
   updateDig(dt) {
     const p = this.pose, pl = this.plan;
     const B = 0.78; // wrist height above the teeth with the bucket pointing down
-    const dur = [0.9, 0.55, 1.4, 0.75, 1.0, 1.1, 0.8];
-    const d = dur[this.phase];
+    const bt = this.bite || NO_BITE;
+    const d = this.phase === 2 ? DIG_DUR[2] * (0.65 + 0.35 * bt.drag) : DIG_DUR[this.phase];
     const k = ease(this.t / d);
     const f = this.fromPose;
     let load = 0.5;
-    const depth = 0.42;
+    const depth = 0.42 * bt.depth;
     switch (this.phase) {
       case 0: // reach out over the far edge of the dig, bucket open
         p.swing = lerpAngle(f.swing, pl.swing, k);
         p.r = lerp(f.r, pl.r + 0.6, k); p.y = lerp(f.y, pl.g + B + 0.9, k); p.th = lerp(f.th, -1.25, k);
         break;
       case 1: // drop the teeth into the sand
-        p.r = lerp(f.r, pl.r + 0.6, k); p.y = lerp(f.y, pl.g + B - 0.18, k); p.th = lerp(f.th, -1.35, k);
+        p.r = lerp(f.r, pl.r + 0.6, k); p.y = lerp(f.y, pl.g + B - 0.18 * bt.depth, k); p.th = lerp(f.th, -1.35 + bt.entry, k);
         if (!this.bitten && k > 0.85) { this.bitten = true; this.audio.clunk(0.7); this.haptic(15); this.particles.spray(this.pointOnBucket(TEETH), 8); }
         break;
       case 2: { // drag toward the machine while curling: the bucket fills
-        p.r = lerp(f.r, pl.r - 0.75, k);
+        p.r = lerp(f.r, Math.max(1.3, pl.r + 0.6 - 1.35 * bt.drag), k);
         p.y = lerp(f.y, pl.g + 0.75, k) - depth * Math.sin(k * Math.PI);
-        p.th = lerp(f.th, -2.55, k);
+        p.th = lerp(f.th, -2.55 - bt.curl, k);
         load = 1;
         this.applyPose(false);
         const cutter = this.pointOnBucket(CUTTER), tip = this.pointOnBucket(TEETH);
@@ -1355,16 +1363,16 @@ export class Excavator {
         const mo = { v: 0 };
         const mid = tip.clone().lerp(cutter, 0.5);
         // what the teeth take this frame: no more than the bucket fills by in a frame, nor than it still has room for
-        const room = Math.min(CAPACITY - this.load - (this.incoming || 0), CAPACITY * dt / FILL_T);
+        const room = Math.min(CAPACITY * bt.fill - this.load - (this.incoming || 0), CAPACITY * dt / FILL_T);
         for (const q of [tip, mid, cutter]) {
-          const g = this.sand.cutBelow(q.x, q.z, 0.52, Math.max(0, q.y), room - got, mo);
+          const g = this.sand.cutBelow(q.x, q.z, 0.52, Math.max(0, cutFloor(this, q.x, q.z, q.y)), room - got, mo);
           if (g > 0) { got += g; mw += g * mo.v; if (g > gk) { gk = g; km = mo.mat; } }
         }
         if (got > 0) {
           // part of the bite rolls up over the teeth into the bucket as grains (caught there: takeGrain), the rest is in
           const C = this.pointOnBucket(LOAD_C), m = mw / got;
           const ty = Math.max(tip.y, this.sand.heightAt(tip.x, tip.z)) + 0.04;   // the teeth are in the ground: from its top
-          const up = this.particles.grains.toss(got * TOSS, tip.x, ty, tip.z, C.x, C.y + 0.1, C.z, m, km, this);
+          const up = this.particles.grains.toss(got * (this.particles.grains.share ? this.particles.grains.share(this, TOSS) : TOSS), tip.x, ty, tip.z, C.x, C.y + 0.1, C.z, m, km, this);
           const rest = got - up;
           if (rest > 0) { this.loadMoist = (this.loadMoist * this.load + m * rest) / (this.load + rest); loadKind(this, km, rest); this.load += rest; }
         }

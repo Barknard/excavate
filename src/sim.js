@@ -134,8 +134,8 @@ const W_ADV = 1, W_ADV_MIN = 0.15;
 const W_FRIC = 0.012;      // bed friction: thin sheets crawl, deep trench water runs
 const W_FILM = 0.0025;     // water thinner than this over an edge stays put
 const W_DCAP = 0.25;       // deep pools push like water this deep (keeps the step cheap and steady)
-const W_STICK = 0.01;     // surface tension: a thin sheet needs this much drop per cell to move...
-const W_STICK_D = 0.02;    // ...fading away for water this deep, so trenches flow freely
+const W_STICK = 0.003;    // surface tension: a thin sheet needs this much drop per cell to move...
+const W_STICK_D = 0.006;   // ...fading away for water this deep (a few millimetres, as real water beads), so trenches flow freely
 const W_THIN = 5;          // extra drag on thin sheets (fading out by W_STICK_D), so trickles die away
 const W_SOAK_KEEP = 4e-5;  // water soaking in per wet cell per frame that keeps a block going until it has soaked in
 const PACK_SOAK = 0.75;    // fully packed ground drinks this much slower (1 - PACK_SOAK of the loose rate)
@@ -174,6 +174,9 @@ const SEASON_FLOW = season.now === 'spring' ? 1.3 : 1;   // row 55: the river ru
 // runs out. SPRING_R: how far round its middle the water comes in (no wider than its channel); OUT_RATE: how fast the
 // water above the river's own level drains away where it runs out (depth per paced second: freely)
 const SPRING_R = 2.2, OUT_RATE = 1.2;
+// ...and how a stream carries water on where it leaves (row 73): flow as depth^OUT_M (Manning's 5/3), set from the
+// river's own depth there (no shallower than OUT_D0); it leaves a film OUT_DRY deep (the wet bed of a dry channel)
+const OUT_M = 5 / 3, OUT_D0 = 0.05, OUT_DRY = 0.002;
 const BEACH_DROP = 0.25;   // the sea's surface sits this far below a fresh sandbox's sand
 const BEACH_W = 4.2;       // the cove reaches this far out from the wall at its middle...
 const BEACH_L = 12.5;      // ...and this far along the wall each way from the middle
@@ -183,7 +186,11 @@ const BEACH_WET = 0.85;    // how wet the sand is right at the waterline...
 const BEACH_WET_W = 2.2;   // ...drying off over this distance up the beach
 const W_DRY = 1e-5;
 const W_ACT = 0.002;       // water moved in a block per frame below which that block is calm...
-const W_CALM_U = 0.12;     // ...or when nothing in it flows faster than this (an invisible creep)
+const W_CALM_U = 0.12;     // ...or when nothing in it flows faster than this (an invisible creep)...
+// ...and only once its water lies level: no two neighbouring cells deeper than W_LVL_D whose surfaces differ by more than
+// W_LVL. (Slow water is damped hard, W_REST, so a pool still filling or draining creeps slower than W_CALM_U; resting
+// it there froze it part way, in steps and lumps, row 74.)
+const W_LVL = 0.003, W_LVL_D = 0.01;
 const W_STRIP = 4;          // how deep into still water next to moving water the step works (see stepWater)
 const W_WAKE = 40;         // frames a block keeps simulating after its water stops moving
 const W_ERODE_CAP = 0.22;  // how much sand fast water can carry
@@ -191,7 +198,7 @@ const W_ERODE_V0 = 0.32;   // speed below which water carries nothing
 const W_ERODE_MAX = 0.09;  // most sand height a cell can lose per second
 // the ground's small lumps (rough, up to this tall) steer water shallower than W_MICRO_D, so a stream wanders (only
 // shallow water: deeper than that it lies flat over them, so a pond is level right out to its shallows)
-const W_MICRO = 0.22 / 255, W_MICRO_D = 0.12, W_MICRO_I = W_MICRO / W_MICRO_D;
+const W_MICRO = 0.03 / 255, W_MICRO_D = 0.02, W_MICRO_I = W_MICRO / W_MICRO_D;
 const W_BANK = 2.2;        // how hard running water cuts into the dry banks beside it
 // the rain (rainBand, for weather.js): light rain lands in drops this deep (so the ground darkens in spots first), a
 // sheet of run-off runs RUN_K x depth^(2/3) x sqrt(slope) a paced second (Manning's rule, toy units), up to RUN_HOPS
@@ -869,6 +876,18 @@ export class Sand {
     let km = 0;
     for (let q = 1; q < gs.length; q++) if (gs[q] > gs[km]) km = q;
     const moist = mo / got;
+    // row 67, method 7 (?grains=mpm, grains.js): the blade of the machine being driven hands what it cuts to the sand
+    // points instead, and its steel pushes them (mpm.js). The hook answers the points' heap height against the blade,
+    // or -1 when they are full (the heap is built here as before).
+    if (this.grainBlade) {
+      const heap = this.grainBlade(cx, cz, fx, fz, halfW, cutY, got, moist, km, adv);
+      if (heap >= 0) {
+        st.face = Math.max(st.face, heap);
+        this.wakeCells(i0, j0, i1, j1);
+        if (out) { out.got = got; out.face = st.face; out.fwd = got; out.side = 0; out.top = 0; out.moist = moist; out.mat = km; }
+        return got;
+      }
+    }
     // where the cut sand goes: mostly back in front (most of what the edge takes is the heap itself, thrown on ahead
     // again). Off the ends: a share of the heap for each bit of ground covered, more as the blade fills. Over the top:
     // once the heap stands higher than the blade, a share of what it holds beyond what the blade can hold.
@@ -1614,7 +1633,7 @@ export class Sand {
     const pushMark = this.pushN > 0 ? this.riverMark : null;
     const bi = b % nb, bj = (b / nb) | 0;
     const iS = bi * B, iE = Math.min(n, iS + B), jS = bj * B, jE = Math.min(n, jS + B);
-    let bw = 0, wet = 0, moving = 0, soaked = false, eroded = 0, dropped = 0, bu = 0, soakSum = 0, topped = 0, an = 0;
+    let level = true, bw = 0, wet = 0, moving = 0, soaked = false, eroded = 0, dropped = 0, bu = 0, soakSum = 0, topped = 0, an = 0;
     for (let j = jS; j < jE; j++) {
       for (let i = iS, k = j * n + iS; i < iE; i++, k++) {
         let wk = w[k];
@@ -1746,6 +1765,11 @@ export class Sand {
         }
         bw += wk; wet++;
         if (wk > C[20]) C[20] = wk;
+        if (level && wk > W_LVL_D) {   // (the edges to the next cells, across the block's side too)
+          const s = h[k] + wk;
+          if (i < n - 1) { const w2 = w[k + 1]; if (w2 > W_LVL_D && Math.abs(s - h[k + 1] - w2) > W_LVL) level = false; }
+          if (j < n - 1) { const w2 = w[k + n]; if (w2 > W_LVL_D && Math.abs(s - h[k + n] - w2) > W_LVL) level = false; }
+        }
         const um = Math.max(ux[k] < 0 ? -ux[k] : ux[k], uz[k] < 0 ? -uz[k] : uz[k]);
         if (um > bu) bu = um;
       }
@@ -1753,7 +1777,7 @@ export class Sand {
     // the momentum carried along this block's edges
     for (let q2 = 0; q2 < an; q2++) { const e = advK[q2]; if (e >= 0) ux[e] += advV[q2]; else uz[-1 - e] += advV[q2]; }
     if (bu > C[21]) C[21] = bu;
-    bCalm[b] = bu < W_CALM_U ? 1 : 0;   // creeping too slowly to see: let the block rest
+    bCalm[b] = bu < W_CALM_U && level ? 1 : 0;   // creeping too slowly to see, and lying level: let the block rest
     // water still soaking in fast enough to watch (a puddle on loose sand, anything on gravel): keep the block going
     // until it has gone. A slow soak (clay, packed ground, a pool on soaked sand) lets it rest, puddle and all. The
     // sea topping up keeps it going while it refills. (Per frame: this pass covers two.)
@@ -1798,7 +1822,14 @@ export class Sand {
       return Int32Array.from(low.length >= 6 ? low : all);
     };
     const src = (r.src || []).map((p) => ({ q: p.q * SEASON_FLOW, top: p.ws + POOL_MAX, k: cells(p, Math.min(SPRING_R, p.r || SPRING_R), p.ws - 0.02) }));
-    const sink = (r.sink || []).map((p) => ({ ws: p.ws, k: cells(p, (p.r || SPRING_R) + 1.5, p.ws + 0.3) }));
+    const sink = (r.sink || []).map((p) => ({ ws: p.ws, k: cells(p, (p.r || SPRING_R) + 1.5, p.ws + 0.3), kq: 0 }));
+    // where it runs out, the next stretch takes the water as a stream does (Manning: flow as depth^(5/3)), not by holding
+    // a level: set so the river's own depth there carries its whole flow out, it runs dry when a dam cuts the flow off
+    // (row 73). The flow is shared between the ways out by how much channel each has.
+    let qin = 0, cap = 0;
+    for (const s of src) qin += s.q;
+    for (const s of sink) { s.c = 0; for (const k of s.k) s.c += Math.max(OUT_D0, s.ws - h[k]) ** OUT_M; cap += s.c; }
+    for (const s of sink) s.kq = cap > 0 ? qin / cap : 0;
     if (src.length || sink.length) this.springs = { src, sink };
   }
 
@@ -1825,14 +1856,16 @@ export class Sand {
       }
     }
     for (const s of S.sink) {
-      const K = s.k, lim = OUT_RATE * dt;
+      const K = s.k, lim = OUT_RATE * dt, kq = s.kq * dt;
       for (let q = 0; q < K.length; q++) {
         const k = K[q], wk = w[k];
-        if (wk <= 0) continue;
-        let a = h[k] + wk - s.ws;
+        if (wk <= OUT_DRY) continue;
+        // as a stream carries it on (its depth), and anything standing above the river's own level runs off freely
+        let a = kq * (wk - OUT_DRY) ** OUT_M, up = h[k] + wk - s.ws;
+        if (up > lim) up = lim;
+        if (up > a) a = up;
         if (a <= 0) continue;
-        if (a > lim) a = lim;
-        if (a > wk) a = wk;
+        if (a > wk - OUT_DRY) a = wk - OUT_DRY;
         if (sed[k] > 0) { const c = sed[k] * a / wk; sed[k] -= c; this.sedOut += c; }   // what it carries goes on with it (counted: sedOut)
         w[k] = wk - a; taken += a;
         if (q % 7 === 0) wakeAt(k);
