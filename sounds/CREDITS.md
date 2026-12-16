@@ -23,3 +23,11 @@ evened out in loudness and saved as a small MP3 for the iPad.
 | m-snowplow.mp3 | snowplow engine | Truck engine idle loops | qubodup | https://freesound.org/people/qubodup/sounds/187564/ |
 | m-rockbreaker.mp3 | rock breaker engine | Excavator breaking pavement | AGFX | https://freesound.org/people/AGFX/sounds/378102/ |
 | m-feller.mp3 | feller engine | Truck engine idle loops (another truck in the same file) | qubodup | https://freesound.org/people/qubodup/sounds/187564/ |
+| t-sand.mp3 | sand pouring and being pushed | SAND POUR | nicoproson | https://freesound.org/people/nicoproson/sounds/627070/ |
+| t-gravel1-4.mp3 | gravel crunch | Shoveling stones | monotraum | https://freesound.org/people/monotraum/sounds/212039/ |
+| t-rock.mp3 | rock landing and cracking | Stone falls and breaks | SoundCollectah | https://freesound.org/people/SoundCollectah/sounds/109360/ |
+| t-mud1-5.mp3 | mud and clay squelch | MudSquelch | ahill86 | https://freesound.org/people/ahill86/sounds/207142/ |
+| t-snow1-5.mp3 | snow crunch | Crunchy snow footsteps | kyles | https://freesound.org/people/kyles/sounds/451962/ |
+| t-water.mp3 | water splash | Water Splash 1 | qubodup | https://freesound.org/people/qubodup/sounds/210428/ |
+| t-treefall.mp3 | a tree falling | Big Tree Fall in Forest | Kinoton | https://freesound.org/people/Kinoton/sounds/494071/ |
+| t-log1-5.mp3 | log thud | Wood thrown or dropped | vibe_crc | https://freesound.org/people/vibe_crc/sounds/59319/ |

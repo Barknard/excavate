@@ -603,7 +603,9 @@ export class Audio {
     this.touchAt[k] = t + spec.gap * (0.8 + Math.random() * 0.4);
     this.touchEnds.push(t + spec.dur);
     const recs = (SOUND_FILES.touch[k] || []).map((f) => this.samples[f]).filter(Boolean);
-    if (recs.length) this.playSlice(recs[Math.floor(Math.random() * recs.length)], t, v * (spec.rec || 0.5), spec.dur);
+    const rec = recs.length ? recs[Math.floor(Math.random() * recs.length)] : null;
+    if (rec && spec.slice) this.playSlice(rec, t, v * (spec.rec || 0.5), spec.dur);
+    else if (rec) this.playClip(rec, t, v * (spec.rec || 0.5), spec.rate || 1);
     else spec.play(this, t, v);
     return true;
   }
@@ -651,6 +653,14 @@ export class Audio {
     this.excRec = this.loopSource(rec, c.currentTime + 0.05);
     this.excRec.connect(this.excG).connect(this.master);
     this.excLevel = rec.level;
+  }
+
+  // one whole short recording (a rock landing, a log thud, a squelch), a touch faster or slower each time
+  playClip(rec, t, v, rate) {
+    const c = this.ctx, b = rec.buf;
+    const s = c.createBufferSource(); s.buffer = b; s.playbackRate.value = rate * (0.92 + Math.random() * 0.16);
+    const g = c.createGain(); g.gain.value = Math.max(0.0001, v * rec.level);
+    s.connect(g).connect(this.master); s.start(t); s.stop(t + b.duration / s.playbackRate.value + 0.05);
   }
 
   // one short piece of a recording (a material being worked): a random stretch with soft edges and a little pitch
@@ -1076,7 +1086,17 @@ const SOUND_FILES = {
     rockbreaker: { f: 'sounds/m-rockbreaker.mp3', len: 4.0 },
     feller:      { f: 'sounds/m-feller.mp3', len: 4.0 },
   },
-  touch: {},
+  touch: {
+    sand: ['sounds/t-sand.mp3'],
+    gravel: ['sounds/t-gravel1.mp3', 'sounds/t-gravel2.mp3', 'sounds/t-gravel3.mp3', 'sounds/t-gravel4.mp3'],
+    rock: ['sounds/t-rock.mp3'],
+    mud: ['sounds/t-mud1.mp3', 'sounds/t-mud2.mp3', 'sounds/t-mud3.mp3', 'sounds/t-mud4.mp3', 'sounds/t-mud5.mp3'],
+    clay: ['sounds/t-mud1.mp3', 'sounds/t-mud2.mp3', 'sounds/t-mud3.mp3', 'sounds/t-mud4.mp3', 'sounds/t-mud5.mp3'],
+    snow: ['sounds/t-snow1.mp3', 'sounds/t-snow2.mp3', 'sounds/t-snow3.mp3', 'sounds/t-snow4.mp3', 'sounds/t-snow5.mp3'],
+    water: ['sounds/t-water.mp3'],
+    treefall: ['sounds/t-treefall.mp3'],
+    log: ['sounds/t-log1.mp3', 'sounds/t-log2.mp3', 'sounds/t-log3.mp3', 'sounds/t-log4.mp3', 'sounds/t-log5.mp3'],
+  },
 };
 // seconds of padding around each machine loop (see loopSource), and each loop file's loop length by path
 const SOUND_PAD = 0.15;
@@ -1096,25 +1116,25 @@ const TOUCH = {
   // slush: wet snow, a soft watery crunch
   slush: { gap: 0.22, dur: 0.4, play: (A, t, v) => { A.crunch(t, 3, 0.2, 1200, 0.015 * v); A.sweep(t, 0.3, 700, 260, 3, 0.04 * v, A.brown); } },
   // sand: a soft dry hiss as it slides
-  sand: { gap: 0.14, dur: 0.45, play: (A, t, v) => { A.sweep(t, 0.4 + v * 0.2, 3200, 1800, 0.8, 0.035 * v); } },
+  sand: { rec: 0.35, slice: true, gap: 0.14, dur: 0.45, play: (A, t, v) => { A.sweep(t, 0.4 + v * 0.2, 3200, 1800, 0.8, 0.035 * v); } },
   // soil: a duller, lower hiss with a little body
   soil: { gap: 0.16, dur: 0.4, play: (A, t, v) => { A.sweep(t, 0.35, 1300, 700, 0.9, 0.04 * v); A.burst(t, 0.12, 'lowpass', 300, 0.03 * v, 0.7, 0); } },
   // gravel: many small stones knocking together
-  gravel: { gap: 0.18, dur: 0.35, play: (A, t, v) => { A.crunch(t, 6 + Math.round(v * 6), 0.25, 2400, 0.03 * v); A.burst(t, 0.2, 'lowpass', 500, 0.02 * v, 0.7, 0); } },
+  gravel: { rec: 0.1, gap: 0.18, dur: 0.6, play: (A, t, v) => { A.crunch(t, 6 + Math.round(v * 6), 0.25, 2400, 0.03 * v); A.burst(t, 0.2, 'lowpass', 500, 0.02 * v, 0.7, 0); } },
   // rock: a sharp crack with a low knock under it, kept muffled
-  rock: { gap: 0.35, dur: 0.5, play: (A, t, v) => { A.burst(t, 0.06, 'highpass', 1800, 0.05 * v, 0.7, 0); A.thump(t, 0.12 * v, 90); A.crunch(t + 0.05, 4, 0.2, 1500, 0.02 * v); } },
+  rock: { rec: 0.22, gap: 0.35, dur: 0.9, play: (A, t, v) => { A.burst(t, 0.06, 'highpass', 1800, 0.05 * v, 0.7, 0); A.thump(t, 0.12 * v, 90); A.crunch(t + 0.05, 4, 0.2, 1500, 0.02 * v); } },
   // clay: a thick, sticky squelch that falls in pitch
-  clay: { gap: 0.3, dur: 0.4, play: (A, t, v) => { A.sweep(t, 0.32, 650, 180, 5, 0.06 * v, A.brown); A.thump(t, 0.05 * v, 70); } },
+  clay: { rec: 0.2, rate: 0.82, gap: 0.3, dur: 0.4, play: (A, t, v) => { A.sweep(t, 0.32, 650, 180, 5, 0.06 * v, A.brown); A.thump(t, 0.05 * v, 70); } },
   // mud: a wetter squelch with a bubble or two
-  mud: { gap: 0.28, dur: 0.5, play: (A, t, v) => { A.sweep(t, 0.38, 800, 220, 4, 0.055 * v, A.brown); A.drops(t + 0.1, 2, 0.012 * v); } },
+  mud: { rec: 0.2, gap: 0.28, dur: 0.5, play: (A, t, v) => { A.sweep(t, 0.38, 800, 220, 4, 0.055 * v, A.brown); A.drops(t + 0.1, 2, 0.012 * v); } },
   // snow: a soft crusty crunch, lower and duller than gravel
-  snow: { gap: 0.2, dur: 0.35, play: (A, t, v) => { A.crunch(t, 5 + Math.round(v * 4), 0.22, 1500, 0.025 * v); A.sweep(t, 0.25, 2200, 1200, 0.8, 0.015 * v); } },
+  snow: { rec: 0.08, gap: 0.2, dur: 0.35, play: (A, t, v) => { A.crunch(t, 5 + Math.round(v * 4), 0.22, 1500, 0.025 * v); A.sweep(t, 0.25, 2200, 1200, 0.8, 0.015 * v); } },
   // water: a splash, then a few drops
-  water: { gap: 0.3, dur: 0.6, play: (A, t, v) => { A.sweep(t, 0.35, 900, 2600, 0.9, 0.05 * v); A.drops(t, 2 + Math.round(v * 4), 0.02 * v); } },
+  water: { rec: 0.18, gap: 0.5, dur: 1.2, play: (A, t, v) => { A.sweep(t, 0.35, 900, 2600, 0.9, 0.05 * v); A.drops(t, 2 + Math.round(v * 4), 0.02 * v); } },
   // a tree under load: one long creak of wood
   tree: { gap: 1.2, dur: 1.2, play: (A, t, v) => { A.creak(t, 0.9 + Math.random() * 0.5, 70 + Math.random() * 30, 0.03 * v); } },
   // a tree coming down: creak, the rush of branches, a heavy soft thud and a little crackle
-  treefall: { gap: 2.5, dur: 2.6, play: (A, t, v) => {
+  treefall: { rec: 0.3, gap: 2.5, dur: 6, play: (A, t, v) => {
     A.creak(t, 1.0, 60, 0.035 * v);
     A.sweep(t + 0.7, 1.1, 600, 2600, 0.6, 0.04 * v);
     A.thump(t + 1.75, 0.22 * v, 55);
@@ -1122,7 +1142,7 @@ const TOUCH = {
     A.crunch(t + 1.8, 7, 0.5, 2800, 0.015 * v);
   } },
   // a log set down or rolled: a hollow wooden thud
-  log: { gap: 0.3, dur: 0.45, play: (A, t, v) => { A.thump(t, 0.15 * v, 105); A.sweep(t, 0.18, 420, 260, 3, 0.04 * v, A.brown); A.burst(t, 0.04, 'bandpass', 1800, 0.015 * v, 2, 0); } },
+  log: { rec: 0.28, gap: 0.3, dur: 0.45, play: (A, t, v) => { A.thump(t, 0.15 * v, 105); A.sweep(t, 0.18, 420, 260, 3, 0.04 * v, A.brown); A.burst(t, 0.04, 'bandpass', 1800, 0.015 * v, 2, 0); } },
   // wood chips, sawdust or a branch snapping off
   chips: { gap: 0.2, dur: 0.3, play: (A, t, v) => { A.crunch(t, 4 + Math.round(v * 4), 0.15, 3200, 0.02 * v); } },
 };
