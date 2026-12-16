@@ -81,6 +81,15 @@ if (tst.length) { const avg = (k) => (tst.reduce((t, s) => t + s[k], 0) / tst.le
 if (acc.size) { const tot = [...acc].filter(([k]) => !/sand\.(stepWater|settle|stepMoisture|seep|stepRiver|stepSprings)$/.test(k)); for (const [k, v] of [...accT].sort((a, b) => b[1] - a[1])) { const a = (per.get(k) || []).sort((x, y) => x - y), pc = (f) => a.length ? a[Math.min(a.length - 1, Math.floor(a.length * f))].toFixed(3) : '-'; console.log(`  ${(v / 360).toFixed(3).padStart(7)} ms a frame  ${k}   (${a.length} calls: median ${pc(0.5)}, 90% ${pc(0.9)}, max ${pc(1)})`); } }
 { const S = X.sand; let hh = 0; for (const a of [S.h, S.w, S.m, S.sed, S.ux, S.uz, S.vx, S.vz, S.mat, S.pack]) { const u = new Uint8Array(a.buffer, a.byteOffset, a.byteLength); for (let i = 0; i < u.length; i++) hh = (Math.imul(hh, 31) + u[i]) | 0; } console.log(`sand hash after the timed frames ${hh}`); }
 { const T = X.terrain; let hh = 0; for (const at of [T.pos, T.nrm, T.col, T.gmat, T.gmat2, T.wpos, T.wdep, T.wflow, T.widx]) { if (!at) continue; const a = at.array; const u = new Uint8Array(a.buffer, a.byteOffset, a.byteLength); for (let i = 0; i < u.length; i++) hh = (Math.imul(hh, 31) + u[i]) | 0; } console.log(`terrain hash after the timed frames ${hh} (water draws ${T.water ? T.water.geometry.drawRange.count : "none"})`); }
+// DEBT=1: the slides settle left undone. Wake every block, let settle run until it rests, and say how much moved and
+// how many blocks had anything to do (a settle that skips blocks it should look at leaves this higher).
+if (process.env.DEBT) {
+  const S = X.sand, h0 = S.h.slice();
+  for (let r = 0; r < 120; r++) { S.awake.fill(1); S.settle(); }
+  let sum = 0, cells = 0; const bl = new Set();
+  for (let k = 0; k < S.h.length; k++) { const d = Math.abs(S.h[k] - h0[k]); if (d > 1e-3) { sum += d; cells++; bl.add(((k / S.n / 16) | 0) * S.nb + ((k % S.n) / 16 | 0)); } }
+  console.log(`settle debt: ${sum.toFixed(3)} height moved, ${cells} cells over 1 mm, in ${bl.size} blocks`);
+}
 console.log(`seed ${seed}: heavy ${((cu.user + cu.system) / 1000 / 360).toFixed(2)} ms a frame, worst ${worst.toFixed(0)} ms`);
 
 // the draw calls: hook the renderer the game made, count as check.mjs's stand-in does, by owner
