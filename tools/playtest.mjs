@@ -11,11 +11,13 @@
 // It edits nothing in the game. Usage (from the game's folder):
 //   node tools/world/harness.mjs tools/playtest.mjs <sandbox|preserve> [seed] [secs]
 //   SEASON=winter (the preserve's default here), JSON=<file> writes the rows, VERBOSE=1 prints every machine
+//   NORDERS=n gives every machine n patches, GRAINS=mpm turns on the particle sand, FT=<file> writes every frame's time
+//   (the row 76 stress scene, tools/stress.mjs)
 import { boot } from './boot.mjs';
 import fs from 'fs';
 const MODE = process.argv[2] || 'sandbox', seed = +(process.argv[3] || 1), SECS = +(process.argv[4] || 150);
 const pre = MODE === 'preserve', SEASON = process.env.SEASON || (pre ? 'winter' : '');
-const q = `?${pre ? 'preserve=1&' : ''}skip=1&seed=${seed}${SEASON ? '&season=' + SEASON : ''}`;
+const q = `?${pre ? 'preserve=1&' : ''}skip=1&seed=${seed}${SEASON ? '&season=' + SEASON : ''}${process.env.GRAINS ? '&grains=' + process.env.GRAINS : ''}`;
 const { X, frame, run } = await boot(q, { fixedDice: seed * 7919 + 12345 });
 const S = X.sand, I = X.input, P = I.marker.paint;
 let dice = seed * 2654435761 >>> 0;
@@ -81,7 +83,7 @@ let T = 0;
 const W = {};
 const orders = [];
 for (const m of fleet) {
-  const n = 2 + (rnd() < 0.5 ? 1 : 0);
+  const n0 = 2 + (rnd() < 0.5 ? 1 : 0), n = process.env.NORDERS ? +process.env.NORDERS : n0;   // NORDERS: the stress scene (row 76) gives every machine the same count
   X.select(m); run(0.2); T += 0.2;
   for (let k = 0; k < n; k++) {
     const c = spot(m, k);
@@ -179,5 +181,6 @@ for (const m of fleet) {
   if (bad.length || process.env.VERBOSE) console.log(`${MODE} seed ${seed} ${name}: ${bad.join('; ') || 'fine'} | orders ${row.orders.join(',')} done ${row.done.join(',')} moved ${row.moved} m`);
 }
 console.log(`${MODE} seed ${seed} frames: median ${fr.med.toFixed(1)} ms, p99 ${fr.p99.toFixed(1)}, worst ${fr.max.toFixed(0)}, ${fr.over50} over 50 ms (of ${ft.length})`);
+if (process.env.FT) fs.writeFileSync(process.env.FT, JSON.stringify(ft.map((x) => +x.toFixed(3))));   // FT: every frame's time, for tools/stress.mjs (row 76)
 if (process.env.JSON) fs.writeFileSync(process.env.JSON, JSON.stringify({ mode: MODE, seed, season: SEASON, frames: fr, rows }, null, 1));
 process.exit(0);
