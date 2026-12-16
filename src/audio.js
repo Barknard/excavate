@@ -1109,7 +1109,7 @@ const SOUND_LEVEL = {};
 // gap: least seconds between two of the same kind; dur: how long one lasts (for the TOUCH_MAX count). Levels are
 // small: these sit under the engines, and the limiter keeps the sum gentle.
 const TOUCH_MAX = 6;
-const TOUCH_ALIAS = { dirt: 'soil', earth: 'soil', grass: 'soil', redrock: 'rock', stone: 'rock', boulder: 'rock', splash: 'water', wood: 'chips', branch: 'chips' };
+const TOUCH_ALIAS = { asphalt: 'gravel', road: 'gravel', dirt: 'soil', earth: 'soil', grass: 'soil', redrock: 'rock', stone: 'rock', boulder: 'rock', splash: 'water', wood: 'chips', branch: 'chips' };
 // things that sound like themselves whatever the ground's wetness
 const TOUCH_SOLID = { tree: 1, treefall: 1, log: 1, chips: 1, water: 1 };
 const TOUCH = {
