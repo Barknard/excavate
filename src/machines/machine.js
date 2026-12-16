@@ -716,6 +716,17 @@ export class Machine {
       gx = s.x + ux * ca - pos.x; gz = s.z + uz * ca - pos.z;
       line = true;
     } else if (dist < tol) { s.arrived = true; return 0; }
+    // a leg of a ground route: follow the leg's line (from where the leg began to its end), chasing a point a few metres
+    // along it, rather than steering one long arc at the far end (that swung a truck metres wide of the line, round the
+    // very things the route went round). Row 70 route-following, Lane U.
+    if (s.leg && !line && !s.rev) {
+      if (s.lx0 === undefined) { s.lx0 = pos.x; s.lz0 = pos.z; }
+      const ux = s.x - s.lx0, uz = s.z - s.lz0, len = Math.hypot(ux, uz);
+      if (len > 1) {
+        const look = Math.max(3, R * 1.5), at = ((pos.x - s.lx0) * ux + (pos.z - s.lz0) * uz) / len + look;
+        if (at < len) { gx = s.lx0 + ux / len * at - pos.x; gz = s.lz0 + uz / len * at - pos.z; }
+      }
+    }
     let lz = gx * fx + gz * fz, lx = gx * rx + gz * rz;
     // a leg of a ground route is a point to pass, not a spot to park on: once it is beside or behind within a turn's
     // reach the leg is done (no backing and filling to touch it); the next leg or the trip's own step takes over
