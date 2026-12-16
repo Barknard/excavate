@@ -12,10 +12,11 @@ import { Region, inArea, strokeOf, alongStroke } from './region.js';
 import { recruit, letGo, freshPart, truckComing } from './team.js';
 import { GROUND } from './sim.js';
 import { anyNear, boxPoints, liftFor } from './hull.js';
+import { edgePoints, holdArm } from './armclip.js';
 import { partLocal } from './grains.js';
 import { setUnloadSpot, unloadSpotOf } from './teamup.js';
 import { aroundFixed, clearOfFixed } from './crane.js';
-import { settle, settled, takenBy, overlapAt, blocked, traffic, bump, backOff, sideStep, clearOf, askAside, takeGiveWay, passGiveWay, standoff, moved as movedNow } from './contact.js';
+import { feet, settle, settled, takenBy, overlapAt, blocked, traffic, bump, backOff, sideStep, clearOf, askAside, takeGiveWay, passGiveWay, standoff, moved as movedNow } from './contact.js';
 
 const YELLOW = 0xf2b705, YELLOW_DK = 0xd99a00, DARK = 0x3a3e45, BLACK = 0x1f2124, STEEL = 0xd7dce3, RED = 0xc8452f;
 // count what goes into the bucket by kind of ground (call before adding vol to o.load); the load is whatever most of it is
@@ -525,7 +526,7 @@ export class Excavator {
         lift = Math.max(lift, g + 0.06 - w.y);
       }
       if (near) {
-        const P = this._clipPts || (this._clipPts = [boxPoints(this.bucket), boxPoints(this.stick, new Set([this.bucket])), boxPoints(this.boom, new Set([this.stick]))]);
+        const P = this._clipPts || (this._clipPts = [edgePoints(this.bucket, new Set(), 0.3), edgePoints(this.stick, new Set([this.bucket]), 0.5), edgePoints(this.boom, new Set([this.stick]), 0.7)]);
         lift = Math.max(lift, liftFor(this, this.bucket, P[0], 0.08), liftFor(this, this.stick, P[1], 0.1), liftFor(this, this.boom, P[2], 0.1));
       }
       if (lift <= 0.001 || this.pose.y > 3.2) break;   // (no higher than the arm reaches up)
@@ -533,6 +534,15 @@ export class Excavator {
       this.applyPose(false);
       this.upper.updateMatrixWorld(true);
     }
+    // where lifting cannot clear it (a mixer's drum stands taller than the arm reaches; row 66), the arm does not swing
+    // or reach further in: it holds the last turn and reach that went no deeper, and the other machine, meeting an arm
+    // that stands still, waits or goes round
+    const st = this._clipHold || (this._clipHold = { ok: null, d: 0 });
+    if (!near) { st.ok = null; st.d = 0; return; }
+    const P = this._clipPts, q = this.pose;
+    const d = Math.max(liftFor(this, this.bucket, P[0], 0.05), liftFor(this, this.stick, P[1], 0.05), liftFor(this, this.boom, P[2], 0.05));
+    const keep = holdArm(st, d, [q.swing, q.r]);
+    if (keep) { q.swing = keep[0]; q.r = keep[1]; this.applyPose(false); this.upper.updateMatrixWorld(true); }
   }
 
   pointOnBucket(local) {
@@ -1232,6 +1242,9 @@ export class Excavator {
       if (this.keepClear && inArea(this.keepClear, w.x, w.z, 0.9)) score += 50;
       // never pour onto a spot that is still waiting to be dug
       for (const o of this.orders) if (Math.hypot(o.x - w.x, o.z - w.z) < 1.0) score += 20;
+      // nor swing the arm or the back of the house through a machine standing beside it (row 66: it tipped toward a
+      // parked truck, its boom going into the truck's side and its counterweight into the cab)
+      score += this.swingHits(pol.swing, sw) * 30;
       sides.push({ sd, sw, score });
     }
     sides.sort((a, b) => a.score - b.score);
@@ -1242,6 +1255,37 @@ export class Excavator {
     this.plan = { swing: pol.swing, r: Math.max(2.0, Math.min(4.6, pol.r)), g: gT };
     this.fromPose = { ...this.pose };
     this.bitten = false;
+  }
+  // how many other machines the swing from a to b would carry the arm (at the reach it carries a full bucket) or the back
+  // of the house into: points along the arc against each nearby machine's body circles (both sides of its middle)
+  swingHits(a, b) {
+    if (!this.fleet) return 0;
+    const p = this.root.position, near = [];
+    for (const o of this.fleet) {
+      if (o === this || !o.root || o.kind === 'crane') continue;
+      const q = o.root.position;
+      if (Math.hypot(q.x - p.x, q.z - p.z) < 9) near.push(o);
+    }
+    if (!near.length) return 0;
+    let hits = 0;
+    const d = wrapAngle(b - a), n = Math.max(2, Math.ceil(Math.abs(d) / 0.2));
+    for (const o of near) {
+      const F = feet(o), q = o.root.position, h = o.heading || 0, fx = Math.sin(h), fz = Math.cos(h);
+      let hit = false;
+      for (let i = 0; i <= n && !hit; i++) {
+        const sw = a + d * i / n;
+        for (const [r, m] of [[3.0, 0.5], [2.2, 0.4], [-1.8, 0.35]]) {   // (the bucket, the boom, the counterweight)
+          const w = this.worldAtPolar(sw, r, 0);
+          for (const [cz, cr, cx] of F) {
+            const ox = q.x + fx * cz, oz = q.z + fz * cz, sx = fz * (cx || 0), sz = -fx * (cx || 0);
+            if (Math.hypot(w.x - ox - sx, w.z - oz - sz) < cr + m || Math.hypot(w.x - ox + sx, w.z - oz + sz) < cr + m) { hit = true; break; }
+          }
+          if (hit) break;
+        }
+      }
+      if (hit) hits++;
+    }
+    return hits;
   }
   // tipping beside itself (holding for a truck first if one of its team is coming)
   groundDump() { return { ...this.groundSide, r: 3.0, truck: null, wait: this.truckComing(), waited: 0 }; }

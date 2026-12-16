@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import * as D from '../detail.js';
+import { anyNear, liftFor } from '../hull.js';
+import { ringPoints, holdArm } from '../armclip.js';
 import { CHUNK, NCX, NCZ, MAP_X0, MAP_Z0 } from '../chunks.js';
 import { trackSag, sagAt, SAG_N } from '../ride.js';
 import { Region, inArea } from '../region.js';
@@ -219,8 +221,21 @@ export class RockBreaker extends Machine {
   }
 
   // pose: swing (the upper's turn), r, y (the hammer's pin from the boom's foot pin: out and up, in the swing plane);
-  // the hammer hangs straight down from its pin, bob lifts it for each blow and kick pushes the chisel out
+  // the hammer hangs straight down from its pin, bob lifts it for each blow and kick pushes the chisel out.
+  // The hammer and the stick never move further into another machine's body (row 66: it swung its hammer down into a
+  // dump truck driving past): when the new pose would put them deeper in than the last one, the arm holds the last one,
+  // and the truck, meeting a hammer that stands still, stops short of it
   applyArm() {
+    this.setArm();
+    const st = this._clipHold || (this._clipHold = { ok: null, d: 0 });
+    if (!this.fleet || !anyNear(this, 9)) { st.ok = null; st.d = 0; return; }
+    const P = this._clipPts || (this._clipPts = [ringPoints(this.rham), ringPoints(this.rstick, new Set([this.rham]))]);
+    this.upper.updateMatrixWorld(true);
+    const q = this.pose, d = Math.max(liftFor(this, this.rham, P[0], 0.05), liftFor(this, this.rstick, P[1], 0.05));
+    const keep = holdArm(st, d, [q.swing, q.r, q.y]);
+    if (keep) { q.swing = keep[0]; q.r = keep[1]; q.y = keep[2]; this.setArm(); this.upper.updateMatrixWorld(true); }
+  }
+  setArm() {
     const p = this.pose;
     this.upper.rotation.y = p.swing;
     const [a1, s] = solve2(p.r, p.y + this.bob, RK.L1, RK.L2);
