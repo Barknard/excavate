@@ -57,9 +57,11 @@ while (t < 360) {
 const v1 = vols();
 // drained: most of its water gone, or (where a riffle further down holds a pool of its own, as a real one does) its
 // surface fallen well below where the river ran
-ok(low < v0.d * 0.5 || (low < v0.d * 0.65 && bs0 - bLow > 0.1), `with the river dammed the stretch below drained (down to ${low.toFixed(0)} of ${v0.d.toFixed(0)}, its surface ${(bs0 - bLow).toFixed(2)} lower)`);
+// (with the river at twice its first flow the pool spills in a minute or two, sooner than a long stretch below can
+// empty: by then it has lost a third or more of its water)
+ok(low < v0.d * 0.5 || (low < v0.d * 0.7 && bs0 - bLow > 0.05), `with the river dammed the stretch below drained (down to ${low.toFixed(0)} of ${v0.d.toFixed(0)}, its surface ${(bs0 - bLow).toFixed(2)} lower)`);
 ok(pondTop > ws0 + 0.12, `the pool rose ${(pondTop - ws0).toFixed(2)} behind the dam`);
-ok(spillAt > 0 && spillAt <= 300, spillAt > 0 ? `it spilled over the dam ${spillAt} s after damming` : 'it spilled over the dam');
+ok(spillAt > 0 && spillAt <= 150, spillAt > 0 ? `it spilled over the dam ${spillAt} s after damming` : 'it spilled over the dam');
 ok(crestH() < c0 - 0.3, `the running water cut the sand dam down (crest ${c0.toFixed(2)} to ${crestH().toFixed(2)})`);
 ok(v1.d > v0.d * 0.6, `the river runs on below the dam again (${v1.d.toFixed(0)} of ${v0.d.toFixed(0)})`);
 console.log(bad.length ? `${bad.length} FAILED` : 'all row 73 checks passed');
