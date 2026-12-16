@@ -258,7 +258,7 @@ export class Foreman {
       // a leg of a planned route goes (it may lead over the very spot): the drive it was part of plans again from there
       while (m.steps[0] && m.steps[0].leg) m.steps.shift();
       const nx = m.steps[0];
-      if (nx && nx.k === 'drive') { nx.route = null; nx.search = null; nx.legsDone = false; nx.turned = 0; }
+      if (nx && nx.k === 'drive') { nx.route = null; nx.search = null; nx.legsDone = false; nx.turned = 0; nx.wide = true; }   // wide: its new plan may look far round (nav.js)
       m.steps.unshift({ k: 'drive', x: bx, z: bz, rev: back === (dir > 0), tol: 0.6, maxT: 7, noRoute: true, backout: true, touch: true });
       m.v = 0; m.drive = null; m.kf = 0; m.kt = 0; m.esc = null; m.blockT = 0;   // no wriggle left over from the drive it was stuck on
       m._replan = true;   // a long drive across the preserve (travel.js) plans again round the spot
