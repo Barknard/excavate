@@ -44,12 +44,14 @@ import { PAINT_R, DEEP_STEP } from './region.js';   // DEEP_STEP: each level pas
 import { DepthGauge, LEVELS } from './depthgauge.js';
 import { assist } from './teamup.js';   // crew hook: right click / long press on another machine = assist (see assistPick)
 import { playlog } from './playlog.js';
-import { logOrder } from './orderlog.js';   // (row 47) each order given here goes into the grown-up's order log
+import { logOrder } from './orderlog.js';
+import { RoadLine, RoadGhost, ROAD } from './roadline.js';   // row 81: the road a finger draws   // (row 47) each order given here goes into the grown-up's order log
 
 // hand tool sizes (world units of radius). The default is L: a big shovel.
 export const BRUSHES = { S: 0.3, M: 0.5, L: 0.8, XL: 1.3 };
 export const SIZES = ['S', 'M', 'L', 'XL'];
 export const TOOLS = ['shovel', 'push', 'bucket', 'water'];
+if (globalThis.location && /[?&]road=1/.test(globalThis.location.search || '')) TOOLS.push('road');   // row 81, testing
 
 const COMBO = ['R', 'L', 'R', 'L'], COMBO_GAP = 1500;
 const ASSIST_MS = 600;   // crew hook: a press on another machine held this long assists (assistPick)
@@ -113,6 +115,8 @@ export class Input {
     this.lastSleepy = 0;
     this.holdTimer = null;
     this.combo = { step: 0, t: 0 };
+    this.roadDraw = null;       // row 81: { line, ghost } while a road is being drawn
+    this.roadGhosts = [];       // road plans fading out (handed over, or too short)
     this.later = new Map();     // machine -> [{ reg, go, t0, snap }]: painted patches waiting their turn (the preserve)
     this.fingerLevel = 0; this.scrapeLevel = 0; this.pourLevel = 0; this.waterLevel = 0;
     this.brushName = 'L';
@@ -277,7 +281,7 @@ export class Input {
     // the tower crane: its picture over something the hook can pick up, a "no" sign where the hook can't reach
     if (m && this.craneHint) return this.setCursor(cursorFor(this.craneHint === 'hook' ? 'crane' : 'no'));
     if (!m && this.tool === 'push') return this.setCursor(cursorFor(this.held ? 'grab' : 'push'));   // the hand: open, or holding
-    this.setCursor(m ? cursorFor(this.jobs ? this.jobs.cursorId(m) : machineCursorId(m.action)) : cursorFor(this.tool));
+    this.setCursor(m ? cursorFor(this.jobs ? this.jobs.cursorId(m) : machineCursorId(m.action)) : cursorFor(this.tool === 'road' ? 'grade' : this.tool));
   }
   // the selected machine's order for a tap: a move, it just drives there (no digging, dumping or other job). Only a
   // painted patch gives it a job (areaOrder: the one lit on its job ring, or its own job without a ring).
@@ -406,7 +410,7 @@ export class Input {
     // a second finger: pinch to zoom and drag to look around. Whatever the first finger was doing stops.
     if (this.ptrs.size === 2) {
       const [a, b] = [...this.ptrs.values()];
-      for (const q of [a, b]) { if (q.mode === 'machine') this.marker.cancel(); q.mode = 'pan2'; }
+      for (const q of [a, b]) { if (q.mode === 'machine') this.marker.cancel(); if (q.mode === 'road') this.roadEnd(true); q.mode = 'pan2'; }
       this.pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 };
       this.checkCornerHold();
       return;
@@ -423,6 +427,7 @@ export class Input {
     if (this.machine) { p.mode = 'machine'; return; }
     p.mode = this.tool;
     if (p.mode === 'push') { if (w) this.reach(w); this.handPress(p, w && this.onMap(w) ? w : null); this.checkCornerHold(); return; }
+    if (p.mode === 'road') { this.roadBegin(w); this.checkCornerHold(); return; }
     const sandTool = p.mode === 'shovel' || p.mode === 'bucket' || p.mode === 'water';
     if (sandTool && w && this.onMap(w)) p.cur = this.reach(w) ? w : null;   // the preserve slides its window over now, or says wait
     if (!p.cur) {
@@ -517,6 +522,7 @@ export class Input {
     if (p.mode === 'pan') { this.hooks.panBy(p.x - px, p.y - py); return; }
     if (p.mode === 'place') { if (p.grab) this.hooks.place.dragTo(p.x, p.y); else if (p.moved && this.ptrs.size === 1) this.hooks.panBy(p.x - px, p.y - py); this.hooks.wake(); return; }
     if (!p.moved || p.machine || this.asleep || this.ptrs.size > 1 || !p.mode) return;
+    if (p.mode === 'road') { this.roadMove(this.worldAt(p.x, p.y)); return; }
     if (p.mode === 'push') { if (this.preserveApi()) { const q = this.worldAt(p.x, p.y); if (q && this.onMap(q)) this.reach(q); } this.handMove(p); return; }
     const w = this.worldAt(p.x, p.y);
     const inWin = !!w && (this.sand.inside(w.x, w.z, 0.05) || (p.mode !== 'machine' && this.preserveApi() && this.onMap(w) && this.reach(w)));
@@ -559,6 +565,7 @@ export class Input {
     if (this.asleep) { if (quick && this.ptrs.size === 0) this.sleepyTap(); return; }
     if (p.machine) { if (!p.moved && !(performance.now() - p.t0 >= ASSIST_MS && this.assistPick(p.machine))) this.tapMachine(p.machine); return; }   // (crew hook: a long press assists)
     if (p.mode === 'push') { this.handUp(p, quick); return; }
+    if (p.mode === 'road') { this.roadEnd(); return; }
     if (p.wait) { p.lifted = true; p.liftQuick = quick; return; }   // row 65: its ground hasn't come yet (updateWaits)
     this.toolUp(p, quick);
   }
@@ -1313,8 +1320,61 @@ export class Input {
 
   clearHold() { if (this.holdTimer) { clearTimeout(this.holdTimer); this.holdTimer = null; } }
 
-  update(dt, time) {
+  // ---- row 81: drawing a road. The finger draws its centre line (roadline.js keeps the bends gentle); the plan shows
+  // its four layers as it grows; on lift a long enough road goes to the crew's build (builder.road), else it fades.
+  roadClip() {
+    return (x, z) => {
+      const P = this.preserveApi();
+      if (P) return this.onMap({ x, z }) ? { x, z } : null;
+      const h = this.sand.size / 2 - 1.5, ox = this.sand.ox || 0, oz = this.sand.oz || 0;
+      return { x: Math.max(ox - h, Math.min(ox + h, x)), z: Math.max(oz - h, Math.min(oz + h, z)) };
+    };
+  }
+  roadBegin(w) {
+    if (this.roadDraw) this.roadEnd(true);
+    if (!w || !this.onMap(w)) return;
+    const line = new RoadLine(this.roadClip()), ghost = new RoadGhost(this.sand);
+    this.marker.group.add(ghost.mesh);
+    line.add(w.x, w.z);
+    this.roadDraw = { line, ghost };
+    this.hooks.wake();
+  }
+  roadMove(w) {
+    const R = this.roadDraw;
+    if (!R || !w) return;
+    if (R.line.add(w.x, w.z)) { R.ghost.set(R.line.pts); this.hooks.wake(); }
+  }
+  roadEnd(cancel = false) {
+    const R = this.roadDraw;
+    if (!R) return;
+    this.roadDraw = null;
+    let took = false;
+    if (!cancel && R.line.ok) {
+      const B = globalThis.excavate && globalThis.excavate.builder;
+      const pts = R.line.pts.map((q) => ({ x: q.x, z: q.z }));
+      try { took = !!(B && typeof B.road === 'function' && B.road({ pts, widths: { ...ROAD } })); } catch (err) { took = false; }
+      playlog.event && playlog.event('road', { len: +R.line.length.toFixed(1), took });
+    }
+    // handed over: the build's own plan takes its place (kept a moment so there is no gap); otherwise it fades now
+    R.ghost.holdT = took ? 1.5 : 0;
+    this.roadGhosts.push(R.ghost);
+    this.hooks.wake();
+  }
+  updateRoad(dt) {
     let busy = false;
+    if (this.roadDraw) busy = this.roadDraw.ghost.update(dt) || busy;
+    for (let k = this.roadGhosts.length - 1; k >= 0; k--) {
+      const g = this.roadGhosts[k];
+      if (g.holdT > 0) { g.holdT -= dt; g.update(dt); busy = true; continue; }
+      if (!g.fading) g.fade();
+      busy = g.update(dt) || busy;
+      if (g.gone) { g.dispose(); this.roadGhosts.splice(k, 1); }
+    }
+    return busy;
+  }
+
+  update(dt, time) {
+    let busy = this.updateRoad(dt);
     // holding still with the bucket keeps pouring; holding the watering can keeps the water running
     if (this.ptrs.size === 1 && !this.asleep) {
       const p = this.ptrs.values().next().value;
