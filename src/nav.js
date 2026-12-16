@@ -4,6 +4,7 @@
 // so a planned route replays on the sand the way it was planned.
 import { feet, obstacleDiscs } from './contact.js';
 import { moverOf } from './ground.js';
+import { onFresh, freshCells } from './machines/pump.js';   // (row 48) concrete still setting
 
 const STEP = 0.7, SUB = 4, CELL = 0.45, NH = 32, MAX_EXP = 7000, TAKEN_EXP = 1500;
 const TAU = Math.PI * 2;
@@ -55,11 +56,15 @@ export function noGoAt(m, x, z) {
 export function hardGround(m) {
   const s = m.sand, G = s && s.ground;
   const ask = G && typeof G.at === 'function';
-  if (!ask && !(m._noGo && m._noGo.length)) return null;
+  // (row 48, Eddie: "fresh pour is no-drive for every machine until it sets") a pour still setting, the mixer's own
+  // included; asked fresh each time (it sets as the plan goes on), and nothing at all while nothing is setting
+  const wet = freshCells().length > 0;
+  if (!ask && !wet && !(m._noGo && m._noGo.length)) return null;
   const mv = ask ? moverOf(m) : null, cliff = mv && mv.tracked ? CLIFF_T : CLIFF_W;
   const g = {}, memo = new Map();
   return (x, z) => {
     if (noGoAt(m, x, z)) return true;
+    if (wet && onFresh(x, z, 0.3)) return true;
     if (!ask) return false;
     // half-metre squares, asked once a plan (the ground does not change in the few frames a plan takes)
     const i = Math.floor(x * 2) + 32768, j = Math.floor(z * 2) + 32768, key = i * 65536 + j;
