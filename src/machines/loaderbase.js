@@ -176,7 +176,8 @@ export class LoaderBase extends Machine {
     else if (this.sand) {
       this.bucket.updateMatrixWorld(true);
       const pts = this._gPts || (this._gPts = boxPoints(this.bucket, new Set(), 1));
-      if (groundLift(this.sand, this.bucket, pts, 0.3) > 0) s.done = true;
+      // (the lip is meant to be in the heap while it fills: only once half full, or with the heap well over the bucket)
+      if (groundLift(this.sand, this.bucket, pts, this.load >= this.capacity * 0.8 ? 0.3 : 0.9) > 0) s.done = true;
     }
     return 1;
   }
