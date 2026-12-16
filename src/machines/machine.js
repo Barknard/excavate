@@ -664,7 +664,9 @@ export class Machine {
       }
       let want = Math.atan2(dx, dz), dir = 1;
       if (s.rev) { want += Math.PI; dir = -1; }
-      else if (!s.work && dist < 2.5 && Math.abs(wrapAngle(want - this.heading)) > Math.PI * 0.65) { want += Math.PI; dir = -1; }
+      // a goal close behind: back to it rather than spin round (a skid steer backs further, unless it has to end up
+      // facing a set way: it works in short forward and back runs, row 49)
+      else if (!s.work && dist < (S.steer === 'skid' && s.face === undefined ? 5 : 2.5) && Math.abs(wrapAngle(want - this.heading)) > Math.PI * 0.65) { want += Math.PI; dir = -1; }
       const e = wrapAngle(want - this.heading);
       if (Math.abs(e) > 0.12) { this.turnBy(Math.sign(e) * Math.min(Math.abs(e), dt * S.turnRate), s); return 0; }
       const v = Math.min(dist, dt * Math.min(speed, 0.35 + dist * 1.6));
