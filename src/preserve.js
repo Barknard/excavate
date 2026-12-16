@@ -70,6 +70,8 @@ export class Preserve {
     this.terrain.onChunkShown = (cx, cz, on) => this.far.setHidden(cx, cz, on);
     // the plants and stones of every area (flora.js), and whether the window's ground changed under them
     this.flora = new Flora(this.store, sand);
+    // row 70: the terrain query (ground.js) knows the whole map, its tracks, the yard and the plants in the way
+    sand.ground.world({ store: this.store, flora: this.flora, bound: BOUND, yard: YARD });
     this.floraDue = 0;
     for (const sl of this.terrain.slots) if (sl.built) this.far.setHidden(sl.cx, sl.cz, true);
     this.win.onShift = (ax, d) => this.terrain.onShift(ax, d);

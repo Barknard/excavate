@@ -102,3 +102,18 @@ export const GROUND = [
 // every field a kind must have (check.mjs)
 export const MATERIAL_FIELDS = ['name', 'firm', 'grip', 'wetFirm', 'wetGrip', 'angDry', 'angDamp', 'mPeak', 'angSoaked', 'angSlurry',
   'loose', 'soak', 'hold', 'drain', 'dryRate', 'erode', 'vc', 'settle', 'psi', 'mStage', 'grain', 'coh', 'chunk', 'roll', 'seep', 'slump', 'lump', 'col', 'gcol'];
+
+// How ground of kind g feels to a wheel or a track, for the machines (sim.js groundFeel) and route planning (ground.js):
+// out.firm (how little it gives under a load) and out.grip (how well a wheel or track holds), 0..1. wet: its moisture
+// (0 dry .. 1 soaked; standing water counts as 1). pack: 0 loose .. 255 rolled hard (128: undisturbed). Wet clay goes
+// soft and slippery, wet soil muddy, wet sand a little firmer, gravel stays the same; packed ground is a little firmer
+// and freshly dug ground a little softer. (Row 71 grows this into the wet ground states.)
+export function feelOf(g, wet, pack, out) {
+  const G = GROUND[g] || GROUND[0];
+  const t = wet <= 0.3 ? 0 : wet >= 0.8 ? 1 : (wet - 0.3) / 0.5;
+  out.firm = G.firm + (G.wetFirm - G.firm) * t;
+  out.grip = G.grip + (G.wetGrip - G.grip) * t;
+  if (pack !== undefined) out.firm = Math.min(1, Math.max(0, out.firm + 0.25 * (pack - 128) / 255));
+  return out;
+}
+
