@@ -999,8 +999,14 @@ export class Excavator {
         const pass = near && !settled(b) && (goal.waits = (goal.waits || 0) + 1) < 20;
         if (!pass) goal.blocks = (goal.blocks || 0) + 1;
         if ((near && !pass) || goal.blocks > 5) return this.giveUpDrive();
-        const w = !pass && b && (goal.blocks >= 2 || !goal.detour) ? this.detourAround(b, goal) : null;
-        if (w) goal.detour = { x: w[0], z: w[1], t: 0 };
+        // something that stays put (a boulder, a log, a truck waiting for this digger) right against it: back away
+        // first, or its long body cannot swing round towards the way past (it would only press on it again)
+        const bp = b && !pass && settled(b) && b.root ? b.root.position : null;
+        const front = bp ? Math.sign((bp.x - pos.x) * Math.sin(this.heading) + (bp.z - pos.z) * Math.cos(this.heading)) || 1 : 0;
+        const back = bp && (goal.backed || 0) < 2 ? backOff(this, front, 2.2) : null;
+        if (back) { goal.backed = (goal.backed || 0) + 1; goal.detour = { x: back[0], z: back[1], t: 0, then: b }; }
+        const w = !back && !pass && b && (goal.blocks >= 2 || !goal.detour) ? this.detourAround(b, goal) : null;
+        if (w) goal.detour = { x: w[0], z: w[1], t: 0, next: w.length > 2 ? [w[2], w[3]] : null };
       }
     }
     const gw = pull ? { from: pull, dir: 1 } : this.giveWay && takeGiveWay(this);
@@ -1021,7 +1027,13 @@ export class Excavator {
     const W = goal.detour;
     if (W) {
       W.t += dt;
-      if (Math.hypot(W.x - pos.x, W.z - pos.z) < 0.6 || W.t > 8) { goal.detour = null; if (W.gw) goal.hold = { o: W.gw, t: 0, ux: W.ux, uz: W.uz }; }
+      if (Math.hypot(W.x - pos.x, W.z - pos.z) < 0.6 || W.t > 8) {
+        goal.detour = null;
+        if (W.gw) goal.hold = { o: W.gw, t: 0, ux: W.ux, uz: W.uz };
+        // backed away from what stopped it: now round it, by a waypoint beside it
+        const w = W.then ? this.detourAround(W.then, goal) : W.next;
+        if (w) goal.detour = { x: w[0], z: w[1], t: 0, next: w.length > 2 ? [w[2], w[3]] : null };
+      }
       else { gx = W.x; gz = W.z; }
     }
     if (goal.hold) return { moving: 0, arrived: false };
@@ -1147,20 +1159,30 @@ export class Excavator {
     this.sleep();
   }
   // a waypoint beside what is in the way, round the side nearer the goal
+  // a waypoint beside o (the side that costs less, or the side it already took), and a second one just past it towards
+  // the goal, so the last leg does not clip o again: [x, z, px, pz] (px undefined when the goal is not beyond o)
   detourAround(o, g) {
     const pos = this.root.position, op = o.root.position, lim = (this.sand.bound ?? this.sand.size / 2) - 2;
     let ax = op.x - pos.x, az = op.z - pos.z;
     const d = Math.hypot(ax, az) || 1; ax /= d; az /= d;
-    const off = (o.radius ?? 1.9) + 2.2;
+    const off = (o.prop ? Math.max(o.ext || 0, o.radius ?? 0.8) : o.radius ?? 1.9) + 2.2;
     let best = null, bd = Infinity;
     for (const sd of [1, -1]) {
       const wx = op.x - az * sd * off, wz = op.z + ax * sd * off;
       if (Math.abs(wx) > lim || Math.abs(wz) > lim) continue;
       let c = Math.hypot(wx - pos.x, wz - pos.z) + Math.hypot(g.x - wx, g.z - wz);
       if (overlapAt(this, wx, wz, Math.atan2(wx - pos.x, wz - pos.z), 0.1) > 0) c += 40;   // that side is taken too
-      if (c < bd) { bd = c; best = [wx, wz]; }
+      if (g.side && sd !== g.side) c += 6;   // keep to the side it went round before
+      if (c < bd) { bd = c; best = [wx, wz, sd]; }
     }
-    return best;
+    if (!best) return null;
+    g.side = best[2];
+    const beyond = (g.x - op.x) * ax + (g.z - op.z) * az, ahead = Math.min(off, beyond - 0.5);
+    if (ahead > 0.6) {
+      const px = best[0] + ax * ahead, pz = best[1] + az * ahead;
+      if (Math.abs(px) <= lim && Math.abs(pz) <= lim) return [best[0], best[1], px, pz];
+    }
+    return [best[0], best[1]];
   }
 
   turnTracks(st) {
