@@ -67,6 +67,7 @@ if (!savedSand) sand.fill(DEPTH, SEED);
 const audio = new Audio();
 audio.setVolume(store.data.volume);
 const particles = new Particles(sand);
+particles.audio = audio;   // row 69: worked-ground looks also make their touch sound (the preserve sets it again in fell.js)
 // the preserve lays its big map under the sand and slides the sand over it as a window; its terrain draws both
 // river rework: no seed passed, so the preserve picks a new random world each visit (?seed=123 brings one back)
 const preserve = PRESERVE ? new Preserve({ sand }) : null;
@@ -617,6 +618,7 @@ function frame(now) {
   // when nothing at all is moving, stop drawing to save the battery
   quiet = busy ? 0 : quiet + 1;
   if (quiet > 30) { playlog.tick(dt, false); return; }
+  audio.listenAt(cam.target.x, cam.target.z, cam.span);   // sounds pan and fade with what is in view (lane A)
   drawScene();
   waterClock += dt;
   playlog.tick(dt, true);
