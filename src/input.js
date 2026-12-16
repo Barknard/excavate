@@ -45,6 +45,10 @@ export const TOOLS = ['shovel', 'push', 'bucket', 'water'];
 
 const COMBO = ['R', 'L', 'R', 'L'], COMBO_GAP = 1500;
 const ASSIST_MS = 600;   // crew hook: a press on another machine held this long assists (assistPick)
+// Row 65: a sand tool's press that lands on the preserve's ground the sim window hasn't slid over yet (just after the
+// camera moved) waits up to WAIT_MS for that ground, then runs as if it had just been made; one that still can't, and
+// every other touch the game ignores, goes in the play log as playlog.warn('input-dropped', { reason, tool, x, z })
+const WAIT_MS = 1500, DROP_GAP = 300;
 const TAP_MS = 450, TAP_PX = 12, HOLD_MS = 2000, CORNER_PX = 140, EDGE_PX = 34, PALM_PX = 75;
 const SAND_COLOR = new THREE.Color(0xe3c286), WET_COLOR = new THREE.Color(0xb08f5c);
 // the shovel's load, dry and wet, for each kind of ground (sand, soil, gravel, clay, and the rest of GROUND)
@@ -102,7 +106,9 @@ export class Input {
     // the hand: what it holds (a prop: extras.js toys and the preserve's logs and rocks, fell.js), where it is taking
     // it, how far it is lifted (0..1) and, while it is being set down, how far down (-1: not setting it down)
     this.held = null; this.handAt = null; this.handLift = 0; this.handDown = -1;
-    this.trail = []; this.fly = null;   // the finger's recent path while holding (for a toss), and a thing in flight
+    this.trail = []; this.fly = null;
+    this.waits = [];             // row 65: sand-tool presses waiting for the ground under them (see waitFor)
+    this.dropT = {};            // row 65: when each kind of dropped input was last logged   // the finger's recent path while holding (for a toss), and a thing in flight
     this.hand = new THREE.Group(); this.hand.name = 'hand';   // main adds it to the scene: the soft shadow under it
     this.handShadow = new THREE.Mesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2),
       new THREE.MeshBasicMaterial({ map: particles.dotTexture || null, color: 0x000000, transparent: true, opacity: 0, depthWrite: false }));
@@ -301,8 +307,8 @@ export class Input {
     if (this.hooks.panelOpen()) return;
     this.hooks.touched();
     const r = this.canvas.getBoundingClientRect();
-    if (e.pointerType === 'touch' && (e.width > PALM_PX || e.height > PALM_PX)) return;   // a palm resting on the glass
-    if (e.pointerType === 'touch' && e.clientY > r.bottom - EDGE_PX) return;              // iPad home-bar area
+    if (e.pointerType === 'touch' && (e.width > PALM_PX || e.height > PALM_PX)) return this.dropped('palm', e);   // a palm resting on the glass
+    if (e.pointerType === 'touch' && e.clientY > r.bottom - EDGE_PX) return this.dropped('edge', e);              // iPad home-bar area
     // the grown-up corner combo: once it has started, its taps do nothing else
     if (this.ptrs.size === 0 && this.cornerCombo(e.clientX - r.left, e.clientY - r.top, r.width, r.height)) return;
     try { this.canvas.setPointerCapture(e.pointerId); } catch (err) { /* fine */ }
@@ -317,10 +323,10 @@ export class Input {
       this.checkCornerHold();
       return;
     }
-    if (this.ptrs.size > 2) return;
+    if (this.ptrs.size > 2) return this.dropped('many-fingers', e);
     // the mouse's right or middle button looks around
     if (e.pointerType === 'mouse' && (e.button === 1 || e.button === 2)) { p.mode = 'pan'; if (e.button === 2 && this.machine && !this.asleep) p.assistTo = this.machineAt(p.x, p.y); return; }   // (crew hook: assistPick)
-    if (this.asleep) return;
+    if (this.asleep) return this.dropped('asleep', e);
     if (this.hooks.place && this.hooks.place.placing) { p.mode = 'place'; p.grab = this.hooks.place.grab(p.x, p.y); return; }   // a quick-build plan waiting to be placed (buildjob.js)
     p.machine = this.machineAt(p.x, p.y);
     if (p.machine) return;
@@ -329,11 +335,60 @@ export class Input {
     if (this.machine) { p.mode = 'machine'; return; }
     p.mode = this.tool;
     if (p.mode === 'push') { this.handPress(p, w && this.onMap(w) ? w : null); this.checkCornerHold(); return; }
-    if (!p.cur) return;
+    if (!p.cur) { if (w && (p.mode === 'shovel' || p.mode === 'bucket' || p.mode === 'water') && !this.groundReady(w) && this.onMap(w)) this.waitFor(p, w); return; }
+    this.toolStart(p);
+    this.checkCornerHold();
+  }
+  toolStart(p) {
     p.last = p.cur.clone();
     if (p.mode === 'shovel' && this.carry <= 0) { this.scoop(p.cur); p.scooped = true; }
     if (p.mode === 'water') this.pourWater(p.cur, 0.05, true);
+  }
+
+  // ---- row 65: presses that wait for the ground, and the log of dropped input ----
+  // is the sim's ground under world point w here to dig, pour and water? (Lane W may give hooks.areaReady)
+  groundReady(w) {
+    if (this.hooks.areaReady) return !!this.hooks.areaReady(w.x, w.z);
+    const s = this.sand;
+    return s.inside(w.x, w.z, 0.05) && !(s.far && s.far.busy);
+  }
+  waitFor(p, w) {
+    p.wait = { w: w.clone(), t: performance.now() };
+    this.waits.push(p);
     this.checkCornerHold();
+  }
+  // each frame: a waiting press whose ground has come starts now (and its lift, if the finger is already up, follows);
+  // one that waited WAIT_MS is dropped and logged
+  updateWaits() {
+    if (!this.waits.length) return false;
+    const now = performance.now();
+    for (let k = this.waits.length - 1; k >= 0; k--) {
+      const p = this.waits[k], W = p.wait;
+      if (!p.wait) { this.waits.splice(k, 1); continue; }
+      const live = this.ptrs.get(p.id) === p;
+      if (!live && !p.lifted) { this.waits.splice(k, 1); p.wait = null; continue; }   // cancelled
+      if (this.asleep || (live && (p.mode === 'pan2' || this.ptrs.size > 1))) { this.waits.splice(k, 1); p.wait = null; continue; }
+      if (this.groundReady(W.w)) {
+        this.waits.splice(k, 1); p.wait = null;
+        W.w.y = this.sand.heightAt(W.w.x, W.w.z);
+        p.cur = W.w;
+        p.t0 = now - (p.lifted ? 0 : Math.min(now - p.t0, 60));   // the bucket's hold-to-pour counts from now
+        this.toolStart(p);
+        if (p.lifted) this.toolUp(p, p.liftQuick);
+        this.hooks.wake();
+      } else if (now - W.t > WAIT_MS) {
+        this.waits.splice(k, 1); p.wait = null;
+        this.drop('window-loading', p.mode, W.w);
+      }
+    }
+    return true;
+  }
+  dropped(reason, e) { this.drop(reason, this.machine ? 'machine' : this.tool, e && this.worldAt(e.clientX, e.clientY)); }
+  drop(reason, tool, w) {
+    const now = performance.now();
+    if (now - (this.dropT[reason] || -1e9) < DROP_GAP) return;
+    this.dropT[reason] = now;
+    playlog.warn('input-dropped', { reason, tool: tool || 'none', x: w ? +w.x.toFixed(1) : undefined, z: w ? +w.z.toFixed(1) : undefined });
   }
 
   move(e) {
@@ -360,6 +415,7 @@ export class Input {
     if (p.mode === 'push') { this.handMove(p); return; }
     const w = this.worldAt(p.x, p.y);
     const inWin = !!w && this.sand.inside(w.x, w.z, 0.05);
+    if (p.wait) { if (!inWin || !this.groundReady(w)) return; p.wait.w.copy(w); this.updateWaits(); return; }
     p.cur = inWin ? w : null;
     // a machine's paint may go anywhere on the ground (the preserve: beyond the sim window too, see onMap)
     if (!inWin && !(p.mode === 'machine' && this.onMap(w))) return;
@@ -398,6 +454,10 @@ export class Input {
     if (this.asleep) { if (quick && this.ptrs.size === 0) this.sleepyTap(); return; }
     if (p.machine) { if (!p.moved && !(performance.now() - p.t0 >= ASSIST_MS && this.assistPick(p.machine))) this.tapMachine(p.machine); return; }   // (crew hook: a long press assists)
     if (p.mode === 'push') { this.handUp(p, quick); return; }
+    if (p.wait) { p.lifted = true; p.liftQuick = quick; return; }   // row 65: its ground hasn't come yet (updateWaits)
+    this.toolUp(p, quick);
+  }
+  toolUp(p, quick) {
     // toys hop, crabs hide, the gull flies off and the worker waves when tapped
     // (not with the crane picked: then a tap on a toy, rock or stick is for the hook)
     const craneTap = p.mode === 'machine' && this.machine && this.machine.kind === 'crane';
@@ -1027,6 +1087,7 @@ export class Input {
       const y = (k.has('ArrowDown') || k.has('s') ? 1 : 0) - (k.has('ArrowUp') || k.has('w') ? 1 : 0);
       if (x || y) { this.hooks.panBy(-x * sp, -y * sp); busy = true; }
     }
+    busy = this.updateWaits() || busy;
     busy = this.updateLoad(time) || busy;
     busy = this.updateHand(dt, time) || busy;
     this.audio.setFinger(this.fingerLevel);
