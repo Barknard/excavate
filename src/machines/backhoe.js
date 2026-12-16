@@ -247,6 +247,16 @@ export class Backhoe extends Machine {
     return { swing: Math.atan2(-tx, -tz), r: Math.hypot(tx, tz) };
   }
   pivotY() { return this.root.position.y + BH.SW[1]; }
+  // the ground under the arm at (swing, r), as a height in the swing's own frame: on a slope the machine stands
+  // tilted on its legs, and a height taken from pivotY() alone leaves the bucket skimming above the sand behind it
+  armGround(swing, r) {
+    const w = this.worldAt(swing, r, this.t3);
+    w.y = this.ground(w.x, w.z);
+    const P = this.swing.parent;
+    P.updateMatrixWorld(true);
+    P.worldToLocal(w);
+    return w.y - this.swing.position.y;
+  }
   worldAt(swing, r, out) {
     const a = Math.PI + swing;
     return this.local(BH.SW[0] + Math.sin(a) * r, BH.SW[2] + Math.cos(a) * r, out);
@@ -297,7 +307,10 @@ export class Backhoe extends Machine {
       const Dp = { ground: { sw: best, rd: 2.0, gd: this.ground(W.x, W.z) - this.pivotY() }, truck: null };
       this.dumpReady(Dp, false);
       const list = [];
-      for (let k = 0; k < 3; k++) list.push(...this.scoop(pol.swing, clamp(pol.r + 0.45 - k * 0.45, 1.3, 2.6), g, Dp));
+      for (let k = 0; k < 3; k++) {
+        const r = clamp(pol.r + 0.45 - k * 0.45, 1.3, 2.6);
+        list.push(...this.scoop(pol.swing, r, Math.min(g, this.armGround(pol.swing, r)), Dp));
+      }
       list.push(this.armStep(0.9, () => ({ swing: 0, ...this.tuck() })));
       list.push({ k: 'anim', dur: 0.9, fn(k) { this.stab = 1 - ease(k); this.front = 1 - ease(k); return 0.5; } });
       this.steps.unshift(...list);
@@ -314,7 +327,8 @@ export class Backhoe extends Machine {
     const tr = this.helping || this.haulMate;
     if (tr && tr.canReceive && tr.canReceive()) {
       const B = tr.bedWorld(), bp = this.polar(B.x, B.z);
-      if (bp.r > 1.0 && bp.r < 4.4) { Dp.sw = bp.swing; Dp.rd = clamp(bp.r, 1.4, 3.0); Dp.gd = B.y - this.pivotY() + 0.2; Dp.truck = tr; return true; }
+      // (the bucket tips 3 m out at most: a bed further off waits for the truck to pull up, rather than spill short)
+      if (bp.r > 1.0 && bp.r < 3.5) { Dp.sw = bp.swing; Dp.rd = clamp(bp.r, 1.4, 3.0); Dp.gd = B.y - this.pivotY() + 0.2; Dp.truck = tr; return true; }
     }
     Object.assign(Dp, Dp.ground); Dp.truck = null;
     return !wait || !truckComing(this);
