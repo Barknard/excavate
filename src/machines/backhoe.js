@@ -214,7 +214,7 @@ export class Backhoe extends Machine {
       for (let k = 0; k < 2; k++) {
         const x = (k ? -1 : 1) * 1.03, z = -1.35;
         const wx = e[0] * x + e[8] * z + e[12], wy = e[1] * x + e[9] * z + e[13], wz = e[2] * x + e[10] * z + e[14];
-        const rel = sand.inside(wx, wz) ? sand.heightAt(wx, wz) - wy : 0;
+        const rel = sand.heightAt(wx, wz) - wy;
         const want = clamp(0.5 + rel * 1.3, 0.08, 1.05);
         sf[k] += (want - sf[k]) * Math.min(1, (this.dt || 1 / 60) * 6);
       }

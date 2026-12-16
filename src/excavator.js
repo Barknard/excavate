@@ -445,7 +445,7 @@ export class Excavator {
   }
 
   // ======================= helpers =======================
-  ground(x, z) { return this.sand.inside(x, z) ? this.sand.heightAt(x, z) : 0; }
+  ground(x, z) { return this.sand.heightAt(x, z); }   // (out in the preserve too: the hills there, not y 0)
 
   restPose() {
     // bucket resting on the sand in front of the tracks
@@ -524,7 +524,7 @@ export class Excavator {
       let lift = 0;
       if (sand) for (const q of [TEETH, CUTTER, BUCKET_BACK]) {
         const w = this.pointOnBucket(q);
-        const g = this.sand.inside(w.x, w.z) ? this.ground(w.x, w.z) : 0;
+        const g = this.ground(w.x, w.z);
         lift = Math.max(lift, g + 0.06 - w.y);
       }
       // nor into its own tracks (row 66: a curled bucket dragged in close came into the front of the tracks)
