@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import * as FD from '../fleetdetail.js';
 import { LoaderBase, loadBlob, loaderBucket } from './loaderbase.js';
-import { AMB, CB, DK, LR, Ram, ST, Y, YD, axle, box, cab, clamp, ladder, lamp, lampMarker, marker, mats, pin, precleaner, profile, rails, rbox, stack, HEFT } from './kit.js';
+import { AMB, CB, DK, LR, Ram, ST, Y, YD, axle, box, cab, clamp, ladder, lamp, lampMarker, tailLamps, marker, mats, pin, precleaner, profile, rails, rbox, stack, HEFT } from './kit.js';
 
 // ------------------------------------------------------------------ wheel loader
 const WL = {
@@ -39,6 +39,7 @@ export class WheelLoader extends LoaderBase {
       b.add(box(0.44, 0.05, 0.95), Y, sx * 0.85, 1.02, -1.05);                     // rear fenders
       b.add(box(0.44, 0.22, 0.05), Y, sx * 0.85, 0.92, -0.58, 0.4, 0, 0);
     }
+    tailLamps(b, root, 0.48, 1.15, -2.175, 0.12, 0.08, 'in');                       // brake and reverse lights (lights.js)
     const ex = stack(b, -0.3, 1.5, -1.3, 0.45);
     precleaner(b, 0.3, 1.5, -1.25);
     ladder(b, 0.6, 0.3, 1.0, -0.15);

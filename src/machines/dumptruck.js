@@ -3,7 +3,7 @@ import * as FD from '../fleetdetail.js';
 import { DIGGERS, recruit, greet, helpOrder, letGo, areasOf, sourceSpot, haulAwaySpots } from '../team.js';
 import { dropFor, sandSpots, showAuto, pileAxes, setUnloadSpot, unloadSpotOf } from '../teamup.js';
 import { TRUCK_COMMON, TruckBase, truckChassis, truckWheels } from './truckbase.js';
-import { BL, CB, CH, DK, RD, Ram, ST, TAU, Y, box, clamp, ease, lampMarker, loadLook, marker, mats, pin, HEFT } from './kit.js';
+import { BL, CB, CH, DK, RD, Ram, ST, TAU, Y, box, clamp, ease, lampMarker, tailMarkers, loadLook, marker, mats, pin, HEFT } from './kit.js';
 import { _w } from './machine.js';
 import { partLocal } from '../grains.js';
 
@@ -39,7 +39,7 @@ export class DumpTruck extends TruckBase {
     b.build(root);
     marker(root, 'beaconAt', -0.55, c.roofY, 1.25);
     marker(root, 'exhaustAt', ...c.ex);
-    lampMarker(root, 0, c.l0); lampMarker(root, 1, c.l1);
+    lampMarker(root, 0, c.l0); lampMarker(root, 1, c.l1); tailMarkers(root, c.tail);
     truckWheels(root);
     // the tipper body
     const bed = new THREE.Group(); bed.name = 'bed';

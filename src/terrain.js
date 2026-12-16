@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { BLOCK, WATER_PACE, GROUND } from './sim.js';
 import { toonGradient } from './toon.js';
 import { DAMP_KNOTS } from './damp.js';
+import { LAMP, LAMP_GLSL } from './lights.js';
 
 const FLOOR = new THREE.Color('#7d98ab');
 const DIG_MAX = (255 / 64).toFixed(4);   // the dig byte's full scale in world units (DIG_BYTE below)
@@ -255,7 +256,7 @@ ${DAMP_KNOTS.slice(1).map((v, j) => `  ${j ? 'else ' : ''}if (m < ${kn[j + 1]}) 
     wgeo.setAttribute('depth', this.wdep);
     wgeo.setAttribute('flow', this.wflow);
     wgeo.boundingSphere = geo.boundingSphere.clone();
-    this.waterUniforms = { uTime: { value: 0 }, uTint: { value: new THREE.Color(1, 1, 1) } };
+    this.waterUniforms = { uTime: { value: 0 }, uTint: { value: new THREE.Color(1, 1, 1) }, ...LAMP };   // LAMP: the machines' lamps (lights.js)
     const wmat = new THREE.ShaderMaterial({
       uniforms: this.waterUniforms,
       transparent: true,
@@ -263,8 +264,8 @@ ${DAMP_KNOTS.slice(1).map((v, j) => `  ${j ? 'else ' : ''}if (m < ${kn[j + 1]}) 
       polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4,
       vertexShader: `
         attribute float depth; attribute vec2 flow;
-        varying float vD; varying vec3 vP; varying vec2 vF;
-        void main(){ vD = depth; vP = position; vF = flow; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
+        varying float vD; varying vec3 vP; varying vec2 vF; varying vec3 vV;
+        void main(){ vD = depth; vP = position; vF = flow; vec4 mv = modelViewMatrix * vec4(position,1.0); vV = mv.xyz; gl_Position = projectionMatrix * mv; }`,
       // Water (Eddie, Dec 15: "more realistic", keeping W2's foam and ripples). Light is soaked up with depth (Beer's
       // law): a shallow film is nearly clear and the bed shows through with a soft aqua tint and gently moving caustic
       // light, deeper water turns blue-green and hides the bed. The ripples are carried along by the current, soft on
@@ -272,7 +273,7 @@ ${DAMP_KNOTS.slice(1).map((v, j) => `  ${j ? 'else ' : ''}if (m < ${kn[j + 1]}) 
       // where it runs fast (down a drop), and a lacy rim along the shore. No screen derivatives (no blocky pixels).
       fragmentShader: `
         uniform float uTime; uniform vec3 uTint;
-        varying float vD; varying vec3 vP; varying vec2 vF;
+        varying float vD; varying vec3 vP; varying vec2 vF; varying vec3 vV;${LAMP_GLSL}
         float wHash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
         float wNoise(vec2 p){
           vec2 i = floor(p), f = fract(p);
@@ -333,6 +334,10 @@ ${DAMP_KNOTS.slice(1).map((v, j) => `  ${j ? 'else ' : ''}if (m < ${kn[j + 1]}) 
           c += vec3(1.0, 0.98, 0.92) * glint * (1.0 - white);
           a = max(a, max(white, glint) * 0.92);
           if (vD < 0.004) discard;
+          // the machines' headlights and beacons on the water (lights.js): tinted by the water, stronger where it is deep
+          vec3 lamp = lampLight(vV, viewMatrix[1].xyz);
+          c += lamp * mix(vec3(0.5, 0.62, 0.62), vec3(0.3, 0.5, 0.56), absorb);
+          a = max(a, min(0.6, dot(lamp, vec3(0.25)) * absorb));
           gl_FragColor = vec4(c * uTint, a);
           #include <colorspace_fragment>
         }`,

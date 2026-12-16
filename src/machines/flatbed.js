@@ -3,7 +3,7 @@ import * as D from '../detail.js';
 import * as FD from '../fleetdetail.js';
 import { greet, isFree } from '../team.js';
 import { TRUCK_COMMON, TruckBase, truckChassis, truckWheels } from './truckbase.js';
-import { CB, CH, DK, OR, RD, Ram, Y, box, clamp, ease, lampMarker, marker, rod, wrapAngle, HEFT } from './kit.js';
+import { CB, CH, DK, OR, RD, Ram, Y, box, clamp, ease, lampMarker, tailMarkers, marker, rod, wrapAngle, HEFT } from './kit.js';
 
 // ======================================================================================================================
 //                                                    Flatbed truck
@@ -42,7 +42,7 @@ export class FlatbedTruck extends TruckBase {
     b.build(root);
     marker(root, 'beaconAt', -0.55, c.roofY, 1.25);
     marker(root, 'exhaustAt', ...c.ex);
-    lampMarker(root, 0, c.l0); lampMarker(root, 1, c.l1);
+    lampMarker(root, 0, c.l0); lampMarker(root, 1, c.l1); tailMarkers(root, c.tail);
     truckWheels(root);
     // the deck: a steel frame with orange side rails, planks on top, little yellow stake posts and a headboard
     const deck = new THREE.Group(); deck.name = 'deck';

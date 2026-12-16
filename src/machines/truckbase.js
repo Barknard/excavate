@@ -40,7 +40,8 @@ export function truckChassis(b, cabColor = Y) {
   b.add(box(1.8, 0.1, 0.08), DK, 0, 0.6, -2.16);                                     // rear light bar
   b.add(box(1.6, 0.1, 0.1), DK, 0, 0.42, -2.2);                                      // under-run bar
   const ex = stack(b, 0.75, 1.0, 0.9, 0.95, 0.06);
-  return { roofY, l0, l1, ex };
+  const tail = { x: 0.72, y: 0.6, z: -2.2, w: 0.16, h: 0.1, rx: 0.52, rw: 0.08 };   // brake and reverse lights (kit.js tailMarkers)
+  return { roofY, l0, l1, ex, tail };
 }
 export function truckWheels(root) {
   steerWheel(root, 'wFL', 0.88, 0.44, 0.32, 1.35, 1, WH);
