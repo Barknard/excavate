@@ -27,30 +27,24 @@ const SCENES = [
   { name: 'skid steer, truck alongside', kind: 'skidsteer', ta: 0, sec: 90 },
   // at 45 degrees the skid steer's back-out cannot always line it up, so it still turns on the spot a little to finish
   // (now about 5.0 rad and 165 degrees a load, before row 49 7.15 rad and 383 degrees)
-  { name: 'skid steer, truck at 45 degrees', kind: 'skidsteer', ta: 0.8, sec: 90, most: 6.2, spinMost: 230, legMost: 180, seeds: 3 },
+  { name: 'skid steer, truck at 45 degrees', kind: 'skidsteer', ta: 0.8, sec: 90, most: 6.2, spinMost: 230, legMost: 180 },
 ];
 
 if (process.env.YSCENE === undefined) {
   // the parent: run every scene side by side, then check
   let failed = 0;
   const check = (c, msg) => { console.log((c ? 'ok   ' : 'FAIL ') + msg); if (!c) failed++; };
-  // a scene with seeds: N runs N dice streams and is judged on its median run (by turning a load), so it doesn't pass
-  // or fail on one lucky or unlucky roll (W found the 45 degree skid steer flipping on unrelated dice)
-  const s0 = +(process.env.SEED || 777), RUNS = SCENES.flatMap((S, i) => Array.from({ length: S.seeds || 1 }, (_, k) => ({ i, seed: s0 + k })));
-  const all = await Promise.all(RUNS.map(({ i, seed }) => new Promise((done) => {
-    const ch = spawn(process.execPath, [ME], { env: { ...process.env, YSCENE: String(i), SEED: String(seed) }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const res = await Promise.all(SCENES.map((S, i) => new Promise((done) => {
+    const ch = spawn(process.execPath, [ME], { env: { ...process.env, YSCENE: String(i) }, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '', err = '';
     ch.stdout.on('data', (d) => { out += d; }); ch.stderr.on('data', (d) => { err += d; });
     const kill = setTimeout(() => ch.kill('SIGKILL'), 600000);
     ch.on('close', () => { clearTimeout(kill); const m = out.match(/^YRESULT (.*)$/m); done(m ? JSON.parse(m[1]) : { error: (err || out).slice(-800) }); });
   })));
-  const perLoad = (r) => (r.error ? Infinity : r.turn / Math.max(1, r.dumps));
-  const res = SCENES.map((S, i) => { const rs = all.filter((_, k) => RUNS[k].i === i).sort((a, b) => perLoad(a) - perLoad(b)); return rs[(rs.length - 1) >> 1]; });
   res.forEach((r, i) => {
     const S = SCENES[i];
     if (r.error) { check(false, `${S.name}: ran (${r.error.replace(/\s+/g, ' ').slice(-300)})`); return; }
     const n = Math.max(1, r.dumps);
-    if (S.seeds) console.log(`     ${S.name}: median of ${S.seeds} dice streams`);
     check(r.dumps >= 2 && r.into > (S.kind === 'loader' ? 60 : 25), `${S.name}: loads the truck (${r.dumps} bucketfuls, ${Math.round(r.into)} into its bed)`);
     check(r.backs >= 2 * r.dumps - 1, `${S.name}: backs out of the pile and off the truck each load (${r.backs} back-outs for ${r.dumps} loads)`);
     const leg = S.legMost || 160;
