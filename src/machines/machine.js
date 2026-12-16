@@ -395,8 +395,11 @@ export class Machine {
       if (this.ground(x, z) > T.base + tol) high++;
     }
     if (!n || high / n <= left) return false;
+    // (row 83) a pass done again that brought hardly any of the line down is not done a third time: the same line over
+    // and over looks stuck. The next lane (or the next painted stroke) carries on instead.
+    if (T.rep > 0 && T.high !== undefined && T.high - high / n < 0.05) return false;
     const p = new THREE.Vector3(T.x, T.y, T.z);
-    p.order = true; p.area = true; p.to = T.to; p.base = T.base; p.rep = (T.rep || 0) + 1;
+    p.order = true; p.area = true; p.to = T.to; p.base = T.base; p.rep = (T.rep || 0) + 1; p.high = high / n;
     if (T.deep) p.deep = T.deep;
     if (T.cells) p.cells = T.cells;
     if (T.seq !== undefined) p.seq = T.seq - 0.5;
@@ -1125,12 +1128,15 @@ export class Machine {
     settle(this.fleet, time, dt);   // once a frame for everyone: bodies that overlap are pushed apart (contact.js)
     if (this.state === 'asleep' && this.quiet) {
       // asleep costs almost nothing; still settle onto the sand if someone digs or piles under it
+      // (row 83: one with springs eases down or up onto the new ground on them, a frame at a time, rather than jumping)
+      if (this.easing) { this.placeOnGround(0.5); if (this.ride.settled()) this.easing = false; return true; }
       this.gcheck = (this.gcheck || 0) - dt;
       if (this.gcheck > 0) return false;
       this.gcheck = 0.5;
       const p = this.root.position, g = this.ground(p.x, p.z);
       if (this.lastG !== undefined && Math.abs(g - this.lastG) < 0.02) return false;
       this.lastG = g;
+      if (this.ride) { this.easing = true; this.placeOnGround(0.5); return true; }
       this.placeOnGround(1);
       return true;
     }
