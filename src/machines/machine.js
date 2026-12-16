@@ -5,6 +5,9 @@ import { areaFeel } from '../travel.js';
 import { settle, settled, takenBy, overlapAt, blocked, traffic, bump, backOff, sideStep, clearOf, askAside, takeGiveWay, passGiveWay, standoff, moved as movedNow } from '../contact.js';
 import { Ride, Heft, rut, wade } from '../ride.js';
 import { Region, strokeOf, alongStroke } from '../region.js';
+// rows 16/17 switch: true = the grader takes the brush's way and the stroke's start height
+export const GRADE_BY_STROKE = false;
+const STROKE_GRADERS = ['grader'];
 import { DIGGERS, recruit, letGo, freshPart } from '../team.js';
 import { HEFT, MAX_TAPS, NAP_AFTER, SLEEP_AFTER, ZERO_END, _fg, clamp, clipLine, gatherContacts, gridInside, polyInfo, template, wrapAngle } from './kit.js';
 
@@ -328,7 +331,9 @@ export class Machine {
     // how the brush went (region.js stroke): passes go the way it went, from where it began, and grading machines
     // work to the ground height where it began (p.base). The newest stroke sets them for the part it adds.
     if (part !== reg && !part.stroke) part.stroke = reg.stroke;
-    const st = this.planStroke = strokeOf(part);
+    // Rows 16/17 (brush way and grading to the stroke's start height) are switched off for the grader
+    // until their combined test passes (Dec 16): they plan their passes the old way (the patch's long axis, no level).
+    const st = this.planStroke = (GRADE_BY_STROKE || !STROKE_GRADERS.includes(this.kind)) ? strokeOf(part) : null;
     let list;
     try { list = part.count ? this.planArea(part) : []; } finally { this.planStroke = null; }
     if (list.length && !list.every((o) => o.cells)) part.assign(list);
