@@ -41,3 +41,28 @@ export function biteShape(o, sand, x, z, out = {}) {
   out.mat = mat; out.wet = wet; out.kind = skim ? 'skim' : plunge ? 'plunge' : 'bite';
   return out;
 }
+
+// Row 77 (lane C): a dig area can carry a floor, region.floorAt(x, z) = the world height a cut must not go below (set by
+// buildjob.js for a scene's lake, quarry or moat; a painted dig has none). The bucket's cut stops 2 cm short of it, so a
+// lake edge that needs 0.15 m gets 0.15 m and not a full bite's 0.4.
+export function floorOf(o, x, z) {
+  const A = o.area;
+  if (!A || typeof A.floorAt !== 'function') return NaN;
+  const f = A.floorAt(x, z);
+  return typeof f === 'number' ? f : NaN;
+}
+export function cutFloor(o, x, z, y) {
+  const f = floorOf(o, x, z);
+  return f === f ? Math.max(y, f - 0.02) : y;
+}
+// a spot already at (or under) its floor: no scoop is taken there (the ground round it, averaged over five points)
+export function atFloor(o, sand, x, z) {
+  let g = 0, fl = 0, n = 0;
+  for (let q = 0; q < 5; q++) {
+    const a = q === 1 ? 0.4 : q === 2 ? -0.4 : 0, b = q === 3 ? 0.4 : q === 4 ? -0.4 : 0;
+    const f = floorOf(o, x + a, z + b);
+    if (!(f === f) || !sand.inside(x + a, z + b, 0.1)) continue;
+    g += sand.heightAt(x + a, z + b); fl += f; n++;
+  }
+  return n > 0 && g / n <= fl / n + 0.04;
+}

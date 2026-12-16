@@ -16,7 +16,7 @@ import { edgePoints, holdArm, ownBox } from './armclip.js';
 import { partLocal } from './grains.js';
 import { groundLift } from './tooldepth.js';
 import { setUnloadSpot, unloadSpotOf } from './teamup.js';
-import { biteShape } from './bite.js';
+import { biteShape, cutFloor, atFloor } from './bite.js';
 import { aroundFixed, clearOfFixed } from './crane.js';
 import { feet, settle, settled, takenBy, overlapAt, blocked, traffic, bump, backOff, sideStep, clearOf, askAside, takeGiveWay, passGiveWay, standoff, moved as movedNow } from './contact.js';
 
@@ -1297,6 +1297,8 @@ export class Excavator {
     this.bite = biteShape(this, this.sand, T.x, T.z, this.bite || {});
     this.fromPose = { ...this.pose };
     this.bitten = false;
+    // row 77: a spot of a scene's dig already down to its floor takes no scoop (straight to the end of this one)
+    if (!(this.load > 0) && atFloor(this, this.sand, T.x, T.z)) this.phase = 6;
   }
   // how many other machines the swing from a to b would carry the arm (at the reach it carries a full bucket) or the back
   // of the house into: points along the arc against each nearby machine's body circles (both sides of its middle)
@@ -1363,7 +1365,7 @@ export class Excavator {
         // what the teeth take this frame: no more than the bucket fills by in a frame, nor than it still has room for
         const room = Math.min(CAPACITY * bt.fill - this.load - (this.incoming || 0), CAPACITY * dt / FILL_T);
         for (const q of [tip, mid, cutter]) {
-          const g = this.sand.cutBelow(q.x, q.z, 0.52, Math.max(0, q.y), room - got, mo);
+          const g = this.sand.cutBelow(q.x, q.z, 0.52, Math.max(0, cutFloor(this, q.x, q.z, q.y)), room - got, mo);
           if (g > 0) { got += g; mw += g * mo.v; if (g > gk) { gk = g; km = mo.mat; } }
         }
         if (got > 0) {
