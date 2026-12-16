@@ -33,6 +33,7 @@
 //   mStage below this moisture its surface has dried and the rest has to wick up from below, so it dries on more and
 //          more slowly (sand dries fast on top and stays damp under, clay stays tacky a long time)
 // grain: size of its loose grains; col: terrain colours dry, damp, soaked; gcol: the same for loose grains and loads.
+import { season } from './season.js';
 export const GROUND = [
   { name: 'sand', firm: 0.35, grip: 0.7, wetFirm: 0.22, wetGrip: 0.5,
     firmK: [0.35, 0.6, 0.22], gripK: [0.7, 0.82, 0.5], mMax: 1, wetName: 'soupy', packWet: [0.35, 1.6, 0.2],
@@ -101,6 +102,13 @@ export const GROUND = [
     coh: 6, chunk: 0.5, roll: 0, seep: 0.3, slump: 0.02, lump: 1,
     col: ['#86b84f', '#549c35', '#468f32'], gcol: ['#7b9c45', '#66843a', '#536d30'] },   // (damp grass a deeper, lusher green)
 ];
+// Row 55 autumn (season.js): the preserve's grass skin is a carpet of fallen leaves, golden, orange and brown (the
+// terrain adds red and yellow flecks), so a blade or a bucket scrapes it up and pushes it into a pile of leaves; it lies
+// and slides just as the grass did
+if (season.now === 'autumn') {
+  const gr = GROUND.find((g) => g.name === 'grass');
+  gr.col = ['#c99a4a', '#a8743a', '#8a5a30']; gr.gcol = ['#c07f3c', '#9e6633', '#80512b'];
+}
 
 // How each kind of ground lets go on a slope (settle), so a heap of each looks like that stuff and not one smooth cone:
 //   coh   cohesion, how far past its resting angle it can be pushed before it gives (in units of the dead band):
