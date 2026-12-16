@@ -286,7 +286,12 @@ export class LoaderBase extends Machine {
       // skid steer backs straight off the truck's side and then on a curve that turns its nose back to the pile
       steps.push(this.spec.steer === 'wheel' ? this.straight(-2.6) : this.backArc(o, 2.6, 4.4, 1.2));
       steps.push(this.poseStep(L.C, 0.8));
-      steps.push({ k: 'call', fn() { this.dockWith = null; } });
+      steps.push({ k: 'call', fn() {
+        this.dockWith = null;
+        // a skid steer has no route planner: if the truck stands between it and the pile (its nose toward the pile),
+        // go round the truck's end rather than drive into it (row 49)
+        if (this.spec.steer !== 'wheel') this.steps.unshift(...this.roundTruck(truck, o.x, o.z));
+      } });
     } else {
       const D = this.unloadAt(o) || o.dumpAt || this.sideDump(o) || { x: o.x + 3, z: o.z };
       const reach = this.lipLocal(L.M[0], L.dumpTilt)[0];
@@ -331,6 +336,43 @@ export class LoaderBase extends Machine {
       if (Math.abs(moved) < v * 0.2) s.stuck += dt; else { s.stuck = 0; s.went += Math.abs(moved); }
       return 0.5;
     } };
+  }
+
+  // drive steps that take a machine round a truck's end when the straight line from here to (gx, gz) crosses the
+  // truck's body (its discs' box, widened by this machine's own size): a corner past the end nearer the crossing on
+  // this side, and if the rest still crosses, the corner past that end on the far side
+  roundTruck(truck, gx, gz) {
+    if (!truck || !truck.discs) return [];
+    const D = truck.discs, my = this.discs ? Math.max(...this.discs.map((d) => Math.abs(d[0]) + d[1])) : 1;
+    let lo = Infinity, hi = -Infinity, hw = 0;
+    for (const [z, r] of D) { lo = Math.min(lo, z - r); hi = Math.max(hi, z + r); hw = Math.max(hw, r); }
+    const m = my + 0.25, T = truck.root.position, h = truck.heading, ax = Math.sin(h), az = Math.cos(h);
+    const loc = (x, z) => [(x - T.x) * ax + (z - T.z) * az, (x - T.x) * az - (z - T.z) * ax];
+    const world = (a, l) => [T.x + ax * a + az * l, T.z + az * a - ax * l];
+    // where the segment a-b (truck frame) first runs inside the widened box, as a fraction along it, or -1
+    const cross = (a, b) => {
+      let t0 = 0, t1 = 1;
+      for (const [p, d, mn, mx] of [[a[0], b[0] - a[0], lo - m, hi + m], [a[1], b[1] - a[1], -hw - m, hw + m]]) {
+        if (Math.abs(d) < 1e-9) { if (p < mn || p > mx) return -1; continue; }
+        let u = (mn - p) / d, v = (mx - p) / d;
+        if (u > v) [u, v] = [v, u];
+        t0 = Math.max(t0, u); t1 = Math.min(t1, v);
+        if (t0 > t1) return -1;
+      }
+      return t0;
+    };
+    const p = this.root.position, A = loc(p.x, p.z), G = loc(gx, gz);
+    const t = cross(A, G);
+    if (t < 0 || Math.abs(A[1]) < hw + m * 0.5 && A[0] > lo - m && A[0] < hi + m) return [];
+    const ca = A[0] + (G[0] - A[0]) * t, end = Math.abs(ca - hi) < Math.abs(ca - lo) ? hi + m + 0.4 : lo - m - 0.4;
+    const side = Math.sign(A[1]) || 1, steps = [], c1 = [end, side * (hw + m + 0.3)];
+    const [x1, z1] = this.clampXZ(...world(...c1));
+    steps.push({ k: 'drive', x: x1, z: z1, tol: 0.7 });
+    if (cross(c1, G) >= 0) {
+      const [x2, z2] = this.clampXZ(...world(end, -side * (hw + m + 0.3)));
+      steps.push({ k: 'drive', x: x2, z: z2, tol: 0.7 });
+    }
+    return steps;
   }
 
   dumpStep(truck) {

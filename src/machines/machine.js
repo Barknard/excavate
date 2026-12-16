@@ -103,7 +103,16 @@ export class Machine {
     const ps = this.root.position, f = this.spec.foot, H = this.heft, dt = this.dt || 1 / 60;
     if (!this.ride) {
       const track = this.spec.steer === 'track';
-      this.ride = new Ride(f.l, f.w, { samples: track ? 5 : 3, freq: H.freq, damp: H.damp });
+      // the samples reach out to where the tyres meet the sand (a little past the outer axles), never short of the
+      // foot, so a pile under the last axle lifts the body instead of swallowing the wheel (tracks: the foot is the run)
+      let hl = f.l;
+      for (const c of this.contacts || []) hl = Math.max(hl, Math.abs(c.pz + c.hub[2]) + c.r * 0.45);
+      const pts = [];
+      for (const c of this.contacts || []) for (const e of c.xs || ZERO_END) for (const dl of [-0.35, 0, 0.35]) {
+        // off its bottom the tyre's curve clears a little more ground; past that the wheel tucks up 0.12 (feelGround)
+        pts.push(c.pz + c.hub[2] + dl * c.r, c.px + e + c.hub[0], 0.12 + c.r - Math.sqrt(c.r * c.r * (1 - dl * dl)));
+      }
+      this.ride = new Ride(hl, f.w, { samples: track ? 5 : 3, freq: H.freq, damp: H.damp, pts });
       H.ride = this.ride;
       this.groundFn = (x, z) => this.ground(x, z);
     }
