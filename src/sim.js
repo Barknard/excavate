@@ -589,16 +589,17 @@ export class Sand {
     const B = BLOCK, nb = this.nb, n = this.n;
     const bi0 = Math.max(0, Math.floor(i0 / B) - 1), bj0 = Math.max(0, Math.floor(j0 / B) - 1);
     const bi1 = Math.min(nb - 1, Math.floor(i1 / B) + 1), bj1 = Math.min(nb - 1, Math.floor(j1 / B) + 1);
-    // the ring of blocks round the edit is woken (its slopes may slide now), but only the blocks holding the changed
-    // cells (and one cell round them) are redrawn: the terrain redraws a block's cells, one cell round it for the
-    // normals and three for the dent measure, so a neighbour whose own cells did not change looks just the same.
-    // (Redrawing all nine for every shovel dab or wheel rut was most of the terrain's work with many machines busy.)
+    // only the blocks holding the changed cells (and one cell round them) settle and are redrawn: a cell's slope looks
+    // one cell out, so nothing further can have been tipped by this edit (settle wakes on outwards as slides spread),
+    // and the terrain redraws a block's cells, one cell round it for the normals and three for the dent measure, so a
+    // neighbour whose own cells did not change looks just the same. The ring round them is told for its water only.
+    // (Waking and redrawing all nine for every shovel dab or wheel rut was most of settle's and the terrain's work with
+    // many machines busy.)
     const di0 = Math.max(0, Math.floor((i0 - 1) / B)), dj0 = Math.max(0, Math.floor((j0 - 1) / B));
     const di1 = Math.min(nb - 1, Math.floor(Math.min(n - 1, i1 + 1) / B)), dj1 = Math.min(nb - 1, Math.floor(Math.min(n - 1, j1 + 1) / B));
     for (let bj = bj0; bj <= bj1; bj++) for (let bi = bi0; bi <= bi1; bi++) {
       const b = bj * nb + bi;
-      this.awake[b] = 1;
-      if (bi >= di0 && bi <= di1 && bj >= dj0 && bj <= dj1) this.dirty[b] = 1;
+      if (bi >= di0 && bi <= di1 && bj >= dj0 && bj <= dj1) { this.dirty[b] = 1; this.awake[b] = 1; }
       // moved sand can let standing water flow again
       if (this.wetBlock[b]) { this.wake[b] = W_WAKE; this.waterOn = true; }
     }
@@ -1217,17 +1218,18 @@ export class Sand {
       // a slide pours onto the next cells and gravel bounces two on, so a slide near the block's edge changes its
       // neighbour's cells (and their shading) too: redraw every block within three cells of a cell that slid
       if (moved > 0) this.markDirtyCells(mi0 - 3, mj0 - 3, mi1 + 3, mj1 + 3);
-      if (moved > 2e-4) wakeNext.push(bi, bj);
+      if (moved > 2e-4) wakeNext.push(bi, bj, mi0, mi1, mj0, mj1);
       else this.awake[b] = 0;
     }
     for (let q = 0; q < this.slumpN; q++) this.slump(this.slumpQ[q * 4], this.slumpQ[q * 4 + 1], this.slumpQ[q * 4 + 2], this.slumpQ[q * 4 + 3]);
     this.slumpN = 0;
-    for (let q = 0; q < wakeNext.length; q += 2) {
-      const bi = wakeNext[q], bj = wakeNext[q + 1];
-      for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
-        const x = bi + di, y = bj + dj;
-        if (x >= 0 && y >= 0 && x < nb && y < nb) this.awake[y * nb + x] = 1;
-      }
+    // a block that slid stays awake, and so do the neighbours its slides came near: a slide changes cells up to two
+    // away (gravel's bounce) and a cell's slope looks one further, so a neighbour more than three cells from every
+    // cell that slid can't have been tipped (drying, water and edits wake blocks themselves: moistMark, stepWater,
+    // wakeCells)
+    for (let q = 0; q < wakeNext.length; q += 6) {
+      const bi = wakeNext[q], bj = wakeNext[q + 1], i0 = bi * B, j0 = bj * B;
+      this.wakeRing(bi, bj, wakeNext[q + 2] - 3 < i0, wakeNext[q + 3] + 3 >= i0 + B, wakeNext[q + 4] - 3 < j0, wakeNext[q + 5] + 3 >= j0 + B);
     }
     return total;
   }
@@ -1301,6 +1303,20 @@ export class Sand {
   // A slump: a scoop of the flank just above cell (i, j) lets go and slides down as one lump, leaving a curved scar
   // and a lobe at the foot. Both stand gentler than the angle of repose, so they stay, and a heap built up dump by
   // dump ends up with dents and bulges instead of a perfect cone. Conserves the ground like every other edit.
+  // wake a block and those of its eight neighbours on the sides it changed near (w0/w1: its west/east edge, s0/s1:
+  // its south/north edge), so a slope across the edge that may now be too steep gets looked at
+  wakeRing(bi, bj, w0, w1, s0, s1) {
+    const nb = this.nb, awake = this.awake;
+    for (let dj = -1; dj <= 1; dj++) {
+      if ((dj < 0 && !s0) || (dj > 0 && !s1)) continue;
+      for (let di = -1; di <= 1; di++) {
+        if ((di < 0 && !w0) || (di > 0 && !w1)) continue;
+        const x = bi + di, y = bj + dj;
+        if (x >= 0 && y >= 0 && x < nb && y < nb) awake[y * nb + x] = 1;
+      }
+    }
+  }
+
   slump(i, j, ux, uz) {
     const [x, z] = this.toWorld(i, j);
     const R = 0.22 + Math.random() * 0.25;
@@ -1563,6 +1579,7 @@ export class Sand {
     const dt = C[8], ca = C[9], film = C[10], smooth = C[11], eroMax = C[12], sea = C[13], seaUp = C[14], seaDown = C[15];
     const pushTop = C[16], pushA = C[17];
     const rU = this.riverFlow ? this.riverU : null, rV = this.riverV;
+    let eW = false, eE = false, eS = false, eN = false;   // ground taken near the block's sides (see the wake at the end)
     const pushMark = this.pushN > 0 ? this.riverMark : null;
     const bi = b % nb, bj = (b / nb) | 0;
     const iS = bi * B, iE = Math.min(n, iS + B), jS = bj * B, jE = Math.min(n, jS + B);
@@ -1684,6 +1701,7 @@ export class Sand {
             if (take > 0) {
               if (take > sk) sedMat[k] = gk;
               h[k] = hk - take; sed[k] = sk + take; eroded += take;
+              if (i < iS + 3) eW = true; if (i >= iE - 3) eE = true; if (j < jS + 3) eS = true; if (j >= jE - 3) eN = true;
               if (gk !== this.under[k] || this.fresh[k] > 0) this.lose(k, take);
             }
           }
@@ -1691,7 +1709,10 @@ export class Sand {
         // the banks: the water undercuts the dry sides of its channel, most where it runs at them (the outside of
         // a bend), so a channel widens unevenly and swings from side to side as it goes. What falls in is carried
         // on and dropped where the water slows, building little bars that push the flow over again.
-        if (sp > W_ERODE_V0 && wk > 0.004) eroded += this.cutBanks(k, i, j, fa / sp, fc / sp, sp, eroMax * W_BANK);
+        if (sp > W_ERODE_V0 && wk > 0.004) {
+          const cut = this.cutBanks(k, i, j, fa / sp, fc / sp, sp, eroMax * W_BANK);
+          if (cut > 0) { eroded += cut; if (i < iS + 4) eW = true; if (i >= iE - 4) eE = true; if (j < jS + 4) eS = true; if (j >= jE - 4) eN = true; }
+        }
         bw += wk; wet++;
         if (wk > C[20]) C[20] = wk;
         const um = Math.max(ux[k] < 0 ? -ux[k] : ux[k], uz[k] < 0 ? -uz[k] : uz[k]);
@@ -1716,7 +1737,9 @@ export class Sand {
     if (wet || moving) this.wdirty[b] = 1;
     if ((soaked && ((this.frame >> 1) & 3) === 0) || eroded > 1e-4) this.dirty[b] = 1;
     // water changes how steep the sand may stand, so let moving wet blocks settle
-    if ((busy && ((this.frame >> 1) & 1) === 0) || eroded > 1e-4) this.awake[b] = 1;
+    // (ground taken near a side can leave the slope across it too steep, so that neighbour looks too)
+    if (eroded > 1e-4) this.wakeRing(bi, bj, eW, eE, eS, eN);
+    else if (busy && ((this.frame >> 1) & 1) === 0) this.awake[b] = 1;
   }
 
   // The preserve's river in the window (preserve.js, after every slide): { sx, sz } where it comes in (or its spring),
