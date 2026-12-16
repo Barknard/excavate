@@ -16,6 +16,12 @@ import { GROUND } from './materials.js';
 
 const RAIN_ADD = 0.018, RAIN_CAP = 0.82, DRY = 0.0007, DRY2_MIN = 0.2;
 const G_DRY = Float32Array.from(GROUND, (g) => g.dryRate), G_MST = Float32Array.from(GROUND, (g) => 1 / g.mStage);
+// rows 43, 44 (weather.js with sim.js rainBand: the rain is real water): each kind drinks what it can of the rain, as
+// rainBand has it soak in (sim.js: soak x (mMax - m) x the suction term x GA_N a paced second, held as hold per unit of
+// wetness), up to its own limit (row 71: clay stops short)
+const PACE = 0.45, GA_K = 0.12, GA_N = 1.2;   // (sim.js WATER_PACE, GA_K, GA_N)
+const G_SOAK = Float32Array.from(GROUND, (g) => g.soak), G_PSI = Float32Array.from(GROUND, (g) => g.psi);
+const G_HOLD = Float32Array.from(GROUND, (g) => g.hold), G_MMAX = Float32Array.from(GROUND, (g) => g.mMax);
 // the resting wetnesses followed (between them the shader blends): dry, a little damp (grass rests at 0.08), damp,
 // wet, and the rain's own top. Wetter than the top, a spot is wetter than any shower makes it, and stays as it is.
 export const DAMP_KNOTS = [0, 0.1, 0.25, 0.5, RAIN_CAP];
@@ -32,16 +38,24 @@ export class RainDamp {
     for (let g = 0; g < GROUND.length; g++) for (let j = 0; j < NJ; j++) this.v[g * NJ + j] = DAMP_KNOTS[j];
     this.any = false;
   }
-  // rain: the shower's level now (0..1), dryMul: the sim's drying speed (weather.js: faster in a sunny spell).
-  // Returns true while anything is damper than it rests (so the far ground keeps drawing as it dries).
-  step(dt, rain, dryMul = 1) {
+  // rain: the shower's level now (0..1), dryMul: the sim's drying speed (weather.js: faster in a sunny spell),
+  // depth: with the real rain (weather.js rows 43, 44), how much falls a second where the play is (null: the old drawn
+  // shower, extras.js). Returns true while anything is damper than it rests (so the far ground keeps drawing as it dries).
+  step(dt, rain, dryMul = 1, depth = null) {
+    if (depth !== null) rain = depth > 1e-7 ? 1 : 0;
     if (!this.any && rain <= 0.001) return false;
     const v = this.v;
     let any = false;
     for (let g = 0; g < GROUND.length; g++) for (let j = 0; j < NJ; j++) {
       const k = g * NJ + j, rest = DAMP_KNOTS[j];
       let x = v[k];
-      if (rain > 0.001 && x < RAIN_CAP) x = Math.min(RAIN_CAP, x + RAIN_ADD * rain * dt);
+      if (depth !== null) {
+        const mx = G_MMAX[g];
+        if (depth > 1e-7 && x < mx) {
+          const ps = G_PSI[g], cap = PACE * G_SOAK[g] * (mx - x) * (1 - ps + ps * GA_K / (x + GA_K)) * GA_N;
+          x = Math.min(mx, x + (depth < cap ? depth : cap) * dt / G_HOLD[g]);
+        }
+      } else if (rain > 0.001 && x < RAIN_CAP) x = Math.min(RAIN_CAP, x + RAIN_ADD * rain * dt);
       const st = x * G_MST[g];
       x -= DRY * dt * dryMul * G_DRY[g] * (st >= 1 ? 1 : st * st > DRY2_MIN ? st * st : DRY2_MIN);
       if (x <= rest || (rain <= 0.001 && x < rest + 0.002)) x = rest; else any = true;   // dry again: back to rest
