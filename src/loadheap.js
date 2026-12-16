@@ -1,0 +1,337 @@
+// Row 78 (lane W): the sand in a bucket or a truck bed, drawn from what actually went into it.
+//
+// A load used to be one mesh scaled by how full it was, so every load looked the same. A LoadHeap is a small
+// heightfield of sand in the container's own frame: each catch or scoop lays its sand where it landed (a peak there),
+// the heap slumps to its kind's angle of repose (wet sand stands steeper and stays lumpy), every column keeps the
+// colour of what lies on top (mixed kinds, damp patches), a swing or a bump slops it toward one side and over the lip,
+// and a dump takes it from the lip end first so the rest slides down after it. One mesh, one draw call; nothing is made
+// per frame (all arrays are pooled here), and the mesh is only rebuilt when the sand moved.
+//
+// The machine keeps its own load (the sand's true amount, as before); the heap follows it:
+//   const heap = new LoadHeap({ w, l, nx, nz, cap, fullH, wallH, lip, floor })   in the container's frame:
+//     x across (-w/2..w/2), z along (0..l), y up from the floor; cap: the machine's capacity (load units); fullH: the
+//     heap's mean height when it holds cap; wallH: the sides' height (sand above it at an edge spills; wallX, wallZ0,
+//     wallZ1: the sides, the z = 0 end and the z = l end where they differ); lip: the end the
+//     sand leaves by ('z0' or 'z1'); floor(x, z): the floor's height there (default flat 0)
+//   parent.add(heap.mesh)
+//   heap.hit(x, z)                            where the last grain or scoop landed (container frame), for the next add
+//   heap.sync(load, moist, mat, tilt)         once a frame: adds what came in at the last hit, takes what left from the
+//                                             lip end; tilt (radians, lip end down) slides it toward the lip first
+//   heap.slosh(ax, az)                        before sync: the container's acceleration this frame (m/s2, its frame):
+//                                             the heap leans away from it; returns the sand pushed over a wall (load
+//                                             units, 0 most frames), where in heap.sx, heap.sz; the machine throws it
+//                                             as grains and calls heap.poured(v) with what left its load
+//   heap.gravity(dx, dy, dz)                  for a container that turns (a bucket): world down in its frame
+//   heap.surfaceAt(x, z)                      the sand's top there (container frame; -1e9 off the heap's area)
+//   heap.pick(out)                            a column at the lip end that has sand (x into out.x), for a dump's stream
+//   heap.draw()                               rebuilds the mesh if the sand moved (call after sync and slosh)
+
+import * as THREE from 'three';
+import { toonGradient } from './toon.js';
+import { GROUND } from './materials.js';
+
+const _c = new THREE.Color(), _hv = new THREE.Vector3();
+let MTL = null, SEEDS = 0;
+const DI = [1, -1, 0, 0, 1, 1, -1, -1], DJ = [0, 0, 1, -1, 1, -1, 1, -1];
+
+export class LoadHeap {
+  constructor(o) {
+    this.w = o.w; this.l = o.l; this.nx = o.nx || 12; this.nz = o.nz || 16;
+    this.cap = o.cap; this.fullH = o.fullH; this.wallH = o.wallH ?? 1e9;
+    // the walls' tops, each side its own where they differ (a loader's bucket: high back and sides, the lip at the floor)
+    this.wX = o.wallX ?? this.wallH; this.wZ0 = o.wallZ0 ?? this.wallH; this.wZ1 = o.wallZ1 ?? this.wallH; this.lip = o.lip || 'z0';
+    this.floorFn = o.floor || null;
+    const nx = this.nx, nz = this.nz, N = nx * nz;
+    this.dx = this.w / nx; this.dz = this.l / nz;
+    // a column of h (metres) holds h * per of load
+    this.per = this.cap / (this.fullH * N);
+    this.h = new Float32Array(N); this.fl = new Float32Array(N);
+    this.col = new Float32Array(N * 3); this.wet = new Float32Array(N); this.lump = new Float32Array(N); this.tn = new Float32Array(N).fill(0.75); this.ch = new Float32Array(N);
+    this.tmp = new Float32Array(N); this.top = new Float32Array(N); this.kd = new Float32Array(8); this.kt = new Float32Array(8);
+    for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) this.fl[j * nx + i] = this.floorFn ? this.floorFn(this.cx(i), this.cz(j)) : 0;
+    this.total = 0; this.hx = 0; this.hz = this.l / 2; this.hasHit = false;
+    this.leanX = 0; this.leanZ = 0; this.sx = 0; this.sz = 0; this.owe = 0; this.gx0 = 0; this.gz0 = 0; this.gX = 0; this.gZ = 0;
+    this.dirty = true; this.rng = o.seed || (Math.imul(++SEEDS, 0x9e3779b1) | 1);   // (its own dice: the game's stay as they were)
+    // the mesh: (nx+1) x (nz+1) corners
+    const V = (nx + 1) * (nz + 1);
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(V * 3), 3).setUsage(THREE.DynamicDrawUsage));
+    g.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(V * 3), 3).setUsage(THREE.DynamicDrawUsage));
+    g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(V * 3), 3).setUsage(THREE.DynamicDrawUsage));
+    const idx = new Uint16Array(nx * nz * 6);
+    let m = 0;
+    for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
+      const a = j * (nx + 1) + i, b = a + 1, c = a + nx + 1, d = c + 1;
+      idx[m++] = a; idx[m++] = c; idx[m++] = b; idx[m++] = b; idx[m++] = c; idx[m++] = d;
+    }
+    g.setIndex(new THREE.BufferAttribute(idx, 1));
+    if (!MTL) MTL = new THREE.MeshToonMaterial({ color: 0xffffff, vertexColors: true, gradientMap: toonGradient() });
+    this.mesh = new THREE.Mesh(g, MTL);
+    this.mesh.name = 'loadHeap'; this.mesh.castShadow = true; this.mesh.receiveShadow = true; this.mesh.visible = false;
+    this.mesh.frustumCulled = false;
+    this.cv = new Float32Array(V);   // corner heights (top of the sand, or under the floor where there is none)
+  }
+
+  cx(i) { return -this.w / 2 + (i + 0.5) * this.dx; }
+  cz(j) { return (j + 0.5) * this.dz; }
+  rnd() { let s = this.rng; s ^= s << 13; s ^= s >>> 17; s ^= s << 5; this.rng = s; return ((s >>> 0) % 100000) / 100000; }
+
+  hit(x, z) { this.hx = x; this.hz = z; this.hasHit = true; }
+  // the same from a world point (the particle sand, mpm.js, catching a grain on the steel): where it landed, heap frame
+  hitWorld(X, Y, Z) {
+    const v = this.mesh.worldToLocal(_hv.set(X, Y, Z));
+    const ex = this.w * 0.42;
+    this.hit(Math.max(-ex, Math.min(ex, v.x)), Math.max(this.l * 0.08, Math.min(this.l * 0.92, v.z)));
+  }
+
+  // the angle of repose of what lies in a column: its kind's, steeper damp, slumping when soaked
+  tanAt(q) { return this.tn[q]; }
+
+  // lay vol (load units) of kind mat, moisture moist round (x, z): a cone, with lumps when damp
+  add(vol, x, z, moist, mat) {
+    if (!(vol > 0)) return;
+    const nx = this.nx, nz = this.nz, g = GROUND[mat] || GROUND[0];
+    const gc = g.gcol, h = moist < 0.35 ? gc[0] : moist < 0.75 ? gc[1] : gc[2];
+    _c.set(h);
+    const tn = 0.9 + this.rnd() * 0.2;
+    // its kind's angle of repose for a fresh heap: dry, damp (steepest), soaked (slumps)
+    const lo = g.loose || [34, 44, 30], ang = moist < 0.5 ? lo[0] + (lo[1] - lo[0]) * moist * 2 : lo[1] + (lo[2] - lo[1]) * Math.min(1, (moist - 0.5) * 2);
+    const tA = Math.tan(ang * Math.PI / 180);
+    // how far past that it holds before it gives (its cohesion: a dry sand bite keeps a soft hump, damp soil a lump)
+    const cA = 0.012 * (g.coh || 2) * (0.5 + Math.min(1, moist) * 1.5);
+    const r = Math.max(this.dx, this.dz) * (1.6 + this.rnd() * 1.4);
+    const ci = (x + this.w / 2) / this.dx - 0.5, cj = z / this.dz - 0.5;
+    const rc = Math.ceil(r / Math.min(this.dx, this.dz)) + 1;
+    let sw = 0;
+    const T = this.tmp;
+    for (let j = Math.max(0, Math.floor(cj) - rc); j <= Math.min(nz - 1, Math.ceil(cj) + rc); j++) for (let i = Math.max(0, Math.floor(ci) - rc); i <= Math.min(nx - 1, Math.ceil(ci) + rc); i++) {
+      const d = Math.hypot((i - ci) * this.dx, (j - cj) * this.dz) / r, q = j * nx + i;
+      const wv = d < 1 ? (1 - d) * (0.75 + 0.5 * this.rnd()) : 0;
+      T[q] = wv; sw += wv;
+    }
+    if (sw <= 0) { const i = Math.min(nx - 1, Math.max(0, Math.round(ci))), j = Math.min(nz - 1, Math.max(0, Math.round(cj))); T[j * nx + i] = 1; sw = 1; }
+    const dh = vol / this.per;   // metres of column, summed over the cells
+    for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
+      const q = j * nx + i, wv = T[q]; if (!wv) continue;
+      T[q] = 0;
+      const a = dh * wv / sw, h0 = this.h[q], k = a / (h0 + a + 1e-6);
+      this.h[q] = h0 + a;
+      // the top takes the colour of what fell on it
+      const c3 = q * 3;
+      this.col[c3] += (_c.r * tn - this.col[c3]) * k; this.col[c3 + 1] += (_c.g * tn - this.col[c3 + 1]) * k; this.col[c3 + 2] += (_c.b * tn - this.col[c3 + 2]) * k;
+      this.wet[q] += (moist - this.wet[q]) * k;
+      this.tn[q] += (tA - this.tn[q]) * k; this.ch[q] += (cA - this.ch[q]) * k;
+      // clods: a few centimetres in a dry load, fist-sized lumps in a wet one (each deposit its own)
+      this.lump[q] = Math.min(0.025 + 0.07 * moist, this.lump[q] + a * (0.25 + moist) * this.rnd() * 3);
+    }
+    this.total += vol;
+    this.dirty = true;
+  }
+
+  // take vol from the lip end (the columns nearest the lip first, across the row by how much each holds)
+  take(vol) {
+    const nx = this.nx, nz = this.nz;
+    let left = Math.min(vol, this.total);
+    this.total -= left;
+    for (let r = 0; r < nz && left > 1e-9; r++) {
+      const j = this.lip === 'z0' ? r : nz - 1 - r;
+      let row = 0;
+      for (let i = 0; i < nx; i++) row += this.h[j * nx + i];
+      if (row <= 0) continue;
+      const need = left / this.per, f = Math.min(1, need / row);
+      for (let i = 0; i < nx; i++) { const q = j * nx + i; this.h[q] -= this.h[q] * f; if (this.h[q] < 1e-5) { this.h[q] = 0; this.lump[q] = 0; } }
+      left -= row * f * this.per;
+    }
+    if (this.total < 1e-6) { this.total = 0; this.h.fill(0); this.lump.fill(0); }
+    this.dirty = true;
+  }
+
+  // follow the machine's load: in at the last hit, out at the lip; tilt slides the heap toward the lip
+  sync(load, moist, mat, tilt = 0) {
+    if (this.owe > load) this.owe = load;
+    const d = load - this.owe - this.total;
+    if (d > 1e-4) {
+      let x = this.hx, z = this.hz;
+      if (!this.hasHit) { x = (this.rnd() - 0.5) * this.w * 0.5; z = this.l * (0.3 + this.rnd() * 0.4); }
+      // (a little scatter round the hit: grains don't all land on one spot)
+      this.add(d, x + (this.rnd() - 0.5) * this.dx * 2, z + (this.rnd() - 0.5) * this.dz * 2, moist, mat | 0);
+      this.hasHit = false;
+    } else if (d < -1e-4) this.take(-d);
+    if (this.total <= 0) { this.mesh.visible = false; return; }
+    const lz = this.lip === 'z0' ? -1 : 1;
+    this.relax((tilt > 0.02 ? -lz * Math.tan(Math.min(tilt, 1.2)) : 0) + this.gZ, this.leanX + this.gX, this.leanZ);
+  }
+
+  // which way is down, for a container that turns every way (a bucket): world down (dx, dy, dz) in the heap's frame,
+  // as the mesh's worldToLocal gives it (dy < 0 while its open side faces up). The heap slides that way.
+  gravity(dx, dy, dz) {
+    const k = dy < -0.2 ? -1 / dy : 5;
+    this.gX = Math.max(-1.2, Math.min(1.2, -dx * k)); this.gZ = Math.max(-1.2, Math.min(1.2, -dz * k));
+  }
+
+  // slump: sand higher than its angle of repose over a neighbour runs down into it (a few passes; less once still).
+  // sz0: the floor's slope along z (the bed tipped), lx, lz: the lean from a push
+  relax(sz0 = 0, lx = 0, lz = 0) {
+    const nx = this.nx, nz = this.nz, H = this.h, F = this.fl;
+    const gz = sz0 + lz, gx = lx;
+    // still, and leaning no more than when it last settled: nothing to do
+    if (!this.dirty && Math.abs(gz - this.gz0) < 0.01 && Math.abs(gx - this.gx0) < 0.01) return;
+    this.gx0 = gx; this.gz0 = gz;
+    let moved = 0;
+    const KD = this.kd, KT = this.kt, T = this.top, L = this.lump, C = this.col, W = this.wet, TN = this.tn, CH = this.ch;
+    for (let k = 0; k < 8; k++) { const ex = DI[k] * this.dx, ez = DJ[k] * this.dz; KD[k] = Math.hypot(ex, ez); KT[k] = gx * ex + gz * ez; }   // (the lean lowers the far side)
+    for (let q = 0; q < T.length; q++) T[q] = F[q] + H[q] + L[q] * 0.5;
+    for (let pass = 0; pass < 2; pass++) {
+      for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
+        const q = j * nx + i; if (H[q] <= 0) continue;
+        const t = TN[q], c = CH[q];
+        // to each of the 8 round it (the diagonals too, so a heap comes out round, not a pyramid): what stands over
+        // the slope it can hold there runs down
+        for (let k = 0; k < 8; k++) {
+          const ii = i + DI[k], jj = j + DJ[k];
+          if (ii < 0 || jj < 0 || ii >= nx || jj >= nz) continue;
+          const p = jj * nx + ii;
+          const drop = T[q] - T[p] - KT[k] - t * KD[k] - c;
+          if (drop <= 1e-4) continue;
+          const m = Math.min(H[q], drop * (k < 4 ? 0.18 : 0.09));
+          H[q] -= m; H[p] += m; T[q] -= m; T[p] += m; moved += m;
+          const kq = m / (H[p] + 1e-6), q3 = q * 3, p3 = p * 3;
+          C[p3] += (C[q3] - C[p3]) * kq; C[p3 + 1] += (C[q3 + 1] - C[p3 + 1]) * kq; C[p3 + 2] += (C[q3 + 2] - C[p3 + 2]) * kq;
+          W[p] += (W[q] - W[p]) * kq; TN[p] += (TN[q] - TN[p]) * kq; CH[p] += (CH[q] - CH[p]) * kq;
+          if (H[q] <= 0) break;
+        }
+      }
+    }
+    if (moved > 1e-4) this.dirty = true;
+  }
+
+  // a push: the container's acceleration in its own frame (m/s2; braking is az < 0 along a forward +z). The heap leans
+  // away from it (sand runs to the front on a hard stop, to the outside on a turn); what then stands over a wall at the
+  // edge goes over it. Returns that sand (load units, 0 most frames); where it went over: heap.sx, heap.sz. The machine
+  // throws it out as grains (grains.pourLoad) and calls heap.poured(v) with what actually left the load.
+  slosh(ax, az) {
+    this.leanX += (Math.max(-0.6, Math.min(0.6, ax / 9.8)) - this.leanX) * 0.3;
+    this.leanZ += (Math.max(-0.6, Math.min(0.6, az / 9.8)) - this.leanZ) * 0.3;
+    if (Math.abs(this.leanX) < 0.02) this.leanX = 0;
+    if (Math.abs(this.leanZ) < 0.02) this.leanZ = 0;
+    if (this.total <= 0 || (!this.leanX && !this.leanZ)) return 0;
+    const nx = this.nx, nz = this.nz, H = this.h, F = this.fl;
+    let out = 0, sx = 0, sz = 0;
+    for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
+      if (i !== 0 && i !== nx - 1 && j !== 0 && j !== nz - 1) continue;
+      const wt = j === 0 ? this.wZ0 : j === nz - 1 ? this.wZ1 : this.wX;
+      const q = j * nx + i, over = F[q] + H[q] - wt;
+      if (over <= 0) continue;
+      const m = Math.min(H[q], over * 0.5);
+      H[q] -= m; out += m; sx += this.cx(i) * m; sz += this.cz(j) * m;
+    }
+    if (out <= 0) return 0;
+    this.sx = sx / out; this.sz = sz / out;
+    const v = out * this.per;
+    this.total = Math.max(0, this.total - v);
+    this.owe += v;
+    this.dirty = true;
+    return v;
+  }
+  // what of a spill actually left the machine's load (the rest leaves later; until then sync doesn't lay it back)
+  poured(v) { this.owe = Math.max(0, this.owe - v); }
+
+  surfaceAt(x, z) {
+    const i = Math.floor((x + this.w / 2) / this.dx), j = Math.floor(z / this.dz);
+    if (i < 0 || j < 0 || i >= this.nx || j >= this.nz) return -1e9;
+    const q = j * this.nx + i;
+    return this.fl[q] + this.h[q];
+  }
+
+  pick(out) {
+    const nx = this.nx, nz = this.nz;
+    for (let r = 0; r < nz; r++) {
+      const j = this.lip === 'z0' ? r : nz - 1 - r;
+      let row = 0;
+      for (let i = 0; i < nx; i++) row += this.h[j * nx + i];
+      if (row <= 1e-5) continue;
+      let u = this.rnd() * row;
+      for (let i = 0; i < nx; i++) { u -= this.h[j * nx + i]; if (u <= 0) { out.x = this.cx(i) + (this.rnd() - 0.5) * this.dx; out.h = this.h[j * nx + i]; return true; } }
+    }
+    return false;
+  }
+
+  draw() {
+    if (!this.dirty) return;
+    this.dirty = false;
+    const nx = this.nx, nz = this.nz, H = this.h, F = this.fl, L = this.lump, cv = this.cv;
+    const g = this.mesh.geometry, pos = g.attributes.position.array, nor = g.attributes.normal.array, col = g.attributes.color.array;
+    let any = false;
+    for (let j = 0; j <= nz; j++) for (let i = 0; i <= nx; i++) {
+      // the corner: mean of the sand round it; bare corners sit a little under the floor
+      let s = 0, c = 0, f = 0, r = 0, gg = 0, b = 0, k = 0;
+      for (let b2 = -1; b2 <= 0; b2++) for (let a2 = -1; a2 <= 0; a2++) {
+        const ii = i + a2, jj = j + b2; if (ii < 0 || jj < 0 || ii >= nx || jj >= nz) continue;
+        const q = jj * nx + ii; f += F[q]; k++;
+        if (H[q] > 1e-4) { s += H[q] + L[q] * (0.5 + 0.5 * Math.sin(q * 12.9898) ); c++; r += this.col[q * 3]; gg += this.col[q * 3 + 1]; b += this.col[q * 3 + 2]; }
+      }
+      const v = j * (nx + 1) + i, fl = f / k;
+      // a corner on the heap's edge (some neighbours bare) sits lower, so the heap's rim slopes to the floor
+      cv[v] = c ? fl + s / k : fl - 0.03;
+      if (c) any = true;
+      pos[v * 3] = -this.w / 2 + i * this.dx; pos[v * 3 + 1] = cv[v]; pos[v * 3 + 2] = j * this.dz;
+      if (c) { col[v * 3] = r / c; col[v * 3 + 1] = gg / c; col[v * 3 + 2] = b / c; }
+    }
+    for (let j = 0; j <= nz; j++) for (let i = 0; i <= nx; i++) {
+      const v = j * (nx + 1) + i;
+      const hl = cv[i > 0 ? v - 1 : v], hr = cv[i < nx ? v + 1 : v], hd = cv[j > 0 ? v - nx - 1 : v], hu = cv[j < nz ? v + nx + 1 : v];
+      const ax = hl - hr, az = hd - hu, ay = 2 * Math.min(this.dx, this.dz), l = Math.hypot(ax, ay, az);
+      nor[v * 3] = ax / l; nor[v * 3 + 1] = ay / l; nor[v * 3 + 2] = az / l;
+    }
+    g.attributes.position.needsUpdate = true; g.attributes.normal.needsUpdate = true; g.attributes.color.needsUpdate = true;
+    this.mesh.visible = any;
+  }
+}
+
+// the floor of a bucket's inside, from its shell's inner face: pts [[z, y], ...] in order of z; z -> y
+export function shellFloor(pts) {
+  return (z) => {
+    if (z <= pts[0][0]) return pts[0][1];
+    for (let k = 1; k < pts.length; k++) if (z <= pts[k][0]) { const a = pts[k - 1], b = pts[k], t = (z - a[0]) / (b[0] - a[0] || 1); return a[1] + (b[1] - a[1]) * t; }
+    return pts[pts.length - 1][1];
+  };
+}
+
+// A bucket's heap, once a frame: down is wherever the bucket hangs (it turns every way), the bucket's own swing and
+// jolts lean the heap and slop the top over the edge as real grains (from machine m's load, grains.pourLoad), and it
+// follows m's load. Nothing made: two pooled vectors on the heap and the module's scratch.
+const _bp = new THREE.Vector3(), _bd = new THREE.Vector3(), _bm = new THREE.Matrix4();
+export function stepBucket(m, H, dt) {
+  const M = H.mesh;
+  if (m.load <= 0 && H.total <= 0) { M.visible = false; H.vOk = 0; return; }
+  if (!H.p0) { H.p0 = new THREE.Vector3(); H.v0 = new THREE.Vector3(); H.vOk = 0; }
+  M.updateWorldMatrix(true, false);
+  _bm.copy(M.matrixWorld).invert();
+  _bd.set(0, -1, 0).transformDirection(_bm);
+  H.gravity(_bd.x, _bd.y, _bd.z);
+  M.getWorldPosition(_bp);
+  if (dt > 0) {
+    _bd.copy(_bp).sub(H.p0).divideScalar(dt);
+    if (H.vOk > 1) {
+      const ax = (_bd.x - H.v0.x) / dt, ay = (_bd.y - H.v0.y) / dt, az = (_bd.z - H.v0.z) / dt, a = Math.min(40, Math.hypot(ax, ay, az));
+      H.v0.copy(_bd);
+      let v = 0;
+      if (a > 0.5) { _bd.set(ax, ay, az).transformDirection(_bm).multiplyScalar(a); v = H.slosh(_bd.x, _bd.z); }
+      else H.slosh(0, 0);
+      if (v > 0 && m.particles) {
+        _bd.set(H.sx, H.sz < H.dz ? H.wZ0 : H.sz > H.l - H.dz ? H.wZ1 : H.wX, H.sz); M.localToWorld(_bd);
+        H.poured(m.particles.grains.pourLoad(m, v, _bd.x, _bd.y, _bd.z, H.v0.x, H.v0.y, H.v0.z, 0.12, null));
+      }
+    } else { H.v0.copy(_bd); H.vOk++; }
+    H.p0.copy(_bp);
+  }
+  H.sync(m.load, m.loadMoist || 0, m.loadMat | 0);
+  H.draw();
+}
+
+// a machine's own dice (row 78: each bite its own depth, reach, drag and fill), so the game's dice stay as they were
+export function dice(o) {
+  let s = o._dice || (Math.imul(++SEEDS, 0x2545f491) | 1);
+  s ^= s << 13; s ^= s >>> 17; s ^= s << 5; o._dice = s;
+  return (s >>> 0) / 4294967296;
+}
