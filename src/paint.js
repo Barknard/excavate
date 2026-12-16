@@ -10,8 +10,11 @@
 // about a second (glow): a soft warm glow round it and a soft ring on the ground at its foot, fading in and out.
 import * as THREE from 'three';
 import { Region, CELL } from './region.js';
+import { LEVELS } from './depthgauge.js';
 
 const ORANGE = new THREE.Color(0xff7a1a);
+const DEEP = new THREE.Color(0xb83a12);   // the top level's paint (row 41): a deep burnt orange (levels between are blended)
+const OPACITY = 0.62, OPACITY_TOP = 0.86, MAT_OPACITY = 0.86;   // how strongly level 1 and the top level show
 const GREY = new THREE.Color(0xeae6de);   // painted where the machine can't work: a pale chalky wash that shows on grass, dirt and gravel
 const LIFT = 0.04;
 const LINK_DOTS = 22, LINK_LIFE = 3.2;
@@ -64,7 +67,7 @@ export class PaintLayer {
     this.group = new THREE.Group();
     this.group.renderOrder = 2;
     this.mat = new THREE.MeshBasicMaterial({
-      color: 0xffffff, vertexColors: true, transparent: true, opacity: 0.62, alphaMap: speckleTexture(),
+      color: 0xffffff, vertexColors: true, transparent: true, opacity: MAT_OPACITY, alphaMap: speckleTexture(),
       depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -6,
     });
     this.shown = new Map();   // region -> { mesh, ver, fadeV, frame }
@@ -240,12 +243,18 @@ export class PaintLayer {
     const nx = Math.ceil(((r.i1 - r.i0 + 3) * CELL) / h) + 1, nz = Math.ceil(((r.j1 - r.j0 + 3) * CELL) / h) + 1;
     const pos = new Float32Array(nx * nz * 3), col = new Float32Array(nx * nz * 4), uv = new Float32Array(nx * nz * 2);
     const grey = r.bad && r.nBad;
+    // levels (row 41): 0 at level 1 .. 1 at the top level, blended between cells like the strength; how strongly each
+    // vertex shows (e.show) goes up with it. A region with no levels (region.js without row 41) stays at level 1.
+    const lv = r.lvl && typeof r.level === 'function';
+    const show = e.show && e.show.length === nx * nz ? e.show : (e.show = new Float32Array(nx * nz));
     for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
       const k = j * nx + i, x = x0 + i * h, z = z0 + j * h;
       pos[k * 3] = x; pos[k * 3 + 1] = this.ground(x, z); pos[k * 3 + 2] = z;
       uv[k * 2] = x / 2.3; uv[k * 2 + 1] = z / 2.3;
-      const g = grey ? this.badAt(r, x, z) : 0;
-      col[k * 4] = ORANGE.r + (GREY.r - ORANGE.r) * g; col[k * 4 + 1] = ORANGE.g + (GREY.g - ORANGE.g) * g; col[k * 4 + 2] = ORANGE.b + (GREY.b - ORANGE.b) * g;
+      const g = grey ? this.badAt(r, x, z) : 0, L = lv ? this.levelAt(r, x, z) : 0;
+      const cr = ORANGE.r + (DEEP.r - ORANGE.r) * L, cg = ORANGE.g + (DEEP.g - ORANGE.g) * L, cb = ORANGE.b + (DEEP.b - ORANGE.b) * L;
+      col[k * 4] = cr + (GREY.r - cr) * g; col[k * 4 + 1] = cg + (GREY.g - cg) * g; col[k * 4 + 2] = cb + (GREY.b - cb) * g;
+      show[k] = (OPACITY + (OPACITY_TOP - OPACITY) * L) / MAT_OPACITY;
     }
     e.nx = nx; e.nz = nz; e.x0 = x0; e.z0 = z0; e.h = h;
     let g = e.mesh ? e.mesh.geometry : null;
@@ -269,6 +278,23 @@ export class PaintLayer {
     return v <= 0 ? 0 : v >= 1 ? 1 : v * v * (3 - 2 * v);
   }
 
+  // the level of the paint round a world point (row 41), 0 at level 1 .. 1 at the top level, blended over the painted
+  // cells round it
+  levelAt(r, x, z) {
+    const fx = (x + r.hx) / CELL - 0.5, fz = (z + r.hz) / CELL - 0.5;
+    const i = Math.floor(fx), j = Math.floor(fz), tx = fx - i, tz = fz - j, n = r.n, O = r.on;
+    let sw = 0, sl = 0;
+    for (let b = 0; b < 2; b++) for (let a = 0; a < 2; a++) {
+      const ci = i + a, cj = j + b;
+      if (ci < 0 || cj < 0 || ci >= n || cj >= n) continue;
+      const c = cj * n + ci;
+      if (!O[c]) continue;
+      const w = (a ? tx : 1 - tx) * (b ? tz : 1 - tz) + 1e-4;
+      sw += w; sl += w * (r.level(c) - 1);
+    }
+    return sw > 0 ? Math.min(1, sl / sw / (LEVELS - 1)) : 0;
+  }
+
   // how much of the paint round a world point lies where the machine can't work (0 all orange .. 1 all grey)
   badAt(r, x, z) {
     const fx = (x + r.hx) / CELL - 0.5, fz = (z + r.hz) / CELL - 0.5;
@@ -289,10 +315,10 @@ export class PaintLayer {
     e.fadeV = r.fadeV;
     const g = e.mesh && e.mesh.geometry;
     if (!g) return;
-    const col = g.attributes.color.array, pos = g.attributes.position.array, nx = e.nx, nz = e.nz;
+    const col = g.attributes.color.array, pos = g.attributes.position.array, nx = e.nx, nz = e.nz, show = e.show;
     let any = false;
     for (let k = 0; k < nx * nz; k++) {
-      const a = this.alphaAt(r, pos[k * 3], pos[k * 3 + 2]);
+      const a = this.alphaAt(r, pos[k * 3], pos[k * 3 + 2]) * (show ? show[k] : OPACITY / MAT_OPACITY);
       if (a > 0.01) any = true;
       if (!reindex && Math.abs(col[k * 4 + 3] - a) < 0.004) continue;
       col[k * 4 + 3] = a;
