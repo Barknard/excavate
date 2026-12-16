@@ -14,6 +14,7 @@ import { GROUND } from './sim.js';
 import { anyNear, boxPoints, liftFor } from './hull.js';
 import { edgePoints, holdArm } from './armclip.js';
 import { partLocal } from './grains.js';
+import { groundLift } from './tooldepth.js';
 import { setUnloadSpot, unloadSpotOf } from './teamup.js';
 import { aroundFixed, clearOfFixed } from './crane.js';
 import { feet, settle, settled, takenBy, overlapAt, blocked, traffic, bump, backOff, sideStep, clearOf, askAside, takeGiveWay, passGiveWay, standoff, moved as movedNow } from './contact.js';
@@ -1331,6 +1332,15 @@ export class Excavator {
           const up = this.particles.grains.toss(got * TOSS, tip.x, ty, tip.z, C.x, C.y + 0.1, C.z, m, km, this);
           const rest = got - up;
           if (rest > 0) { this.loadMoist = (this.loadMoist * this.load + m * rest) / (this.load + rest); loadKind(this, km, rest); this.load += rest; }
+        }
+        // row 67: what the teeth could not take (a full bucket, a bite the frame had no room for) is not dragged
+        // through: the bucket rides up over it, no deeper in the ground than a cut
+        for (let q = 0; q < 2; q++) {
+          const pts = this._gPts || (this._gPts = boxPoints(this.bucket, new Set(), 1));
+          this.bucket.updateMatrixWorld(true);
+          const lift = groundLift(this.sand, this.bucket, pts, 0.25);
+          if (lift <= 0.005) break;
+          p.y += lift; this.applyPose(false);
         }
         this.audio.setScrape(Math.min(1, got / (dt * 40)));
         this.strain = Math.min(1, got / (dt * 60));

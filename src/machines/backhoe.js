@@ -7,6 +7,7 @@ import { BK, CB, DK, LR, Ram, ST, Y, YD, axle, box, cab, clamp, cyl, ease, gridI
 import { loaderBucket } from './loaderbase.js';
 import { partLocal } from '../grains.js';
 import { anyNear, boxPoints, liftFor } from '../hull.js';
+import { groundLift } from '../tooldepth.js';
 import { truckComing } from '../team.js';
 import { setUnloadSpot, unloadSpotOf } from '../teamup.js';
 
@@ -346,6 +347,15 @@ export class Backhoe extends Machine {
           const rest = got - up;
           if (rest > 0) { this.loadMoist = (this.loadMoist * this.load + m * rest) / (this.load + rest); loadKind(this, km, rest); this.load += rest; }
           if (Math.random() < 0.3) this.particles.spray(this.hbucket.localToWorld(this.t3.copy(BH_TEETH)), 2, km);
+        }
+        // row 67: what the teeth could not take is not dragged through: the bucket rides up over it, no deeper in the
+        // ground than a cut
+        for (let q = 0; q < 2; q++) {
+          const pts = this._gPts || (this._gPts = boxPoints(this.hbucket, new Set(), 1));
+          this.hbucket.updateMatrixWorld(true);
+          const lift = groundLift(this.sand, this.hbucket, pts, 0.25);
+          if (lift <= 0.005) break;
+          p.y += lift; this.applyArm(); this.root.updateMatrixWorld(true);
         }
         this.work = 1;
         return 1;
