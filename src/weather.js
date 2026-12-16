@@ -174,8 +174,12 @@ export class Weather {
     // wet sand dries faster in the sun (sim.js stepMoisture)
     this.sand.dryMul = 1 + DRY_SUN * this.sun;
     this.stepWater(this.rain, this.sun);
+    // row 42: the same shower and drying on the preserve's far ground (damp.js), so the sim window never stands out
+    // as a damp, dark square after a shower
+    const far = this.preserve && this.preserve.far;
+    const damp = far && far.stepDamp ? far.stepDamp(dt, this.rain, this.sand.dryMul) : false;
     if (typeof performance !== 'undefined') { this.stats.ms += performance.now() - t0; this.stats.frames++; }
-    return (CLOUDS_DRAW && shown && playing) || (easing && playing) || this.rain > 0.001;
+    return (CLOUDS_DRAW && shown && playing) || (easing && playing) || this.rain > 0.001 || damp;
   }
 
   // the light: a little softer under the clouds, a little warmer and brighter in a sunny spell (after daylight.update,

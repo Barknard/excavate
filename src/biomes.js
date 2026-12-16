@@ -19,6 +19,8 @@
 // Kinds of ground are indices into GROUND in sim.js: 0 sand, 1 soil, 2 gravel, 3 clay, 4 snow, 5 mud, 6 rock,
 // 7 red rock, 8 grass.
 
+import { GROUND } from './materials.js';
+
 export const G = { SAND: 0, SOIL: 1, GRAVEL: 2, CLAY: 3, SNOW: 4, MUD: 5, ROCK: 6, RED: 7, GRASS: 8 };
 export const WATER_LEVEL = 2.95;      // the lake, the river, the pond and the puddles (the yard is at 3.5)
 const L = WATER_LEVEL;
@@ -118,6 +120,19 @@ const TRACK_KEYS = [
   { to: 'jungle', pts: [[-15, 15], [-28, 30], [-42, 46], [-52, 56]] },
   { to: 'forest', pts: [[-16, 0], [-34, 1], [-50, 3], [-62, 4]] },
 ];
+// the yard's stockpiles (row 62, Eddie: "lets have the starting spot contain a few piles of material. that way, we can
+// collect stuff there and then go build road"): real heaps of loose ground, in a row along the yard's west side and
+// round its north west corner, inside the parked fleet (its front ends stop about 11 from the middle) and clear of
+// the tower crane (3, -3), so the dump trucks parked on the west side face them. Each one's sides stand a little under
+// its kind's loose angle of repose (materials.js), so it rests as it loads instead of sliding at the start. r: its
+// foot's reach (world units)
+const PILES = [
+  { kind: G.SAND, name: 'sand', x: -7, z: 4.5, r: 2.2 },
+  { kind: G.SOIL, name: 'soil', x: -7, z: -1.5, r: 2.2 },
+  { kind: G.GRAVEL, name: 'gravel', x: -7, z: -7, r: 2.5 },   // road base: the big one
+  { kind: G.ROCK, name: 'rock', x: -1.5, z: -7, r: 2.2 },
+];
+const PILE_STEEP = 0.88;   // its sides' slope, of its kind's loose (dry) angle's
 const TRACK_HW = 2.6, TRACK_FADE = 4.2, PAD_R = 5.5, MAX_GRADE = 0.13;
 // the eight neighbours on a grid, and how far each is
 const DI8 = [1, -1, 0, 0, 1, 1, -1, -1], DJ8 = [0, 0, 1, -1, 1, -1, 1, -1], DL8 = [1, 1, 1, 1, Math.SQRT2, Math.SQRT2, Math.SQRT2, Math.SQRT2];
@@ -229,6 +244,7 @@ export class World {
     this.seed = seed; this.map = m; this.base = base; this.yard = yard;
     this.water = L;
     this._n = [0, 0];
+    this._pile = { h: 0, p: null };
     this._w = new Float64Array(NB);
     this._rv = { d: 1e9, ws: L, hw: 2, dep: 0.2 };
     this.layout();
@@ -270,6 +286,11 @@ export class World {
     this.tracks = lines;
     // the areas for the animals and the plants: each biome's middle and reach (the meadow: round the yard)
     this.areas = this.biomes.map((b, q) => (q === 0 ? { kind: 'meadow', x: 0, z: 0, r: 34 } : { kind: b.name, x: b.x, z: b.z, r: b.r }));
+    // the yard's stockpiles (row 62): each with its sides' slope and its peak's height above the yard
+    this.piles = PILES.map((p) => {
+      const slope = Math.tan(GROUND[p.kind].loose[0] * Math.PI / 180) * PILE_STEEP;
+      return { ...p, slope, top: slope * p.r * 0.86 };
+    });
   }
 
   // Where everything lies for this seed: each area a little off its usual spot (BIOMES) and a little bigger or smaller,
@@ -589,6 +610,24 @@ export class World {
 
   // Everything at a spot. out: { h, rock, g, u, wet, shore, pack, water, b (main area), track, river }
   // slope: how steep the land is there (for snow and bare rock); heightOnly: stop once out.h is known
+  // the yard's stockpile at (x, z), if any: its height above the yard there in out.h, its kind in out.p (null: none)
+  pileAt(x, z, out) {
+    for (const p of this.piles) {
+      const dx = x - p.x, dz = z - p.z, d2 = dx * dx + dz * dz;
+      if (d2 >= p.r * p.r * 1.3) continue;
+      // a slightly lumpy foot (no perfect circle) and a rounded top, like a heap dumped load by load
+      const a = Math.atan2(dz, dx), R = p.r * (1 + 0.07 * Math.sin(a * 3 + p.x) + 0.04 * Math.sin(a * 5 + p.z));
+      const c = p.slope * (R - Math.sqrt(d2));
+      if (c <= 0) continue;
+      const k = p.top * 0.18;   // the rounded top: the last bit of the cone eased flat
+      out.h = c > p.top - k ? p.top - k + k * (1 - Math.exp(-(c - p.top + k) / k)) : c;
+      out.p = p;
+      return out;
+    }
+    out.p = null;
+    return out;
+  }
+
   sample(x, z, out, slope = 0, heightOnly = false) {
     const base = this.base, s = this.seed, w = this.weights(x, z);
     this._peak = -9;   // (the mountain's height sets it, where the mountain reaches)
@@ -651,6 +690,8 @@ export class World {
     // the yard: dead level
     const yd = 1 - smooth((Math.max(Math.abs(x), Math.abs(z)) - this.yard) / 6);
     h = h + (base - h) * yd;
+    const pile = yd > 0.99 ? this.pileAt(x, z, this._pile).p : null;
+    if (pile) h += this._pile.h;
     h = Math.max(1.2, h);
     out.h = h;
     if (heightOnly) return out;
@@ -663,7 +704,10 @@ export class World {
     let g = G.GRASS, u = G.SOIL, wet = 0.08, shore = 0, pack = 128, depth = 8;   // depth: loose ground over the rock
     const rag = (vnoise(x / 3, z / 3, s + 81) - 0.5);   // ragged borders
     const lakeOut = (ld - 1) * lr;                       // world units from the lake shore (negative in it)
-    if (yd > 0.5 + rag * 0.3) { g = G.GRAVEL; u = G.GRAVEL; wet = 0; pack = 190; }
+    if (yd > 0.5 + rag * 0.3) { g = G.GRAVEL; u = G.GRAVEL; wet = 0; pack = 190;
+      // a stockpile: loose, dry, its own kind all through (the yard's gravel under it)
+      if (pile && this._pile.h > 0.03) { g = pile.kind; u = pile.kind; pack = 20; }
+    }
     else if (out.water) {
       // (the lake and the puddles hold their level, 255; the river and its pool run, 254: always wet, never drained)
       wet = 1; shore = out.ws > L + 0.01 ? 254 : 255;

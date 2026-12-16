@@ -2,8 +2,10 @@
 import * as THREE from 'three';
 import { BLOCK, WATER_PACE, GROUND } from './sim.js';
 import { toonGradient } from './toon.js';
+import { DAMP_KNOTS } from './damp.js';
 
 const FLOOR = new THREE.Color('#7d98ab');
+const DIG_MAX = (255 / 64).toFixed(4);   // the dig byte's full scale in world units (DIG_BYTE below)
 // ground colours per kind (see GROUND in sim.js), as dry + (damp - dry) * t1 + (soaked - damp) * t2,
 // with t1 = 0..1 over moisture 0..0.5 and t2 = 0..1 over 0.5..1. Linear in the table, so borders blend by weights.
 const G_D = new Float32Array(GROUND.length * 3), G_E = new Float32Array(GROUND.length * 3), G_F = new Float32Array(GROUND.length * 3);
@@ -20,6 +22,23 @@ export class Terrain {
   constructor(sand, opts = {}) {
     this.sand = sand;
     const XK = !!opts.kinds, XR = !XK, NK = GROUND.length;
+    // Row 42: the far ground's shower (damp.js). The rain wets the sim window's ground cell by cell; the far ground
+    // takes what damp.js says the sim would show at each vertex: the wetness now of its kind of ground resting at its
+    // own wetness (blended between the few resting wetnesses damp.js follows). Off (uDampOn 0) in the window, and while
+    // no shower has wet anything.
+    const NJ = DAMP_KNOTS.length, kn = DAMP_KNOTS.map((v) => v.toFixed(4));
+    const xDV = XK ? `
+if (uDampOn > 0.5 && color.r < ${kn[NJ - 1]}) {
+  float wv[${NK}];
+  wv[1] = gmat.x; wv[2] = gmat.y; wv[3] = gmat.z; wv[4] = gmat2.x; wv[5] = gmat2.y; wv[6] = gmat2.z; wv[7] = gmat2.w; wv[8] = gmat3.x;
+  wv[0] = max(0.0, 1.0 - gmat.x - gmat.y - gmat.z - gmat2.x - gmat2.y - gmat2.z - gmat2.w - gmat3.x);
+  float dk[${NJ}];
+  for (int j = 0; j < ${NJ}; j++) dk[j] = 0.0;
+  for (int k = 0; k < ${NK}; k++) for (int j = 0; j < ${NJ}; j++) dk[j] += wv[k] * uDamp[k * ${NJ} + j];
+  float m = color.r, f = dk[${NJ - 1}];
+${DAMP_KNOTS.slice(1).map((v, j) => `  ${j ? 'else ' : ''}if (m < ${kn[j + 1]}) f = mix(dk[${j}], dk[${j + 1}], (m - ${kn[j]}) / ${(DAMP_KNOTS[j + 1] - DAMP_KNOTS[j]).toFixed(4)});`).join('\n')}
+  vDampM = max(m, f);
+}` : '';
     this.rockKind = XR;
     const n = sand.n;
     const N = n * n;
@@ -63,6 +82,12 @@ export class Terrain {
     geo.setAttribute('gmat', this.gmat);
     // the sandbox's rock: 255 in the third byte (the same place the preserve's gmat2 keeps it), four bytes for alignment
     if (XR) { this.gmat2 = new THREE.BufferAttribute(new Uint8Array(N * 4), 4, true).setUsage(THREE.DynamicDrawUsage); geo.setAttribute('gmat2', this.gmat2); }
+    // Row 45 (Eddie: "i want to see the ground getting visibly deeper when i dig"): how far each spot lies below the
+    // ground as it was laid (DIG_BYTE a unit, in gmat2.y here; the preserve's window and far ground keep it in
+    // gmat3.z, with how much loose ground is left over the rock in gmat3.w). The shader darkens a hole's floor the
+    // deeper it goes and shows the layers on its walls. The sandbox's ground as laid: the fresh fill (setRef).
+    this.ref = XR ? Float32Array.from(sand.h) : null;
+    this.refN = sand.fillN || 0;
 
     // track prints and finger marks live in a texture laid over the sand; they wear away where sand moves
     this.marksPx = 1024;
@@ -82,9 +107,9 @@ export class Terrain {
     this.contour = { value: 1 };   // elevation lines on (1) or off (0)
     const mat = new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: toonGradient(), map: this.marks });
     // the preserve's extra kinds: snow, mud, rock, red rock (gmat2) and grass (gmat3.x), blended like the others
-    const xV = XK ? '\nattribute vec4 gmat2;\nattribute vec4 gmat3;\nvarying vec4 vMat2;\nvarying float vGrass;\nvarying float vRough;' : '\nattribute vec4 gmat2;\nvarying float vRock;\nvarying float vRough;';
-    const xVm = XK ? '\nvMat2 = gmat2;\nvGrass = gmat3.x;\nvRough = gmat3.y;' : '\nvRock = gmat2.z;\nvRough = gmat2.x;';
-    const xF = XK ? '\nvarying vec4 vMat2;\nvarying float vGrass;\nvarying float vRough;' : '\nvarying float vRock;\nvarying float vRough;';
+    const xV = XK ? `\nattribute vec4 gmat2;\nattribute vec4 gmat3;\nvarying vec4 vMat2;\nvarying float vGrass;\nvarying float vRough;\nvarying vec2 vDig;\nvarying float vDampM;\nuniform float uDamp[${NK * DAMP_KNOTS.length}];\nuniform float uDampOn;` : '\nattribute vec4 gmat2;\nvarying float vRock;\nvarying float vRough;\nvarying vec2 vDig;';
+    const xVm = XK ? `\nvMat2 = gmat2;\nvGrass = gmat3.x;\nvRough = gmat3.y;\nvDig = gmat3.zw;\nvDampM = color.r;${xDV}` : '\nvRock = gmat2.z;\nvRough = gmat2.x;\nvDig = vec2(gmat2.y, 1.0);';
+    const xF = XK ? '\nvarying vec4 vMat2;\nvarying float vGrass;\nvarying float vRough;\nvarying vec2 vDig;\nvarying float vDampM;' : '\nvarying float vRock;\nvarying float vRough;\nvarying vec2 vDig;';
     const xW = XK ? `
           vec4 gm2 = clamp(vMat2 + (gs2 - 0.5) * 2.4 * vMat2 * (1.0 - vMat2), 0.0, 1.0);
           float gg = clamp(vGrass + (gs2 - 0.5) * 2.4 * vGrass * (1.0 - vGrass), 0.0, 1.0);
@@ -128,6 +153,14 @@ export class Terrain {
             float lit = dot(outgoingLight, vec3(1.0)) / max(dot(diffuseColor.rgb, vec3(1.0)), 1e-3);
             gl_FragColor.rgb *= mix(vec3(1.0), vec3(0.8, 0.9, 1.12), gm2.x * clamp((1.1 - lit) * 2.2, 0.0, 1.0));
           }` : '';
+    // the layers under the preserve's topsoil (soil and grass): clay from about half a unit down, then gravel from about
+    // one and a half, and grey stone close over the rock; each blends in over a narrow band, so a pit's wall shows them
+    // as stripes and its floor shows the layer it has reached
+    const xP = XK ? `
+          float soilF = (gm.x + gg) / gtot;
+          vec3 clayC = uGD[3] + uGE[3] * gt1 + uGF[3] * gt2, gravC = uGD[2] + uGE[2] * gt1 + uGF[2] * gt2, rockC = uGD[6] + uGE[6] * gt1 + uGF[6] * gt2;
+          gcol = mix(gcol, mix(clayC, gravC, smoothstep(1.45, 1.75, dig)), soilF * 0.78 * smoothstep(0.42, 0.7, dig));
+          gcol = mix(gcol, rockC * 0.92, 0.75 * (1.0 - smoothstep(0.08, 0.6, overRock)) * smoothstep(0.08, 0.3, dig) * (1.0 - (gm2.z + gm2.w) / gtot));` : '';
     mat.onBeforeCompile = (sh) => {
       sh.vertexShader = sh.vertexShader
         .replace('#include <common>', '#include <common>\nattribute vec4 gmat;\nvarying float vH;\nvarying vec2 vXZ;\nvarying vec3 vMat;\nvarying float vPack;' + xV)
@@ -142,11 +175,24 @@ export class Terrain {
           float gs2 = sandHash(floor(vXZ * 13.0) + 7.0);
           vec3 gm = clamp(vMat + (gs2 - 0.5) * 2.4 * vMat * (1.0 - vMat), 0.0, 1.0);${xW}
           float sw = max(0.0, 1.0 - gm.x - gm.y - gm.z - gx);
-          float gt1 = min(vColor.r * 2.0, 1.0), gt2 = max(vColor.r * 2.0 - 1.0, 0.0);
+          float gtot = max(1.0, sw + gm.x + gm.y + gm.z + gx);
+          // Row 45: how deep below the ground as it was laid (world units; ragged a little so the layers' borders on a
+          // pit's wall look natural, not drawn) and how much loose ground is left over the rock
+          float dig0 = vDig.x * ${DIG_MAX}, dig = dig0 + (gs2 - 0.5) * 0.14 * step(0.02, dig0), overRock = vDig.y * ${DIG_MAX};
+          float mo = ${XK ? 'vDampM' : 'vColor.r'};
+          // dug sand is damp: an inch under the dry top a sandpit is darker, damp sand, and damper the deeper it goes
+          mo = max(mo, sw / gtot * (0.3 * smoothstep(0.15, 0.5, dig) + 0.25 * smoothstep(0.5, 2.0, dig)));
+          float gt1 = min(mo * 2.0, 1.0), gt2 = max(mo * 2.0 - 1.0, 0.0);
           vec3 gcol = sw * (uGD[0] + uGE[0] * gt1 + uGF[0] * gt2) + gm.x * (uGD[1] + uGE[1] * gt1 + uGF[1] * gt2)
             + gm.y * (uGD[2] + uGE[2] * gt1 + uGF[2] * gt2) + gm.z * (uGD[3] + uGE[3] * gt1 + uGF[3] * gt2)${xC};
-          gcol /= max(1.0, sw + gm.x + gm.y + gm.z + gx);
+          gcol /= gtot;${xP}
           diffuseColor.rgb *= mix(gcol, uFloor, vColor.g) * (1.0 + vColor.b);
+          // a hole's floor darkens the deeper it goes (from an eighth of a unit down: a fresh sandbox's lumps settle a little
+          // below the fill, and that is no hole) (less of the sky reaches down into it; the blue floor less so),
+          // and its walls a little more (a wall gets light from half the sky at most), so the pit reads at a glance
+          // from above. The wall's steepness: its normal against the up direction (both as the camera sees them).
+          float wall = 1.0 - dot(normalize(vNormal), normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz));
+          diffuseColor.rgb *= (1.0 - 0.42 * (1.0 - exp(-0.6 * max(0.0, dig0 - 0.12))) * (1.0 - 0.6 * vColor.g)) * (1.0 - 0.2 * smoothstep(0.06, 0.3, wall) * smoothstep(0.1, 0.45, dig0));
           // packed ground (the roller) is a touch darker, freshly dug ground a touch lighter
           diffuseColor.rgb *= 1.03 - 0.1 * vPack * vPack;`)
         .replace('#include <dithering_fragment>', `#include <dithering_fragment>
@@ -188,8 +234,11 @@ export class Terrain {
       sh.uniforms.uContour = this.contour;
       sh.uniforms.uGD = { value: G_D.subarray(0, NK * 3) }; sh.uniforms.uGE = { value: G_E.subarray(0, NK * 3) }; sh.uniforms.uGF = { value: G_F.subarray(0, NK * 3) };
       sh.uniforms.uFloor = { value: FLOOR };
+      if (XK) { sh.uniforms.uDamp = this.damp; sh.uniforms.uDampOn = this.dampOn; }
     };
-    mat.customProgramCacheKey = () => 'sand-contours2-ground' + (XK ? '-kinds' : '-rock');
+    this.damp = { value: new Float32Array(NK * NJ) };   // the far ground's shower (farterrain.js points it at damp.js's numbers)
+    this.dampOn = { value: 0 };
+    mat.customProgramCacheKey = () => 'sand-contours2-ground-dig1' + (XK ? '-kinds' : '-rock');
     this.mesh = new THREE.Mesh(geo, mat);
     this.mesh.receiveShadow = true;
 
@@ -388,9 +437,13 @@ export class Terrain {
     this.update(true);
   }
 
+  // the sandbox's ground as laid, for how deep each spot is dug (row 45): taken again after each fresh fill (sim.js fillN)
+  setRef() { if (this.ref) this.ref.set(this.sand.h); }
+
   // refresh only the parts of the mesh whose sand changed
   update(force = false) {
     const s = this.sand, n = s.n, nb = s.nb, B = BLOCK, M = ROUGH_REACH;
+    if (this.ref && (s.fillN || 0) !== this.refN) { this.refN = s.fillN || 0; this.setRef(); force = true; }
     const h = s.h, m = s.m, w = s.w, dx = s.dx, gmat = s.mat, ga = this.gmat.array, pk = s.pack, g2 = this.gmat2 ? this.gmat2.array : null;
     const pos = this.pos.array, nrm = this.nrm.array, col = this.col.array;
     const wpos = this.wpos.array, wdep = this.wdep.array, wflow = this.wflow.array, vx = s.vx, vz = s.vz;
@@ -428,7 +481,7 @@ export class Terrain {
         col[k * 3 + 2] = this.grain[k];
         const q = gmat[k], k4 = k * 4;
         ga[k4] = q === 1 ? 255 : 0; ga[k4 + 1] = q === 2 ? 255 : 0; ga[k4 + 2] = q === 3 ? 255 : 0; ga[k4 + 3] = pk ? pk[k] : 128;
-        if (g2) g2[k4 + 2] = q === 6 ? 255 : 0;
+        if (g2) { g2[k4 + 2] = q === 6 ? 255 : 0; g2[k4 + 1] = digByte(this.ref[k] - hk); }
         const wk = w[k];
         // hide dry vertices just under the sand so the water edge meets the sand cleanly
         wpos[k * 3 + 1] = wk > 0.004 ? hk + wk : hk - 0.03;
@@ -518,6 +571,11 @@ export class Terrain {
 // one more call to send a piece of a vertex buffer costs about as much as sending this many more bytes in a call
 // already made (measured in Chrome: about a microsecond a call, a quarter of a millisecond a megabyte)
 const CALL_BYTES = 4096;
+
+// Row 45: how deep a spot is dug, as a byte for the shader (DIG_BYTE a world unit, so up to about 4 units); the
+// preserve's window and far ground use the same for how much loose ground is left over the rock
+export const DIG_BYTE = 64;
+export function digByte(d) { return d <= 0 ? 0 : d >= 255 / DIG_BYTE ? 255 : (d * DIG_BYTE + 0.5) | 0; }
 
 // the marks canvas's tiles (pixels) for knowing where there are marks to wipe
 const INK_TILE = 32;
