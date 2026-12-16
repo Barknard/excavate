@@ -367,7 +367,7 @@ export class Backhoe extends Machine {
           const m = mw / got, t = this.hbucket.localToWorld(this.t3.copy(BH_TEETH)), tx = t.x, tz = t.z;
           const ty = Math.max(t.y, this.sand.heightAt(tx, tz)) + 0.04;
           const C = this.hbucket.localToWorld(this.t3.copy(BH_LOAD));
-          const up = this.particles.grains.toss(got * BH_TOSS, tx, ty, tz, C.x, C.y + 0.08, C.z, m, km, this, 0.25, 0.2);
+          const up = this.particles.grains.toss(got * (this.particles.grains.share ? this.particles.grains.share(this, BH_TOSS) : BH_TOSS), tx, ty, tz, C.x, C.y + 0.08, C.z, m, km, this, 0.25, 0.2);
           const rest = got - up;
           if (rest > 0) { this.loadMoist = (this.loadMoist * this.load + m * rest) / (this.load + rest); loadKind(this, km, rest); this.load += rest; }
           if (Math.random() < 0.3) this.particles.spray(this.hbucket.localToWorld(this.t3.copy(BH_TEETH)), 2, km);
