@@ -2,6 +2,7 @@
 // truck load should look different"). Diggers fill a dump truck on several ground kinds, with and without ?grains=mpm,
 // and every bucketful, truck load and dumped pile is measured and compared with the others of its kind.
 //   node tools/loadcheck.mjs [--json] [--only mpm|off] [--secs N]        SEEDS=1 (default; a list like 1,2 runs more)
+//   JSONFILE=path with --json writes the JSON there (RAW=1 adds every scoop, load and pile)
 // What is measured (none of it knows how the game draws the sand, so it keeps working as row 78 changes the drawing):
 //   the heap   rays down the bucket's or bed's own up axis (at the last moment it is carried, just before it tips;
 //              in its own frame, so a scoop carried at another angle measures the same) hit whatever is drawn there: the machine's own meshes and the drawn sand (grains, material points,
@@ -121,7 +122,11 @@ if (process.env.LSCENE === undefined) {
     }
   }
   for (const l of lines) console.log(l);
-  if (JSONOUT) console.log(JSON.stringify({ ...out, raw: process.env.RAW ? res : undefined }));
+  if (JSONOUT) {   // JSONFILE=path writes it there; on a pipe, write it all out (a piped console.log is cut at 64 KB on exit)
+    const buf = Buffer.from(JSON.stringify({ ...out, raw: process.env.RAW ? res : undefined }) + '\n');
+    if (process.env.JSONFILE) fs.writeFileSync(process.env.JSONFILE, buf);
+    else for (let o = 0; o < buf.length;) { try { o += fs.writeSync(1, buf, o); } catch (e) { if (e.code !== 'EAGAIN') throw e; } }
+  }
   console.log(failed ? `${failed} failed${REPORT ? ' (report only)' : ''}` : 'all passed');
   process.exit(failed && !REPORT ? 1 : 0);
 }
@@ -254,6 +259,9 @@ export class WebGLRenderer { constructor() { this.shadowMap = {}; this.pr = 1; }
   // bucketfuls: the last moment it is carried before it pours (a sample every 20 frames while it holds a load; a
   // load that spills on the way up is measured as it is carried, not as it was dug)
   let peak = 0, held = 0, best = null, sinceS = 99, pouring = false;
+  // top: most the bucket held since this carry was sampled; tlTop: the truck's load the last frame the bucket was still
+  // at its top (within 3%), i.e. just before the pour starts, so grains already in the bed don't count as this pour's
+  let top = 0, tlTop = 0;
   // truck loads: the last map while level and loaded; scooped into this load (for spill)
   let tBest = null, wasTip = false, pile = null, tipT = 0, sp = null;   // sp: the bucketful being poured, for its spill
   const pileGrid = (cx, cz, hd) => { const n = 36, size = 12, c = size / n, g = new Float32Array(n * n), ca = Math.cos(hd), sa = Math.sin(hd);
@@ -266,13 +274,14 @@ export class WebGLRenderer { constructor() { this.shadowMap = {}; this.pr = 1; }
     sinceS++;
     if (pouring) { if (L < 0.12 * cap) { pouring = false; peak = L; held = 0; if (sp) sp.end = t; } }
     else if (L > peak) peak = L;
+    if (!pouring) { if (L > top) top = L; if (L >= 0.97 * top) tlTop = T.load || 0; }
     if (!pouring && L > 0.12 * cap && sinceS >= 20) { sinceS = 0; held = L; const H = heapOf(mH, mSteel, m, mBox, 28); if (H) best = { H, load: L }; }
     if (!pouring && held > 0.12 * cap && L < 0.5 * held) {
       const sh = best && shapeOf(best.H);
       if (process.env.DUMPMAP && best && !globalThis.__dumped) { globalThis.__dumped = 1; const H = best.H; console.error('box', JSON.stringify(mBox), 'n', H.n); for (let j = 0; j < H.n; j++) console.error(Array.from(H.t.slice(j * H.n, j * H.n + H.n), (v) => v > 0.01 ? Math.min(9, Math.round(v * 10)) : '.').join('')); }
       out.scoops.push({ digger: S.kind, fill: +(held / cap).toFixed(3), dug: +(peak / cap).toFixed(3), shape: sh ? Array.from(sh.s, (x) => +x.toFixed(3)) : null, top: sh ? +sh.top.toFixed(3) : 0, w: sh ? +sh.w.toFixed(2) : 0, l: sh ? +sh.l.toFixed(2) : 0, t: +(t / 1000).toFixed(1) });
-      sp = { e: out.scoops[out.scoops.length - 1], peak: held, tl0: T.load || 0, most: T.load || 0, end: null };
-      peak = 0; held = 0; best = null; pouring = true;
+      sp = { e: out.scoops[out.scoops.length - 1], peak: held, tl0: Math.min(tlTop, T.load || 0), most: T.load || 0, end: null };
+      peak = 0; held = 0; best = null; pouring = true; top = 0;
     }
     // spill: what of a bucketful poured over the truck never got into its bed (grains in flight get 3 s to land)
     if (sp) {
