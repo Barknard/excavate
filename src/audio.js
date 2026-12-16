@@ -558,6 +558,156 @@ export class Audio {
   // the evening: everything fades to quiet
   fadeAll(target, tc = 1.5) { if (this.ready) this.set(this.master.gain, target, tc); }
 
+  // ---------- row 69: the sound of the ground or thing a machine is working ----------
+  // Where the view is, so far-off work sounds quieter (main.js calls it with the camera's target and the width of
+  // ground in view; until it does, everything plays at full level). Cheap: three numbers.
+  listenAt(x, z, span) { this.lx = x; this.lz = z; this.lspan = Math.max(4, span || 40); }
+
+  // audio.touch(kind, x, z, strength): a machine (or a falling tree, a dropped log) touches something and it makes its
+  // own short sound. kind: 'sand' | 'soil' | 'dirt' | 'grass' | 'gravel' | 'rock' | 'redrock' | 'clay' | 'mud' |
+  // 'snow' | 'water' | 'tree' (a creak) | 'treefall' (a tree coming down) | 'log' (a log or trunk set down) | 'wood'
+  // (chips, a branch). x, z: where, in world units (for how far away it is). strength 0..1: how hard.
+  // Safe to call every frame from many machines: each kind sounds at most every TOUCH_GAP seconds, at most
+  // TOUCH_MAX at once, and nothing happens before the sound is unlocked. Unknown kinds are ignored.
+  touch(kind, x = null, z = null, strength = 0.6) {
+    if (!this.ready || this.muted) return false;
+    const k = TOUCH_ALIAS[kind] || kind;
+    const spec = TOUCH[k];
+    if (!spec) return false;
+    const c = this.ctx, t = c.currentTime;
+    if (!this.touchAt) { this.touchAt = {}; this.touchEnds = []; }
+    if (t < (this.touchAt[k] || 0)) return false;
+    this.touchEnds = this.touchEnds.filter((e) => e > t);
+    if (this.touchEnds.length >= TOUCH_MAX) return false;
+    let v = Math.max(0, Math.min(1, +strength || 0));
+    if (this.lx !== undefined && x !== null && z !== null) {
+      const d = Math.hypot(x - this.lx, z - this.lz) / (this.lspan * 0.6);
+      v *= 1 / (1 + d * d);
+    }
+    if (v < 0.04) return false;
+    this.touchAt[k] = t + spec.gap * (0.8 + Math.random() * 0.4);
+    this.touchEnds.push(t + spec.dur);
+    spec.play(this, t, v);
+    return true;
+  }
+
+  // a band of noise whose centre glides from f0 to f1 (squelch, splash, creak); v is the peak level
+  sweep(t, dur, f0, f1, q, v, buf = this.noise) {
+    const c = this.ctx;
+    const s = c.createBufferSource(); s.buffer = buf;
+    const fl = c.createBiquadFilter(); fl.type = 'bandpass'; fl.Q.value = q;
+    fl.frequency.setValueAtTime(f0, t); fl.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t + dur);
+    const g = c.createGain(); g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(Math.max(0.001, v), t + Math.min(0.04, dur / 4));
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    s.connect(fl).connect(g).connect(this.master);
+    s.start(t, Math.random()); s.stop(t + dur + 0.05);
+  }
+
+  // a cluster of tiny clicks: grains of gravel or crusted snow knocking together
+  crunch(t, n, spread, f, v) {
+    for (let i = 0; i < n; i++) this.burst(t + Math.random() * spread, 0.02 + Math.random() * 0.025, 'bandpass', f * (0.7 + Math.random() * 0.6), v * (0.5 + Math.random() * 0.5), 1.6, 0);
+  }
+
+  // a wooden creak: a slow buzzy tone dragged through a narrow band, the sound of fibres giving way
+  creak(t, dur, f, v) {
+    const c = this.ctx;
+    const o = c.createOscillator(); o.type = 'sawtooth';
+    o.frequency.setValueAtTime(f, t); o.frequency.linearRampToValueAtTime(f * (0.75 + Math.random() * 0.2), t + dur);
+    const lfo = c.createOscillator(); lfo.frequency.value = 9 + Math.random() * 6;
+    const lg = c.createGain(); lg.gain.value = f * 0.08; lfo.connect(lg).connect(o.frequency);
+    const bp = c.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = f * 4; bp.Q.value = 6;
+    const g = c.createGain(); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(Math.max(0.001, v), t + dur * 0.3);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(bp).connect(g).connect(this.master);
+    o.start(t); lfo.start(t); o.stop(t + dur + 0.05); lfo.stop(t + dur + 0.05);
+  }
+
+  // a few water drops landing after a splash
+  drops(t, n, v) {
+    const c = this.ctx;
+    for (let i = 0; i < n; i++) {
+      const at = t + 0.08 + Math.random() * 0.35, f = 700 + Math.random() * 900;
+      const o = c.createOscillator(); o.type = 'sine';
+      o.frequency.setValueAtTime(f, at); o.frequency.exponentialRampToValueAtTime(f * 1.8, at + 0.05);
+      const g = c.createGain(); g.gain.setValueAtTime(0.0001, at); g.gain.exponentialRampToValueAtTime(Math.max(0.001, v * (0.4 + Math.random() * 0.6)), at + 0.005);
+      g.gain.exponentialRampToValueAtTime(0.0001, at + 0.07);
+      o.connect(g).connect(this.master); o.start(at); o.stop(at + 0.09);
+    }
+  }
+
+  // a truck's air brakes letting go when it stops: a soft hiss, never a blast
+  airHiss(t, gain = 0.5) {
+    if (!this.ready) return;
+    this.burst(t, 0.9, 'highpass', 3200, 0.022 * (0.5 + gain), 0.7, 0);
+    this.burst(t + 0.05, 0.6, 'bandpass', 5200, 0.012 * (0.5 + gain), 1.2, 0);
+  }
+
+  // The part of a machine that sounds like that machine and no other (MACHINE_SOUND extra). Built with the voice, so
+  // it only exists while the engine runs. Returns { update(t, gain, rpm, work, move), stop(t) } or null.
+  extraLayer(type, pitch = 1) {
+    if (!type) return null;
+    const c = this.ctx, t0 = c.currentTime, A = this;
+    const g = c.createGain(); g.gain.value = 0; g.connect(this.master);
+    const srcs = [];
+    let last = -1, sloshT = t0 + 2;
+    const lvl = (v, tc = 0.2) => { if (Math.abs(v - last) > 0.0008) { last = v; g.gain.setTargetAtTime(v, c.currentTime, tc); } };
+    const noise = (buf, ftype, f, q) => {
+      const s = c.createBufferSource(); s.buffer = buf; s.loop = true;
+      const fl = c.createBiquadFilter(); fl.type = ftype; fl.frequency.value = f; fl.Q.value = q;
+      s.connect(fl).connect(g); s.start(t0, Math.random()); srcs.push(s); return fl;
+    };
+    const osc = (wave, f, ftype, ff, q) => {
+      const o = c.createOscillator(); o.type = wave; o.frequency.value = f;
+      const fl = c.createBiquadFilter(); fl.type = ftype; fl.frequency.value = ff; fl.Q.value = q;
+      o.connect(fl).connect(g); o.start(t0); srcs.push(o); return o;
+    };
+    let update;
+    if (type === 'drum') {
+      // the mixer's drum turning: a deep churning roll that swells once a turn, and now and then a slosh of concrete
+      noise(this.brown, 'bandpass', 150, 1.1);
+      const lfo = c.createOscillator(); lfo.frequency.value = 0.55;
+      const lg = c.createGain(); lg.gain.value = 0;
+      lfo.connect(lg).connect(g.gain); lfo.start(t0); srcs.push(lfo);
+      update = (t, gain) => {
+        lvl(gain * 0.07, 0.5); lg.gain.setTargetAtTime(gain * 0.035, t, 0.5);
+        if (t > sloshT) { sloshT = t + 1.6 + Math.random() * 1.6; A.sweep(t, 0.6, 500, 220, 1.4, 0.02 * gain * 2, A.brown); }
+      };
+    } else if (type === 'vibe') {
+      // the roller's vibrating drum: a low, even hum under the engine while it rolls
+      osc('sawtooth', 31 * pitch, 'lowpass', 150, 0.8);
+      osc('square', 62 * pitch, 'lowpass', 220, 0.6);
+      update = (t, gain, r, work, move) => lvl(gain * 0.09 * Math.min(1, move * 2.5));
+    } else if (type === 'pump') {
+      // the water truck's pump: a smooth whir with a little rushing water in it, while it sprays
+      const o = osc('triangle', 290 * pitch, 'lowpass', 900, 0.7);
+      noise(this.noise, 'bandpass', 1500, 1.2);
+      update = (t, gain, r, work) => { lvl(gain * 0.03 * work); o.frequency.setTargetAtTime((260 + 90 * work) * pitch, t, 0.3); };
+    } else if (type === 'saw') {
+      // the feller's saw head: a spinning disc saw's hum that rises as it bites, kept soft
+      const o = osc('sawtooth', 110 * pitch, 'bandpass', 1300, 4);
+      const o2 = osc('sawtooth', 112.5 * pitch, 'bandpass', 1300, 4);
+      update = (t, gain, r, work) => { lvl(gain * 0.018 * work); o.frequency.setTargetAtTime((100 + 50 * work) * pitch, t, 0.3); o2.frequency.setTargetAtTime((102 + 51 * work) * pitch, t, 0.3); };
+    } else if (type === 'blade') {
+      // a steel blade riding on the ground (grader, snowplow): a gritty scrape while it works and moves
+      noise(this.noise, 'bandpass', 1700, 0.9);
+      noise(this.brown, 'lowpass', 400, 0.7);
+      update = (t, gain, r, work, move) => lvl(gain * 0.045 * work * Math.min(1, 0.25 + move * 1.5));
+    } else if (type === 'gas') {
+      // the pickup: a petrol engine is smoother than a diesel; a faint even purr on top in place of injector clatter
+      osc('sawtooth', 88 * pitch, 'lowpass', 340, 0.7);
+      update = (t, gain, r) => lvl(gain * (0.03 + 0.02 * r));
+    } else return null;
+    return {
+      update,
+      stop(t) {
+        g.gain.cancelScheduledValues(t); g.gain.setValueAtTime(g.gain.value, t); g.gain.linearRampToValueAtTime(0, t + 1.2);
+        for (const s of srcs) { try { s.stop(t + 1.3); } catch (e) { /* already stopped */ } }
+        setTimeout(() => { try { g.disconnect(); } catch (e) { /* ignore */ } }, 1600);
+      },
+    };
+  }
+
   // ---------- the rest of the fleet ----------
   // A small, quiet diesel voice for one of the other machines: the same recorded-in-code six-cylinder loop as the
   // excavator, played at its own pitch, plus a soft hydraulic/load note, a travel rumble (track clank for crawlers)
@@ -566,11 +716,15 @@ export class Audio {
   // machines cost nothing. Levels sit well under the excavator's engine and everything goes through the limiter.
   //   kind: 'diesel' (wheeled), 'tracks' (crawler: clanks when moving), 'small' (light and buzzy), 'big' (deep)
   //   returns { setEngine(rpm0to1, running), start(), stop(), setWork(v), setMove(v), beepReverse(on), rev(), horn() }
-  machineVoice({ pitch = 1, gain = 0.5, kind = 'diesel' } = {}) {
+  // id: the machine's kind (recipe name, e.g. 'bulldozer'); picks its own sound set from MACHINE_SOUND below. Without it
+  // the voice is guessed from the recipe's voice numbers, and failing that it is the plain shared diesel.
+  machineVoice({ pitch = 1, gain = 0.5, kind = 'diesel', id = null } = {}) {
     const A = this;
     gain = Math.max(0, Math.min(1, gain));
-    const lpBase = kind === 'big' ? 300 : kind === 'small' ? 560 : 400;
-    const st = { n: null, want: false, rpm: 0, running: false, work: 0, move: 0, back: false, beepT: 0, clankT: 0, revT: -9, last: [-1, -1, -1, -1] };
+    id = id || VOICE_GUESS[`${kind}:${pitch}:${gain}`] || null;
+    const P = Object.assign({}, MACHINE_SOUND_BASE, (id && MACHINE_SOUND[id]) || {});
+    const lpBase = (kind === 'big' ? 300 : kind === 'small' ? 560 : 400) * P.lp;
+    const st = { n: null, want: false, rpm: 0, running: false, work: 0, move: 0, back: false, beepT: 0, clankT: 0, revT: -9, last: [-1, -1, -1, -1], hissT: -9, moved: 0, slosh: 0 };
     const now = () => A.ctx.currentTime;
     const set = (p, v, tc) => p.setTargetAtTime(v, now(), tc);
     const build = () => {
@@ -585,8 +739,17 @@ export class Audio {
       body.connect(lp).connect(out);
       const clat = c.createBufferSource(); clat.buffer = clatBuf; clat.loop = true;
       const chp = c.createBiquadFilter(); chp.type = 'highpass'; chp.frequency.value = 1000;
-      const cg = c.createGain(); cg.gain.value = 0.12;
+      const cg = c.createGain(); cg.gain.value = 0.12 * P.clat;
       clat.connect(chp).connect(cg).connect(out);
+      // the machine's own part (MACHINE_SOUND extra): a turning mixer drum, a roller's vibrating drum, a water pump,
+      // a saw head or a blade on the ground; and a faint turbo on the big ones
+      const x = A.extraLayer(P.extra, pitch);
+      let tg = null, turbo = null;
+      if (P.turbo) {
+        turbo = c.createOscillator(); turbo.type = 'sine'; turbo.frequency.value = 2100 * P.turbo;
+        tg = c.createGain(); tg.gain.value = 0;
+        turbo.connect(tg).connect(out);
+      }
       // hydraulic pump / load note
       const whine = c.createOscillator(); whine.type = 'sawtooth'; whine.frequency.value = 140 * pitch;
       const wbp = c.createBiquadFilter(); wbp.type = 'bandpass'; wbp.frequency.value = 560 * pitch; wbp.Q.value = 2.2;
@@ -599,6 +762,7 @@ export class Audio {
       rum.connect(rlp).connect(rg).connect(A.master);
       const off = Math.random() * 2;
       body.start(t, off); clat.start(t, off); whine.start(t); rum.start(t, Math.random());
+      if (turbo) turbo.start(t);
       // crank, catch and settle (a quick version of the big engine's start)
       for (const r of [body.playbackRate, clat.playbackRate]) {
         r.setValueAtTime(0.3 * pitch, t);
@@ -610,7 +774,7 @@ export class Audio {
       out.gain.linearRampToValueAtTime(gain * 0.12, t + 0.4);
       out.gain.linearRampToValueAtTime(gain * 0.42, t + 0.9);
       out.gain.linearRampToValueAtTime(gain * 0.26, t + 1.6);
-      st.n = { out, body, clat, lp, whine, wbp, wg, rum, rg, settle: t + 1.7 };
+      st.n = { out, body, clat, lp, whine, wbp, wg, rum, rg, x, turbo, tg, settle: t + 1.7 };
       st.last.fill(-1);
       return true;
     };
@@ -630,7 +794,8 @@ export class Audio {
           r.linearRampToValueAtTime(0.5 * pitch, t + 0.6); r.linearRampToValueAtTime(0.18 * pitch, t + 1.4);
         }
         for (const g of [n.out.gain, n.wg.gain, n.rg.gain]) { g.cancelScheduledValues(t); g.setValueAtTime(g.value, t); g.linearRampToValueAtTime(0, t + 1.4); }
-        for (const s of [n.body, n.clat, n.whine, n.rum]) { try { s.stop(t + 1.6); } catch (e) { /* already stopped */ } }
+        for (const s of [n.body, n.clat, n.whine, n.rum, n.turbo]) { if (s) try { s.stop(t + 1.6); } catch (e) { /* already stopped */ } }
+        if (n.x) n.x.stop(t);
         setTimeout(() => { try { n.out.disconnect(); n.wg.disconnect(); n.rg.disconnect(); } catch (e) { /* ignore */ } }, 1900);
       },
       setEngine(rpm, running) {
@@ -649,7 +814,8 @@ export class Audio {
         if (Math.abs(rate - L[0]) > 0.01) { L[0] = rate; set(n.body.playbackRate, rate, 0.35); set(n.clat.playbackRate, rate, 0.35); set(n.whine.frequency, 140 * rate, 0.3); }
         if (Math.abs(g - L[1]) > 0.004) { L[1] = g; set(n.out.gain, g, 0.25); }
         const f = lpBase + r * 500 + st.work * 300;
-        if (Math.abs(f - L[2]) > 8) { L[2] = f; set(n.lp.frequency, f, 0.25); }
+        if (Math.abs(f - L[2]) > 8) { L[2] = f; set(n.lp.frequency, f, 0.25); if (n.tg) set(n.tg.gain, gain * 0.004 * r * r, 0.4); }
+        if (n.x) n.x.update(t, gain, r, st.work, st.move);
       },
       setWork(v) {
         v = Math.max(0, Math.min(1, v || 0));
@@ -666,14 +832,17 @@ export class Audio {
         if (Math.abs(v - st.move) > 0.02) { st.move = v; set(n.rg.gain, v * 0.09 * gain * 2, 0.2); }
         const t = now();
         if (kind === 'tracks' && v > 0.05 && t > st.clankT) {
-          st.clankT = t + 0.16 / v;
-          A.metal(t, 0.012 * v * gain * 2, 0.9 + Math.random() * 0.25, 0.06);
+          st.clankT = t + 0.16 * P.clank / v;
+          A.metal(t, 0.012 * v * gain * 2, (0.9 + Math.random() * 0.25) / P.clank, 0.06);
         }
-        if (st.back && t > st.beepT) { st.beepT = t + 1.0; A.beep(t, 0.017 * gain * 2); }
+        // air brakes: a soft hiss when a truck comes to a stop after a real drive
+        if (v > 0.25) st.moved = t;
+        if (P.air && v < 0.03 && t - st.moved < 1.2 && t > st.hissT) { st.hissT = t + 6; A.airHiss(t, gain); }
+        if (st.back && P.beeper && t > st.beepT) { st.beepT = t + 1.0; A.beep(t, 0.017 * gain * 2); }
       },
       beepReverse(on) {
         st.back = !!on;
-        if (!on || !A.ready || !st.n) return;
+        if (!on || !P.beeper || !A.ready || !st.n) return;
         const t = now();
         if (t > st.beepT) { st.beepT = t + 1.0; A.beep(t, 0.017 * gain * 2); }
       },
@@ -759,3 +928,73 @@ export class Audio {
     return api;
   }
 }
+
+// ---------- row 68: each machine's own sound ----------
+// Every machine has its own character on top of the shared diesel loop: lp (engine brightness), clat (injector
+// clatter), clank (track clank spacing for crawlers: >1 slower and deeper), turbo (a faint whistle on the big ones),
+// air (air brakes hiss when it stops), beeper (reverse beeper, only where the real machine has one) and extra (its own
+// working part, Audio.extraLayer). The excavator and the tower crane have their own voices (setEngine, craneVoice).
+const MACHINE_SOUND_BASE = { lp: 1, clat: 1, clank: 1, turbo: 0, air: false, beeper: true, extra: null };
+const MACHINE_SOUND = {
+  bulldozer:   { lp: 0.85, clat: 0.8, clank: 1.35 },                         // deep, slow heavy track clank
+  backhoe:     { lp: 1.15, clat: 1.3 },                                      // a bright, clattery farm-style diesel
+  wheelloader: { lp: 0.95, clat: 0.9, turbo: 1 },                          // big diesel with a turbo
+  skidsteer:   { lp: 1.3, clat: 1.6 },                                       // small and buzzy
+  dumptruck:   { lp: 0.9, clat: 0.7, turbo: 0.85, air: true },             // big truck: turbo and air brakes
+  mixer:       { lp: 0.95, clat: 0.8, air: true, extra: 'drum' },           // the drum always turning
+  roller:      { lp: 1.05, clat: 1.1, extra: 'vibe' },                      // vibrating drum hum while it rolls
+  grader:      { lp: 1.0, clat: 1.0, extra: 'blade' },                      // blade scraping while it grades
+  flatbed:     { lp: 0.9, clat: 0.75, air: true },                          // road truck with air brakes
+  logtruck:    { lp: 0.85, clat: 0.7, turbo: 0.8, air: true },              // heavy road truck
+  pickup:      { lp: 1.35, clat: 0, beeper: false, extra: 'gas' },          // petrol engine, no beeper
+  watertruck:  { lp: 0.95, clat: 0.85, air: true, extra: 'pump' },          // pump whir while it sprays
+  snowplow:    { lp: 0.88, clat: 0.75, air: true, extra: 'blade' },         // plow blade on the snow
+  rockbreaker: { lp: 1.05, clat: 1.1, clank: 0.85 },                        // lighter crawler; hammer is hammerTap
+  feller:      { lp: 1.0, clat: 0.9, clank: 1.1, extra: 'saw' },            // saw head hum while felling
+};
+// Until each machine passes its kind as id, it is known by its recipe's voice numbers (machines/*.js). grader and
+// watertruck share numbers; the grader wins until the id arrives.
+const VOICE_GUESS = {
+  'diesel:1.05:0.45': 'backhoe', 'tracks:0.78:0.55': 'bulldozer', 'big:0.72:0.5': 'dumptruck', 'diesel:0.84:0.45': 'flatbed',
+  'diesel:0.95:0.45': 'grader', 'big:0.8:0.48': 'logtruck', 'diesel:0.9:0.45': 'mixer', 'diesel:1.18:0.32': 'pickup',
+  'tracks:1.12:0.45': 'rockbreaker', 'diesel:1.1:0.4': 'roller', 'small:1.35:0.4': 'skidsteer', 'big:0.86:0.48': 'snowplow',
+  'big:0.85:0.5': 'wheelloader', 'tracks:1:0.46': 'feller',
+};
+
+// ---------- row 69: what each material sounds like when worked ----------
+// gap: least seconds between two of the same kind; dur: how long one lasts (for the TOUCH_MAX count). Levels are
+// small: these sit under the engines, and the limiter keeps the sum gentle.
+const TOUCH_MAX = 6;
+const TOUCH_ALIAS = { dirt: 'soil', earth: 'soil', grass: 'soil', redrock: 'rock', stone: 'rock', boulder: 'rock', splash: 'water', wood: 'chips', branch: 'chips' };
+const TOUCH = {
+  // sand: a soft dry hiss as it slides
+  sand: { gap: 0.14, dur: 0.45, play: (A, t, v) => { A.sweep(t, 0.4 + v * 0.2, 3200, 1800, 0.8, 0.035 * v); } },
+  // soil: a duller, lower hiss with a little body
+  soil: { gap: 0.16, dur: 0.4, play: (A, t, v) => { A.sweep(t, 0.35, 1300, 700, 0.9, 0.04 * v); A.burst(t, 0.12, 'lowpass', 300, 0.03 * v, 0.7, 0); } },
+  // gravel: many small stones knocking together
+  gravel: { gap: 0.18, dur: 0.35, play: (A, t, v) => { A.crunch(t, 6 + Math.round(v * 6), 0.25, 2400, 0.03 * v); A.burst(t, 0.2, 'lowpass', 500, 0.02 * v, 0.7, 0); } },
+  // rock: a sharp crack with a low knock under it, kept muffled
+  rock: { gap: 0.35, dur: 0.5, play: (A, t, v) => { A.burst(t, 0.06, 'highpass', 1800, 0.05 * v, 0.7, 0); A.thump(t, 0.12 * v, 90); A.crunch(t + 0.05, 4, 0.2, 1500, 0.02 * v); } },
+  // clay: a thick, sticky squelch that falls in pitch
+  clay: { gap: 0.3, dur: 0.4, play: (A, t, v) => { A.sweep(t, 0.32, 650, 180, 5, 0.06 * v, A.brown); A.thump(t, 0.05 * v, 70); } },
+  // mud: a wetter squelch with a bubble or two
+  mud: { gap: 0.28, dur: 0.5, play: (A, t, v) => { A.sweep(t, 0.38, 800, 220, 4, 0.055 * v, A.brown); A.drops(t + 0.1, 2, 0.012 * v); } },
+  // snow: a soft crusty crunch, lower and duller than gravel
+  snow: { gap: 0.2, dur: 0.35, play: (A, t, v) => { A.crunch(t, 5 + Math.round(v * 4), 0.22, 1500, 0.025 * v); A.sweep(t, 0.25, 2200, 1200, 0.8, 0.015 * v); } },
+  // water: a splash, then a few drops
+  water: { gap: 0.3, dur: 0.6, play: (A, t, v) => { A.sweep(t, 0.35, 900, 2600, 0.9, 0.05 * v); A.drops(t, 2 + Math.round(v * 4), 0.02 * v); } },
+  // a tree under load: one long creak of wood
+  tree: { gap: 1.2, dur: 1.2, play: (A, t, v) => { A.creak(t, 0.9 + Math.random() * 0.5, 70 + Math.random() * 30, 0.03 * v); } },
+  // a tree coming down: creak, the rush of branches, a heavy soft thud and a little crackle
+  treefall: { gap: 2.5, dur: 2.6, play: (A, t, v) => {
+    A.creak(t, 1.0, 60, 0.035 * v);
+    A.sweep(t + 0.7, 1.1, 600, 2600, 0.6, 0.04 * v);
+    A.thump(t + 1.75, 0.22 * v, 55);
+    A.burst(t + 1.75, 0.4, 'lowpass', 450, 0.06 * v, 0.7, 0);
+    A.crunch(t + 1.8, 7, 0.5, 2800, 0.015 * v);
+  } },
+  // a log set down or rolled: a hollow wooden thud
+  log: { gap: 0.3, dur: 0.45, play: (A, t, v) => { A.thump(t, 0.15 * v, 105); A.sweep(t, 0.18, 420, 260, 3, 0.04 * v, A.brown); A.burst(t, 0.04, 'bandpass', 1800, 0.015 * v, 2, 0); } },
+  // wood chips, sawdust or a branch snapping off
+  chips: { gap: 0.2, dur: 0.3, play: (A, t, v) => { A.crunch(t, 4 + Math.round(v * 4), 0.15, 3200, 0.02 * v); } },
+};
