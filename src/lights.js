@@ -319,10 +319,14 @@ function growLens(m, n) {
   return g;
 }
 const _m = new THREE.Matrix4();
-// is o drawn (it and every parent visible) in this scene
+// is o drawn (it and every parent visible) in this scene; each answer is kept for the frame on the object itself
+// (_lampF, _lampV), so the lamps of one machine walk up their shared parents once
+let STAMP = 0;
 function shown(o, scene) {
-  while (o) { if (!o.visible) return false; if (o === scene) return true; o = o.parent; }
-  return false;
+  if (o._lampF === STAMP) return o._lampV;
+  const v = o === scene ? true : !o.visible || !o.parent ? false : shown(o.parent, scene);
+  o._lampF = STAMP; o._lampV = v;
+  return v;
 }
 function putLens(mesh, i, e, L) {
   const a = mesh.instanceMatrix.array, c = mesh.instanceColor.array, o = i * 16, sx = L.flip ? -L.sx : L.sx, sz = L.flip ? -L.sz : L.sz;
@@ -338,10 +342,13 @@ function drawLamps(scene) {
   if (!B) BATCH.set(scene, (B = makeBatch(scene)));
   for (const m of [B.round, B.flat, B.glow]) if (m.parent !== scene) scene.add(m);
   let nr = 0, nf = 0, ng = 0;
+  STAMP++;
   for (const V of ALL_VL) {
-    let top = V.host.root; while (top.parent) top = top.parent;
-    if (top !== scene) { if (top.isScene) ALL_VL.delete(V); continue; }   // a scene that is gone (a test's)
-    if (!V.host.root.visible) continue;
+    if (!shown(V.host.root, scene)) {
+      let top = V.host.root; while (top.parent) top = top.parent;
+      if (top.isScene && top !== scene) ALL_VL.delete(V);   // a scene that is gone (a test's)
+      continue;
+    }
     for (const L of V.lamps) {
       if (!shown(L.m, scene)) continue;
       const e = L.m.matrixWorld.elements;
@@ -356,7 +363,7 @@ function drawLamps(scene) {
       }
       const P = B.glow.geometry.attributes.aPos.array, Cc = B.glow.geometry.attributes.aCol.array, o = ng * 4, x = L.ox, y = L.oy, z = L.oz;
       P[o] = e[0] * x + e[4] * y + e[8] * z + e[12]; P[o + 1] = e[1] * x + e[5] * y + e[9] * z + e[13]; P[o + 2] = e[2] * x + e[6] * y + e[10] * z + e[14];
-      P[o + 3] = L.size * Math.hypot(e[0], e[1], e[2]);
+      P[o + 3] = L.size * Math.sqrt(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]);
       Cc[o] = L.gcol.r; Cc[o + 1] = L.gcol.g; Cc[o + 2] = L.gcol.b; Cc[o + 3] = L.op;
       ng++;
     }
