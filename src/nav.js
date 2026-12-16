@@ -4,6 +4,7 @@
 // so a planned route replays on the sand the way it was planned.
 import { feet, obstacleDiscs } from './contact.js';
 import { moverOf } from './ground.js';
+import { onFresh, freshCells } from './machines/pump.js';   // (row 48) concrete still setting
 
 const STEP = 0.7, SUB = 4, CELL = 0.45, NH = 32, MAX_EXP = 7000, TAKEN_EXP = 1500;
 const TAU = Math.PI * 2;
@@ -46,6 +47,9 @@ let seen = null, seenSize = 0, stamp = 1;
 // heap), from the world lane's terrain query; and the spots this machine got itself stuck on lately (noGo, marked by
 // the foreman's stuck watch). hardGround(m) -> (x, z) => true where it may not go, or null with nothing to ask.
 export const CLIFF_W = 0.9, CLIFF_T = 1.15;
+// (row 71) soaked ground a machine stalls on before it gets that steep: the steepest rise over run it still climbs, by
+// the ground's state (ground.js feelOf), wheels then tracks, from the play lane's grip numbers (ride.js Heft BOG)
+export const WET_CLIMB = { slick: [0.17, 0.2], mud: [0.4, 0.5], soupy: [0.55, 0.68], slush: [0.55, 0.68] };
 export function noGoAt(m, x, z) {
   const L = m._noGo;
   if (!L || !L.length) return false;
@@ -55,18 +59,23 @@ export function noGoAt(m, x, z) {
 export function hardGround(m) {
   const s = m.sand, G = s && s.ground;
   const ask = G && typeof G.at === 'function';
-  if (!ask && !(m._noGo && m._noGo.length)) return null;
+  // (row 48, Eddie: "fresh pour is no-drive for every machine until it sets") a pour still setting, the mixer's own
+  // included; asked fresh each time (it sets as the plan goes on), and nothing at all while nothing is setting
+  const wet = freshCells().length > 0;
+  if (!ask && !wet && !(m._noGo && m._noGo.length)) return null;
   const mv = ask ? moverOf(m) : null, cliff = mv && mv.tracked ? CLIFF_T : CLIFF_W;
   const g = {}, memo = new Map();
   return (x, z) => {
     if (noGoAt(m, x, z)) return true;
+    if (wet && onFresh(x, z, 0.3)) return true;
     if (!ask) return false;
     // half-metre squares, asked once a plan (the ground does not change in the few frames a plan takes)
     const i = Math.floor(x * 2) + 32768, j = Math.floor(z * 2) + 32768, key = i * 65536 + j;
     let v = memo.get(key);
     if (v === undefined) {
       G.at((i - 32768) / 2 + 0.25, (j - 32768) / 2 + 0.25, g);
-      v = g.on !== false && (g.obstacle === 2 || g.slope > cliff);
+      const wc = WET_CLIMB[g.state];
+      v = g.on !== false && (g.obstacle === 2 || g.slope > cliff || (wc !== undefined && g.slope > wc[mv.tracked ? 1 : 0]));
       memo.set(key, v);
     }
     return v;
