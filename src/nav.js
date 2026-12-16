@@ -47,6 +47,9 @@ let seen = null, seenSize = 0, stamp = 1;
 // heap), from the world lane's terrain query; and the spots this machine got itself stuck on lately (noGo, marked by
 // the foreman's stuck watch). hardGround(m) -> (x, z) => true where it may not go, or null with nothing to ask.
 export const CLIFF_W = 0.9, CLIFF_T = 1.15;
+// (row 71) soaked ground a machine stalls on before it gets that steep: the steepest rise over run it still climbs, by
+// the ground's state (ground.js feelOf), wheels then tracks, from the play lane's grip numbers (ride.js Heft BOG)
+export const WET_CLIMB = { slick: [0.17, 0.2], mud: [0.4, 0.5], soupy: [0.55, 0.68], slush: [0.55, 0.68] };
 export function noGoAt(m, x, z) {
   const L = m._noGo;
   if (!L || !L.length) return false;
@@ -71,7 +74,8 @@ export function hardGround(m) {
     let v = memo.get(key);
     if (v === undefined) {
       G.at((i - 32768) / 2 + 0.25, (j - 32768) / 2 + 0.25, g);
-      v = g.on !== false && (g.obstacle === 2 || g.slope > cliff);
+      const wc = WET_CLIMB[g.state];
+      v = g.on !== false && (g.obstacle === 2 || g.slope > cliff || (wc !== undefined && g.slope > wc[mv.tracked ? 1 : 0]));
       memo.set(key, v);
     }
     return v;

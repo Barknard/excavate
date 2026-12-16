@@ -114,7 +114,7 @@ export class PickupTruck extends Machine {
     offRoadBody(b, roofY);   // flares, rock sliders, snorkel, the spare wheel in the bed
     b.build(root);
     winchParts(root);   // the drum that turns, the hook on its fairlead (winch.js)
-    lightBarMarker(root, [0, roofY + 0.065, 0.1], 1.42, 8);
+    lightBarMarker(root, [0, roofY + 0.065, 0.1], 1.42, 6);   // (6 strobe sections, row 72)
     marker(root, 'exhaustAt', -0.52, 0.42, -2.06);
     lampMarker(root, 0, l0); lampMarker(root, 1, l1);
     tailMarkers(root, { x: 0.74, y: 0.955, z: -1.98, w: 0.1, h: 0.13, rx: 0.74, ry: 0.83, rw: 0.1, rh: 0.08 });   // brake above, reverse below

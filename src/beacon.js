@@ -353,41 +353,59 @@ export class Beacon {
   }
 }
 
-// ---------- the site manager's light bar (row 50) ----------
-// A full-width amber bar across the pickup's roof in place of the round beacon: N amber lens segments under a clear
-// cover, dark end caps. Two bright spots sweep out from the middle to both ends and back on a smooth cosine curve
-// over a soft base glow (2.4 s round trip, so each segment brightens about once a second at most: well under the
-// 3-a-second photosensitive limit, and no hard on/off). It casts real amber light all round (a lamp of lights.js), on
-// its own roof and bed, the ground and anything near, but not under its own body (the occ footprint).
+// ---------- the site manager's light bar (rows 50, 72) ----------
+// A full-width amber bar across the pickup's roof in place of the round beacon: N amber lens sections (6 on the pickup)
+// under a clear cover, dark end caps. Each section is its own strobe and fires on its own random beat (row 72, Eddie:
+// "a random strobe in 6 sections ... realistic light effects"): a single or double flash, each a sharp rise and a quick
+// fade (no square on/off), then a random rest. The lens glows hot near-white at the peak of a flash and keeps a dim lit
+// amber between; a soft glow blooms over each section while it flashes; the amber light the bar throws on its own roof,
+// the ground, trees and machines nearby (a lamp of lights.js) brightens and leans toward the sections that are flashing,
+// smoothed, so the big lit areas only swell and ease and never strobe.
+// Photosensitive safety (hard rule, toddlers): a section flashes at most 2 times in any second (a burst of 1 or 2 flashes
+// 0.13 s apart, then at least 1 s of rest), the flashing areas are only the small lenses and their glows, and the light
+// on the scene is smoothed (it cannot change faster than a gentle swell).
 // Never through solid things: the glows use the same occlusion probe as the beacon; the lenses and cover are ordinary
-// depth-tested meshes (the cover writes no depth, the lenses do). Cheap: the segments are one instanced mesh with a
-// colour each (one draw), the base and caps one mesh, the cover one, two glow sprites.
+// depth-tested meshes. Cheap: the sections are one instanced mesh with a colour each (one draw), the base and caps one
+// mesh, the cover one, and the glows ride the shared lamp glow batch of lights.js (no draw of their own). Its own dice (not Math.random: the game's
+// seeded dice stay as they were) and no allocation per frame.
 // API as Beacon: new LightBar({ dotTexture, width, n, occ }), group, update(dt, time, on) -> lit or fading
-const BAR_PERIOD = 2.4;
-let BS = null;
+const BAR_GAP = 0.13, BAR_REST = [1.0, 2.2], BAR_RISE = 0.025, BAR_FADE = 0.07;
+let BS = null, BAR_SEED = 0x2f6b1d;
 function barShared() {
   if (BS) return BS;
   BS = { seg: new THREE.BoxGeometry(1, 1, 1) };
   return BS;
 }
+// a small dice of its own (mulberry32)
+function barDice(seed) {
+  let a = seed >>> 0;
+  return () => { a = (a + 0x6d2b79f5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
 export class LightBar {
-  constructor({ dotTexture, width = 1.4, n = 8, occ = null } = {}) {
+  constructor({ dotTexture, width = 1.4, n = 6, occ = null } = {}) {
     const bs = barShared();
     this.n = n; this.width = width;
     const tick = (Math.random() * 3) | 0;   // (drawn first, as a beacon's: see Beacon)
-    this.level = 0; this.phase = Math.random(); this.lit = true;
+    this.level = 0; this.lit = true;
+    this.dice = barDice(BAR_SEED = (BAR_SEED * 1103515245 + 12345) >>> 0);
+    // each section: time to its next flash, flashes left in this burst, time since its last flash began, how bright now
+    this.next = new Float32Array(n); this.left = new Uint8Array(n); this.since = new Float32Array(n).fill(9); this.flash = new Float32Array(n);
+    this.flashes = new Uint32Array(n);   // (counted, for the checks)
+    for (let k = 0; k < n; k++) this.next[k] = this.dice() * 1.2;
+    this.glowAll = 0; this.glowX = 0;
     const g = this.group = new THREE.Group();
     const sw = width / n;
-    // the lens segments: one instanced mesh, a colour per segment
+    // the lens sections: one instanced mesh, a colour per section
     this.segMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
     this.segs = new THREE.InstancedMesh(bs.seg, this.segMat, n);
-    const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(sw * 0.84, 0.07, 0.17), p = new THREE.Vector3();
-    for (let k = 0; k < n; k++) { p.set(-width / 2 + sw * (k + 0.5), 0.045, 0); m4.compose(p, q, sc); this.segs.setMatrixAt(k, m4); this.segs.setColorAt(k, new THREE.Color(0.45, 0.28, 0.08)); }
+    const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(sw * 0.86, 0.07, 0.17), p = new THREE.Vector3();
+    for (let k = 0; k < n; k++) { p.set(-width / 2 + sw * (k + 0.5), 0.045, 0); m4.compose(p, q, sc); this.segs.setMatrixAt(k, m4); this.segs.setColorAt(k, new THREE.Color(0.3, 0.1, 0.015)); }
     this.segs.frustumCulled = false;
     g.add(this.segs);
-    // the dark base and end caps under and round the lenses (one merged mesh)
+    // the dark base and end caps under and round the lenses, and a thin dark divider between sections (one merged mesh)
     const parts = [{ geo: new THREE.BoxGeometry(width + 0.04, 0.025, 0.22), matrix: at(0, 0.0125, 0), color: 0x2a2d31 }];
     for (const sx of [-1, 1]) parts.push({ geo: new THREE.BoxGeometry(0.05, 0.1, 0.22), matrix: at(sx * (width / 2 + 0.03), 0.05, 0), color: 0x2a2d31 });
+    for (let k = 1; k < n; k++) parts.push({ geo: new THREE.BoxGeometry(sw * 0.1, 0.075, 0.18), matrix: at(-width / 2 + sw * k, 0.047, 0), color: 0x2a2d31 });
     const base = new THREE.Mesh(mergeColored(parts), toon(0xffffff, { vertexColors: true }));
     base.castShadow = true;
     g.add(base);
@@ -396,15 +414,12 @@ export class LightBar {
     const cover = new THREE.Mesh(bs.seg, this.coverMat);
     cover.scale.set(width + 0.02, 0.09, 0.21); cover.position.y = 0.05; cover.renderOrder = 2;
     g.add(cover);
-    // the two sweeping glows
-    this.glows = [0, 1].map(() => {
-      const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: dotTexture || null, color: 0xffa531, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending }));
-      sp.scale.setScalar(0.42); sp.position.y = 0.06; sp.renderOrder = 4; sp.visible = false;
-      g.add(sp);
-      return sp;
-    });
+    // the glows: a soft bloom over each section while it flashes, drawn with every other lamp glow in the one shared
+    // batch of lights.js (VehicleLights adds these records to its own): no draw of its own
+    this.glows = [];
+    for (let k = 0; k < n; k++) this.glows.push({ m: g, lens: false, gcol: new THREE.Color(0xffb347), op: 0, ox: -width / 2 + sw * (k + 0.5), oy: 0.13, oz: 0.04, size: 0.58 });   // (above the cover: not hidden in its own lens)
     this.probe = new Probe(g, 0.06, tick);   // the visibility probe, as the beacon's
-    // the light it casts (lights.js): amber all round from the middle of the bar
+    // the light it casts (lights.js): amber all round from the bar, leaning toward the sections that flash
     this.lamp = addLamp({ obj: g, at: [0, 0.06, 0], color: 0xff8f2a, power: 1.1, kind: 'bar', reach: 6.5, spill: 1, occ });
   }
   update(dt, time, on = 1) {
@@ -413,30 +428,42 @@ export class LightBar {
     const L = this.level, n = this.n, c = _barC;
     if (L < 0.003 && on <= 0) {
       if (this.lit) {
-        this.lit = false; this.level = 0; this.lamp.i = 0;
-        c.setRGB(0.45, 0.28, 0.08);
-        for (let k = 0; k < n; k++) this.segs.setColorAt(k, c);
+        this.lit = false; this.level = 0; this.lamp.i = 0; this.glowAll = 0;
+        c.setRGB(0.3, 0.1, 0.015);
+        for (let k = 0; k < n; k++) { this.segs.setColorAt(k, c); this.flash[k] = 0; this.since[k] = 9; this.glows[k].op = 0; }
         this.segs.instanceColor.needsUpdate = true;
-        for (const sp of this.glows) sp.visible = false;
         this.probe.off();
       }
       return false;
     }
     this.lit = true;
     const seen = this.probe.look(dt);
-    this.phase = (this.phase + dt / BAR_PERIOD) % 1;
-    const half = (n - 1) / 2, d = half * (0.5 - 0.5 * Math.cos(this.phase * TAU));
+    const sw = this.width / n, dark = 1 + 0.4 * LAMPS.dark;
+    let sum = 0, mx = 0;
     for (let k = 0; k < n; k++) {
-      const u = Math.abs(k - half) - d, b = Math.exp(-u * u / 0.7), v = L * (0.25 + 0.75 * b);
-      c.setRGB(Math.min(1, 0.45 + 0.55 * v), 0.27 + 0.38 * v + 0.12 * v * b, 0.07 + 0.08 * v * b);
+      // the beat: a flash starts when its wait runs out (only while powered up), then the next in the burst or a rest
+      if (on > 0.5 && (this.next[k] -= dt) <= 0) {
+        this.since[k] = 0; this.flashes[k]++;
+        if (this.left[k] > 0) this.left[k]--;
+        else this.left[k] = this.dice() < 0.5 ? 1 : 0;   // (a double flash: one more after this)
+        this.next[k] = this.left[k] > 0 ? BAR_GAP : BAR_REST[0] + this.dice() * (BAR_REST[1] - BAR_REST[0]);
+      }
+      const t = this.since[k] += dt;
+      const f = t < BAR_RISE ? t / BAR_RISE : Math.exp(-(t - BAR_RISE) / BAR_FADE);
+      this.flash[k] = f;
+      const v = L * f;   // (the lens keeps a dim lit amber between flashes, hot near-white at a flash's peak)
+      c.setRGB(Math.min(1, 0.3 + 0.15 * L + 0.6 * v), Math.min(1, 0.1 + 0.05 * L + 0.45 * v), 0.015 + 0.2 * v * v);
       this.segs.setColorAt(k, c);
+      this.glows[k].op = v > 0.02 ? Math.min(1, v * 0.85 * seen * dark) : 0;
+      sum += f; mx += f * (-this.width / 2 + sw * (k + 0.5));
     }
     this.segs.instanceColor.needsUpdate = true;
-    const sw = this.width / n;
-    this.glows[0].position.x = -d * sw; this.glows[1].position.x = d * sw;
-    const op = L * 0.5 * seen * (1 + 0.4 * LAMPS.dark);
-    for (const sp of this.glows) { sp.visible = op > 0.01; sp.material.opacity = op; }
-    this.lamp.i = L;
+    // the light on the scene: a smoothed share of the flashing (it swells and eases, it does not strobe), from where it is
+    const a = Math.min(1, dt * 5);
+    this.glowAll += (Math.min(1, sum / 2) - this.glowAll) * a;
+    if (sum > 0.05) this.glowX += (mx / sum - this.glowX) * a;
+    this.lamp.at.x = this.glowX;
+    this.lamp.i = L * (0.55 + 0.6 * this.glowAll);
     return true;
   }
 }

@@ -131,7 +131,8 @@ export function hullsOf(m) {
   hs.forEach((obj, i) => {
     const key = m.kind + ':' + i;
     let g = GRIDS.get(key);
-    if (g === undefined) { g = gridOf(obj, skip); GRIDS.set(key, g); }
+    // (across faces too: a mixer's drum is big faces between few edges, row 66)
+    if (g === undefined) { g = gridOf(obj, skip, 0.2, true); GRIDS.set(key, g); }
     if (!g) return;
     m._hulls.push({ obj, g });
     // (how far the hull reaches from the machine's middle, for a quick first test)
@@ -173,7 +174,9 @@ export function sinkInto(self, x, y, z, r = 0.1) {
 
 // the corners of a part's own box (its meshes, not the parts hung on it: skip), and the middles of its bottom edges,
 // in its own frame, flat [x, y, z, ...]: the points a machine keeps out of the others' bodies (liftFor)
-export function boxPoints(obj, skip = new Set()) {
+// rings: that many more rings of the same eight points between the bottom and the top (a tall thin tool, a hammer, can
+// cross a truck's bed side with its top above the rim and its bottom under the bed: toolsInto)
+export function boxPoints(obj, skip = new Set(), rings = 0) {
   const P = pointsOf(meshesOf(obj, skip), obj, 10, false);
   if (!P.length) return [];
   const a = [Infinity, Infinity, Infinity], b = [-Infinity, -Infinity, -Infinity];
@@ -181,6 +184,10 @@ export function boxPoints(obj, skip = new Set()) {
   const out = [], mx = (a[0] + b[0]) / 2, mz = (a[2] + b[2]) / 2;
   for (const x of [a[0], b[0]]) for (const y of [a[1], b[1]]) for (const z of [a[2], b[2]]) out.push(x, y, z);
   for (const y of [a[1], b[1]]) out.push(mx, y, a[2], mx, y, b[2], a[0], y, mz, b[0], y, mz);
+  for (let k = 1; k <= rings; k++) {
+    const y = a[1] + (b[1] - a[1]) * k / (rings + 1);
+    out.push(a[0], y, a[2], b[0], y, a[2], a[0], y, b[2], b[0], y, b[2], mx, y, a[2], mx, y, b[2], a[0], y, mz, b[0], y, mz);
+  }
   return out;
 }
 // how far up the points (flat, in obj's frame, obj's world matrix up to date) must go to be r clear of every other
@@ -237,24 +244,31 @@ export function anyNear(self, d) {
 // stabilisers, a mixer's pump boom and legs, blades, a log truck's crane) stands where it is: a machine driving up must stop short
 // of it (toolsInto, contact.js blocked).
 const LIFTS = { excavator: ['boom', 'stick', 'bucket'], backhoe: ['boom', 'stick', 'bucket'], loader: ['arms', 'bucket'], skidsteer: ['arms', 'bucket'] };
+// A lifting tool lifts only while its machine works: driving, parked or asleep the arm is stowed and stands where it
+// is like any other (row 66: a mixer drove its drum into a parked excavator's bucket, too tall to lift over)
+const AT_WORK = new Set(['digging', 'holding', 'working']);
 function fixedTools(o) {
-  if (o._fixedTools) return o._fixedTools;
-  if (!o.root) return [];
-  const [hs, ts] = solidsOf(o), skip = new Set([...hs, ...ts.map(([, q]) => q)]), L = LIFTS[o.kind] || [];
-  o._fixedTools = ts.filter(([n]) => !L.includes(n)).map(([n, q]) => ({ obj: q, pts: boxPoints(q, skip) })).filter((t) => t.pts.length);
-  return o._fixedTools;
+  if (!o._fixedTools) {
+    if (!o.root) return [];
+    const [hs, ts] = solidsOf(o), skip = new Set([...hs, ...ts.map(([, q]) => q)]), L = LIFTS[o.kind] || [];
+    const all = ts.map(([n, q]) => ({ n, obj: q, pts: boxPoints(q, skip, 2) })).filter((t) => t.pts.length);
+    o._fixedTools = all.filter((t) => !L.includes(t.n));
+    o._allTools = all;
+  }
+  return AT_WORK.has(o.state) ? o._fixedTools : o._allTools;
 }
 // how deep a standing tool would be inside a body if m stood at (x, z) facing h (0: none): the tools of the machines
 // nearby inside m's body, or m's own standing tools (a blade, a chute) inside another machine's; toolHit.who is the
 // other machine
 export const toolHit = { who: null };
-const _rel = new THREE.Matrix4(), _ri = new THREE.Matrix4(), _hi = new THREE.Matrix4();
+const _rel = new THREE.Matrix4(), _ri = new THREE.Matrix4(), _hi = new THREE.Matrix4(), _rot = new THREE.Matrix4();
 export function toolsInto(m, x, z, h) {
   toolHit.who = null;
   if (!m.fleet || !m.root) return 0;
   const own = ownToolsInto(m, x, z, h), ownWho = toolHit.who;
-  let deep = 0, hulls = null;
-  const c = Math.cos(h), s = Math.sin(h), y0 = m.root.position.y;
+  let deep = 0, hulls = null, u = null;
+  // m moved to (x, z) and turned to h: its own tilt kept (a truck rolled on a slope), the turn added about the up axis
+  const dh = h - (m.heading || 0), c = Math.cos(dh), s = Math.sin(dh), y0 = m.root.position.y;
   for (const o of m.fleet) {
     if (o === m || !o.root || Math.abs(o.root.position.x - x) > 13 || Math.abs(o.root.position.z - z) > 13) continue;
     const T = fixedTools(o);
@@ -263,6 +277,7 @@ export function toolsInto(m, x, z, h) {
       hulls = hullsOf(m);
       if (!hulls.length) return 0;
       _ri.copy(m.root.matrixWorld).invert();
+      _rot.copy(m.root.matrixWorld).setPosition(0, 0, 0).invert(); u = _rot.elements;
     }
     for (const t of T) {
       if (!t.obj.visible) continue;
@@ -272,11 +287,12 @@ export function toolsInto(m, x, z, h) {
         _rel.multiplyMatrices(_ri, obj.matrixWorld).invert();
         const r = _rel.elements;
         for (let i = 0; i < P.length; i += 3) {
-          const wx = e[0] * P[i] + e[4] * P[i + 1] + e[8] * P[i + 2] + e[12] - x;
+          const ax = e[0] * P[i] + e[4] * P[i + 1] + e[8] * P[i + 2] + e[12] - x;
           const wy = e[1] * P[i] + e[5] * P[i + 1] + e[9] * P[i + 2] + e[13] - y0;
-          const wz = e[2] * P[i] + e[6] * P[i + 1] + e[10] * P[i + 2] + e[14] - z;
-          const lx = wx * c - wz * s, lz = wx * s + wz * c;   // into m's frame at heading h
-          const hx = r[0] * lx + r[4] * wy + r[8] * lz + r[12], hy = r[1] * lx + r[5] * wy + r[9] * lz + r[13], hz = r[2] * lx + r[6] * wy + r[10] * lz + r[14];
+          const az = e[2] * P[i] + e[6] * P[i + 1] + e[10] * P[i + 2] + e[14] - z;
+          const wx = ax * c - az * s, wz = ax * s + az * c;   // the turn taken off, then into m's own (tilted) frame
+          const lx = u[0] * wx + u[4] * wy + u[8] * wz, ly = u[1] * wx + u[5] * wy + u[9] * wz, lz = u[2] * wx + u[6] * wy + u[10] * wz;
+          const hx = r[0] * lx + r[4] * ly + r[8] * lz + r[12], hy = r[1] * lx + r[5] * ly + r[9] * lz + r[13], hz = r[2] * lx + r[6] * ly + r[10] * lz + r[14];
           const i0 = Math.floor((hx - g.x0) / g.cell), j0 = Math.floor((hz - g.z0) / g.cell);
           if (i0 < 0 || j0 < 0 || i0 >= g.nx || j0 >= g.nz) continue;
           const k = j0 * g.nx + i0, d = Math.min(g.hi[k] - hy, hy - g.lo[k]);
@@ -291,11 +307,11 @@ export function toolsInto(m, x, z, h) {
 function ownToolsInto(m, x, z, h) {
   const T = fixedTools(m);
   if (!T.length) return 0;
-  let deep = 0, inv = false;
-  const c = Math.cos(h), s = Math.sin(h), y0 = m.root.position.y;
+  let deep = 0, inv = false, f = null;
+  const dh = h - (m.heading || 0), c = Math.cos(dh), s = Math.sin(dh), y0 = m.root.position.y;
   for (const o of m.fleet) {
     if (o === m || !o.root || Math.abs(o.root.position.x - x) > 13 || Math.abs(o.root.position.z - z) > 13) continue;
-    if (!inv) { _ri.copy(m.root.matrixWorld).invert(); inv = true; }
+    if (!inv) { _ri.copy(m.root.matrixWorld).invert(); _rot.copy(m.root.matrixWorld).setPosition(0, 0, 0); f = _rot.elements; inv = true; }
     for (const { obj, g } of hullsOf(o)) {
       _hi.copy(obj.matrixWorld).invert();
       const q = _hi.elements;
@@ -306,7 +322,9 @@ function ownToolsInto(m, x, z, h) {
         for (let i = 0; i < P.length; i += 3) {
           const lx = e[0] * P[i] + e[4] * P[i + 1] + e[8] * P[i + 2] + e[12], ly = e[1] * P[i] + e[5] * P[i + 1] + e[9] * P[i + 2] + e[13];
           const lz = e[2] * P[i] + e[6] * P[i + 1] + e[10] * P[i + 2] + e[14];
-          const wx = x + lx * c + lz * s, wy = y0 + ly, wz = z - lx * s + lz * c;   // m moved to (x, z, h)
+          // m moved to (x, z, h): its own tilt kept, the turn added about the up axis
+          const ax = f[0] * lx + f[4] * ly + f[8] * lz, wy = y0 + f[1] * lx + f[5] * ly + f[9] * lz, az = f[2] * lx + f[6] * ly + f[10] * lz;
+          const wx = x + ax * c + az * s, wz = z - ax * s + az * c;
           const hx = q[0] * wx + q[4] * wy + q[8] * wz + q[12], hy = q[1] * wx + q[5] * wy + q[9] * wz + q[13], hz = q[2] * wx + q[6] * wy + q[10] * wz + q[14];
           const i0 = Math.floor((hx - g.x0) / g.cell), j0 = Math.floor((hz - g.z0) / g.cell);
           if (i0 < 0 || j0 < 0 || i0 >= g.nx || j0 >= g.nz) continue;
