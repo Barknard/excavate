@@ -2,6 +2,7 @@
 // This is the only place in the game with words. Children never see a menu.
 
 import { playlog } from './playlog.js';
+import * as weatherMod from './weather.js';   // row 54: WEATHER_MODES (Lane N), read only if it is there
 
 const KEY = 'excavate.v1';
 
@@ -81,6 +82,7 @@ export class ParentPanel {
       this.actions.setting(k, v);
       this.refresh();
     }));
+    this.applyWeather();
     el.querySelectorAll('[data-l]').forEach((b) => b.addEventListener('click', () => this.logButton(b)));
     el.querySelectorAll('[data-a]').forEach((b) => b.addEventListener('click', () => {
       const a = b.dataset.a;
@@ -101,15 +103,21 @@ export class ParentPanel {
     this.logLine(); this.logReset(); this.weatherRow();
   }
 
-  // Row 54: the weather mode (weather.js, Lane N: setMode(mode), Weather.MODES). The row shows only once the game's
-  // weather has setMode, and only the modes it offers; the start mode comes from store.data.weather (main.js passes it).
+  // Row 54: the weather mode (weather.js, Lane N: weather.setMode(mode), weather.mode, WEATHER_MODES). The row shows only
+  // once the game's weather has setMode, and only the modes it offers. The pick is kept here (store.data.weather,
+  // default sunny) and given to the weather once at startup (applyWeather); weather.js eases every change in.
   weatherOf() { const w = window.excavate && window.excavate.weather; return w && typeof w.setMode === 'function' ? w : null; }
   setWeather(v) { const w = this.weatherOf(); return !!(w && w.setMode(v)); }
+  // startup: the game's weather (window.excavate.weather) exists once main.js has run, so try again for a few seconds
+  applyWeather(tries = 0) {
+    if (this.weatherOf()) { if (!this.setWeather(this.store.data.weather || 'sunny')) this.setWeather('sunny'); return; }
+    if (tries < 40 && globalThis.setTimeout) setTimeout(() => this.applyWeather(tries + 1), 250);
+  }
   weatherRow() {
     const w = this.weatherOf(), row = this.el.querySelector('[data-weather]');
     row.style.display = w ? '' : 'none';
     if (!w) return;
-    const modes = (w.constructor && w.constructor.MODES) || ['sunny', 'random'];
+    const modes = weatherMod.WEATHER_MODES || (w.constructor && w.constructor.MODES) || ['sunny', 'random'];
     row.querySelectorAll('button').forEach((b) => { b.style.display = modes.includes(b.dataset.v) ? '' : 'none'; });
   }
 

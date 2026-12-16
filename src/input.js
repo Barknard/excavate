@@ -46,8 +46,9 @@ export const TOOLS = ['shovel', 'push', 'bucket', 'water'];
 const COMBO = ['R', 'L', 'R', 'L'], COMBO_GAP = 1500;
 const ASSIST_MS = 600;   // crew hook: a press on another machine held this long assists (assistPick)
 // Row 65: a sand tool's press that lands on the preserve's ground the sim window hasn't slid over yet (just after the
-// camera moved) waits up to WAIT_MS for that ground, then runs as if it had just been made; one that still can't, and
-// every other touch the game ignores, goes in the play log as playlog.warn('input-dropped', { reason, tool, x, z })
+// camera moved) asks the preserve to bring it (preserve.reach), waits up to WAIT_MS for it (a soft tock after a moment
+// says the touch was taken), then runs as if it had just been made; one that still can't, and every other touch the game
+// ignores, goes in the play log as playlog.warn('input-dropped', { reason, tool, x, z })
 const WAIT_MS = 1500, DROP_GAP = 300;
 const TAP_MS = 450, TAP_PX = 12, HOLD_MS = 2000, CORNER_PX = 140, EDGE_PX = 34, PALM_PX = 75;
 const SAND_COLOR = new THREE.Color(0xe3c286), WET_COLOR = new THREE.Color(0xb08f5c);
@@ -334,8 +335,14 @@ export class Input {
     p.cur = w && this.sand.inside(w.x, w.z, 0.05) ? w : null;
     if (this.machine) { p.mode = 'machine'; return; }
     p.mode = this.tool;
-    if (p.mode === 'push') { this.handPress(p, w && this.onMap(w) ? w : null); this.checkCornerHold(); return; }
-    if (!p.cur) { if (w && (p.mode === 'shovel' || p.mode === 'bucket' || p.mode === 'water') && !this.groundReady(w) && this.onMap(w)) this.waitFor(p, w); return; }
+    if (p.mode === 'push') { if (w) this.reach(w); this.handPress(p, w && this.onMap(w) ? w : null); this.checkCornerHold(); return; }
+    const sandTool = p.mode === 'shovel' || p.mode === 'bucket' || p.mode === 'water';
+    if (sandTool && w && this.onMap(w) && this.preserveApi()) p.cur = this.reach(w) ? w : null;   // the preserve slides its window over now, or says wait
+    if (!p.cur) {
+      if (sandTool && w && this.onMap(w)) this.waitFor(p, w);
+      else if (sandTool && w && this.preserveApi()) this.drop('off-map', p.mode, w);
+      return;
+    }
     this.toolStart(p);
     this.checkCornerHold();
   }
@@ -346,10 +353,19 @@ export class Input {
   }
 
   // ---- row 65: presses that wait for the ground, and the log of dropped input ----
-  // is the sim's ground under world point w here to dig, pour and water? (Lane W may give hooks.areaReady)
+  // the preserve's window API (Lane W, preserve.js): reach(x, z) slides the sim window over that ground now if it can
+  // (true: act now), ready(x, z) says when a waiting touch can go, why(x, z) gives null, 'off-map' or 'window-loading'.
+  // The sandbox has none: there the sand box itself is the check.
+  preserveApi() { const P = globalThis.excavate && globalThis.excavate.preserve; return P && typeof P.reach === 'function' ? P : null; }
+  reach(w) {
+    const P = this.preserveApi();
+    if (P) return !!P.reach(w.x, w.z) && this.sand.inside(w.x, w.z, 0.05);
+    return this.groundReady(w);
+  }
+  // is the sim's ground under world point w here to dig, pour and water?
   groundReady(w) {
-    if (this.hooks.areaReady) return !!this.hooks.areaReady(w.x, w.z);
-    const s = this.sand;
+    const P = this.preserveApi(), s = this.sand;
+    if (P && typeof P.ready === 'function') return !!P.ready(w.x, w.z) && s.inside(w.x, w.z, 0.05);
     return s.inside(w.x, w.z, 0.05) && !(s.far && s.far.busy);
   }
   waitFor(p, w) {
@@ -368,6 +384,7 @@ export class Input {
       const live = this.ptrs.get(p.id) === p;
       if (!live && !p.lifted) { this.waits.splice(k, 1); p.wait = null; continue; }   // cancelled
       if (this.asleep || (live && (p.mode === 'pan2' || this.ptrs.size > 1))) { this.waits.splice(k, 1); p.wait = null; continue; }
+      if (!W.signed && now - W.t > 150) { W.signed = true; if (this.audio.tock) this.audio.tock(); }   // a soft tock: the touch was taken
       if (this.groundReady(W.w)) {
         this.waits.splice(k, 1); p.wait = null;
         W.w.y = this.sand.heightAt(W.w.x, W.w.z);
@@ -378,7 +395,8 @@ export class Input {
         this.hooks.wake();
       } else if (now - W.t > WAIT_MS) {
         this.waits.splice(k, 1); p.wait = null;
-        this.drop('window-loading', p.mode, W.w);
+        const P = this.preserveApi(), why = P && P.why ? P.why(W.w.x, W.w.z) : null;
+        this.drop(why || 'window-loading', p.mode, W.w);
       }
     }
     return true;
@@ -412,9 +430,9 @@ export class Input {
     if (p.mode === 'pan') { this.hooks.panBy(p.x - px, p.y - py); return; }
     if (p.mode === 'place') { if (p.grab) this.hooks.place.dragTo(p.x, p.y); else if (p.moved && this.ptrs.size === 1) this.hooks.panBy(p.x - px, p.y - py); this.hooks.wake(); return; }
     if (!p.moved || p.machine || this.asleep || this.ptrs.size > 1 || !p.mode) return;
-    if (p.mode === 'push') { this.handMove(p); return; }
+    if (p.mode === 'push') { if (this.preserveApi()) { const q = this.worldAt(p.x, p.y); if (q && this.onMap(q)) this.reach(q); } this.handMove(p); return; }
     const w = this.worldAt(p.x, p.y);
-    const inWin = !!w && this.sand.inside(w.x, w.z, 0.05);
+    const inWin = !!w && (this.sand.inside(w.x, w.z, 0.05) || (p.mode !== 'machine' && this.preserveApi() && this.onMap(w) && this.reach(w)));
     if (p.wait) { if (!inWin || !this.groundReady(w)) return; p.wait.w.copy(w); this.updateWaits(); return; }
     p.cur = inWin ? w : null;
     // a machine's paint may go anywhere on the ground (the preserve: beyond the sim window too, see onMap)
