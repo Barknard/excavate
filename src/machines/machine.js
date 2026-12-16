@@ -350,6 +350,7 @@ export class Machine {
       if (o.dumpAt) p.dumpAt = { x: clamp(o.dumpAt.x, -LIM, LIM), z: clamp(o.dumpAt.z, -LIM, LIM) };
       if (o.cells) p.cells = o.cells;
       if (o.haul) p.haul = true;
+      if (o.dir) p.dir = o.dir;   // the way a trench runs (backhoe.js)
       this.orders.push(p);
     }
     this.idle = 0;
