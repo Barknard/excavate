@@ -363,10 +363,13 @@ export function groundRoute(m, gx, gz, opt = {}) {
   const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
   routeStats.plans++;
   let out = searchGround(m, gx, gz, opt);
-  // no way inside the usual box round start and goal (a long ridge, a river): look again over a much wider box, on
-  // two-metre squares to keep the work down, so the way round its end is found instead of the machine nosing along
-  // the near side of it (drivecheck mixed: stuck 103 s to 16 s, on mud 226 s to 42 s)
-  if (out === null && opt.margin === undefined) { out = searchGround(m, gx, gz, { ...opt, margin: WIDE_MARGIN, coarse: true }); if (out) routeStats.wide = (routeStats.wide || 0) + 1; }
+  // no way inside the usual box round start and goal (a long ridge, a river), on a drive that already got stuck once
+  // (opt.wide: stuckTick marks the drive it backs out of): look again over a much wider box, on two-metre squares to
+  // keep the work down, so the way round its end is found instead of the machine nosing along the near side of it
+  // (drivecheck mixed: stuck 103 s to 16 s, on mud 226 s to 42 s). Not on a first plan: most such drives get over or
+  // through on their own, and sending them all round the ridge's open end jammed them there (routecheck ridge: arrived
+  // 37 to 33 of 38, bumps 0.55 to 3.7 a drive).
+  if (out === null && opt.wide && opt.margin === undefined) { out = searchGround(m, gx, gz, { ...opt, margin: WIDE_MARGIN, coarse: true }); if (out) routeStats.wide = (routeStats.wide || 0) + 1; }
   routeStats.ms += (typeof performance !== 'undefined' ? performance.now() : 0) - t0;
   if (out === null) routeStats.none++; else if (out.length <= 1) routeStats.straight++; else routeStats.legs += out.length - 1;
   return out && out.length > 1 ? out : null;
@@ -562,8 +565,8 @@ function lineCost(at, ai, aj, bi, bj, cap) {
 }
 // the drive steps for a trip to (x, z): a step to each leg's end but the last, then the trip's own step (base, which
 // keeps its own tol, face, rear and so on). One step, base alone, when the way is clear.
-export function legSteps(m, x, z, base) {
-  const r = groundRoute(m, x, z);
+export function legSteps(m, x, z, base, opt) {
+  const r = groundRoute(m, x, z, opt);
   if (!r) return [base];
   const steps = [];
   for (let q = 0; q < r.length - 1; q++) steps.push({ k: 'drive', x: r[q].x, z: r[q].z, tol: 1.3, leg: true, noRoute: true, maxT: 40 });
@@ -588,7 +591,7 @@ export function legsFor(m, s) {
   const mark = spent[spent.length - 1];
   const p = m.root.position;
   if (Math.hypot(s.x - p.x, s.z - p.z) < MIN_LEG * 2) return null;
-  const all = legSteps(m, s.x, s.z, s);
+  const all = legSteps(m, s.x, s.z, s, s.wide ? { wide: true } : undefined);
   mark.ms = clock() - now;
   return all.length > 1 ? all.slice(0, -1) : null;
 }
