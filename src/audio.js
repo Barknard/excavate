@@ -570,9 +570,18 @@ export class Audio {
   // (chips, a branch). x, z: where, in world units (for how far away it is). strength 0..1: how hard.
   // Safe to call every frame from many machines: each kind sounds at most every TOUCH_GAP seconds, at most
   // TOUCH_MAX at once, and nothing happens before the sound is unlocked. Unknown kinds are ignored.
-  touch(kind, x = null, z = null, strength = 0.6) {
+  // state (optional): materials.js feelOf(kind, wet).state, so the sound matches what particles.worked shows: dry and
+  // damp ground keeps its own sound, soupy / mud / slick ground squelches (clay keeps its thicker squelch), slush is
+  // wet snow, soaked sand or soil sounds duller, and flooded ground (standing water) splashes.
+  touch(kind, x = null, z = null, strength = 0.6, state = null) {
     if (!this.ready || this.muted) return false;
-    const k = TOUCH_ALIAS[kind] || kind;
+    let k = TOUCH_ALIAS[kind] || kind;
+    if (state && TOUCH[k] && !TOUCH_SOLID[k]) {
+      if (state === 'flooded') k = 'water';
+      else if (state === 'slush') k = 'slush';
+      else if (state === 'soupy' || state === 'mud' || state === 'slick') k = k === 'clay' ? 'clay' : 'mud';
+      else if (state === 'soaked' && k === 'sand') k = 'soil';
+    }
     const spec = TOUCH[k];
     if (!spec) return false;
     const c = this.ctx, t = c.currentTime;
@@ -1028,7 +1037,11 @@ const SOUND_LEVEL = {};
 // small: these sit under the engines, and the limiter keeps the sum gentle.
 const TOUCH_MAX = 6;
 const TOUCH_ALIAS = { dirt: 'soil', earth: 'soil', grass: 'soil', redrock: 'rock', stone: 'rock', boulder: 'rock', splash: 'water', wood: 'chips', branch: 'chips' };
+// things that sound like themselves whatever the ground's wetness
+const TOUCH_SOLID = { tree: 1, treefall: 1, log: 1, chips: 1, water: 1 };
 const TOUCH = {
+  // slush: wet snow, a soft watery crunch
+  slush: { gap: 0.22, dur: 0.4, play: (A, t, v) => { A.crunch(t, 3, 0.2, 1200, 0.015 * v); A.sweep(t, 0.3, 700, 260, 3, 0.04 * v, A.brown); } },
   // sand: a soft dry hiss as it slides
   sand: { gap: 0.14, dur: 0.45, play: (A, t, v) => { A.sweep(t, 0.4 + v * 0.2, 3200, 1800, 0.8, 0.035 * v); } },
   // soil: a duller, lower hiss with a little body
