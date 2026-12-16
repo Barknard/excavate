@@ -797,8 +797,10 @@ export class Sand {
     if (this.grainPush) this.grainPush(cx, cz, fx, fz, halfW, (cx - st.px) * fx + (cz - st.pz) * fz);   // (row 67: loose grains in the way ride ahead)
     // the strip between the blade and the tracks: anything above cutY there is taken every frame (sand that slumps
     // back off the heap can't get past the blade; settle alone would let it run back under it)
-    const BAND = 1.3;   // (row 82: the whole strip up to the tracks, which roll it flat; a shorter strip left the sand slumping
-    // in behind it as 5 cm lumps)
+    // st.band (optional, set once by the machine): how far back that strip reaches. A bulldozer gives 1.3, the whole
+    // strip up to its tracks, which roll it flat (row 82: with 0.7 the sand slumping in behind left 5 cm lumps on the
+    // cut, dozerpath.mjs); a loader's bucket keeps 0.7 (its front wheels; a longer strip upsets its loading, ycyclecheck)
+    const BAND = st.band || 0.7;
     const BACK = 1.35, TOP0 = 0.85;   // spill over the top lands between these distances behind the edge
     const SIDE = 0.45;   // spill off the ends lands this far out past them
     const LMAX = 1.3, TANR = 0.62;   // the heap reaches ahead to its height over its slope, at most LMAX
