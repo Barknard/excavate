@@ -182,6 +182,7 @@ const BEACH_WET_W = 2.2;   // ...drying off over this distance up the beach
 const W_DRY = 1e-5;
 const W_ACT = 0.002;       // water moved in a block per frame below which that block is calm...
 const W_CALM_U = 0.12;     // ...or when nothing in it flows faster than this (an invisible creep)
+const W_STRIP = 4;          // how deep into still water next to moving water the step works (see stepWater)
 const W_WAKE = 40;         // frames a block keeps simulating after its water stops moving
 const W_ERODE_CAP = 0.22;  // how much sand fast water can carry
 const W_ERODE_V0 = 0.32;   // speed below which water carries nothing
@@ -264,6 +265,8 @@ export class Sand {
     this.inR = new Uint8Array(NB);       // blocks simulated this frame (moving ones and their neighbours)
     this.prevR = new Uint8Array(NB);
     this.rlist = new Int32Array(NB);
+    this.wRect = new Int32Array(NB * 6);   // what each listed block's water step works (see stepWater)
+    this.wKey = new Int32Array(NB).fill(-1);
     this.act = new Float32Array(NB);     // water moved in each block this frame
     // the once-a-frame pass (soaking, erosion, the drawn flow) visits half the blocks each frame (see stepWater), so it
     // keeps what it found for each block until its next visit: too slow to see (bCalm), still soaking or being topped up
@@ -1369,6 +1372,33 @@ export class Sand {
     }
     prevR.set(inR);
     if (!any) { this.sleepWater(); return; }
+    // what each listed block works (wr: six numbers each, the cells i0 i1 j0 j1 and whether the edges past the right
+    // and top sides go too). A block whose water is moving, or a dry one, works all its cells. A wet block that is only
+    // in the ring (its water still) works just a strip W_STRIP cells deep along the side it shares with moving water,
+    // which is where that water reaches it, and nothing at all when it only touches moving water at a corner (no
+    // edge crosses a corner). Waves that run into the strip stir it, and a stirred block wakes and works everything
+    // (W_ACT), so still water next to moving water costs a strip, not a whole block. (A still lake beside a busy dig
+    // was a fifth of the water's work.)
+    const wr = this.wRect, wk = this.wKey, n = this.n, B = BLOCK;
+    for (let q = 0; q < L; q++) {
+      const b = list[q], bi = b % nb, bj = (b / nb) | 0, o = q * 6;
+      let i0 = bi * B, i1 = Math.min(n, i0 + B), j0 = bj * B, j1 = Math.min(n, j0 + B);
+      let eR = bi < nb - 1 && inR[b + 1] ? 1 : 0, eT = bj < nb - 1 && inR[b + nb] ? 1 : 0;
+      if (!wake[b] && wetB[b]) {
+        const sW = bi > 0 && wake[b - 1], sE = bi < nb - 1 && wake[b + 1], sS = bj > 0 && wake[b - nb], sN = bj < nb - 1 && wake[b + nb];
+        const ns = (sW ? 1 : 0) + (sE ? 1 : 0) + (sS ? 1 : 0) + (sN ? 1 : 0);
+        if (ns === 0) { i1 = i0; eR = 0; eT = 0; }
+        else if (ns === 1) {
+          if (sW) i1 = i0 + W_STRIP; else if (sE) i0 = i1 - W_STRIP; else if (sS) j1 = j0 + W_STRIP; else j0 = j1 - W_STRIP;
+          // past its own sides a strip's edges go only to moving water (the rest of the block holds still)
+          eR = i1 === Math.min(n, bi * B + B) && sE ? 1 : 0; eT = j1 === Math.min(n, bj * B + B) && sN ? 1 : 0;
+        }
+      }
+      const key = (i0 - bi * B) | ((i1 - bi * B) << 5) | ((j0 - bj * B) << 10) | ((j1 - bj * B) << 15);
+      // the block changes what it works: start what it now works from rest (the edges that stopped are left at rest)
+      if (wk[b] !== key) { if (key !== (((Math.min(n, bi * B + B) - bi * B) << 5) | ((Math.min(n, bj * B + B) - bj * B) << 15))) this.clearEdges(b); wk[b] = key; }
+      wr[o] = i0; wr[o + 1] = i1; wr[o + 2] = j0; wr[o + 3] = j1; wr[o + 4] = eR; wr[o + 5] = eT;
+    }
     if ((this.river !== null || this.pushN > 0) && this.frame % RIVER_EVERY === 0) this.stepRiver();
 
     // 2. substeps: enough that waves and flow cross under half a cell per substep
@@ -1386,9 +1416,9 @@ export class Sand {
       // 2a. accelerate each edge by the surface slope, damp it, and find the water it wants to carry.
       // Blocks run in ascending order, so when a cell is reached its left and lower edges are already
       // done and the share of its water it may give away can be worked out at once.
-      for (let q = 0; q < L; q++) this.wFlowBlock(list[q], C);
+      for (let q = 0; q < L; q++) { const o = q * 6; if (wr[o] < wr[o + 1]) this.wFlowBlock(C, wr[o], wr[o + 1], wr[o + 2], wr[o + 3], wr[o + 4], wr[o + 5]); }
       // 2c. move the water (and any sand it carries) across the edges
-      for (let q = 0; q < L; q++) this.wMoveBlock(list[q]);
+      for (let q = 0; q < L; q++) { const o = q * 6; if (wr[o] < wr[o + 1]) this.wMoveBlock(list[q], wr[o], wr[o + 1], wr[o + 2], wr[o + 3]); }
     }
 
     // 3. soak into dry sand, dry thin films, flow velocity for the renderer, a little erosion, and the flow carrying
@@ -1428,16 +1458,15 @@ export class Sand {
   }
 
   // 2a and 2b of stepWater for one block (C: the step's numbers, see stepWater)
-  wFlowBlock(b, C) {
-    const n = this.n, nb = this.nb, B = BLOCK;
+  // (iS..iE, jS..jE: the cells to work, the whole block or a still block's strip, see stepWater; eR, eT: whether the
+  // edges past its right and top side are worked too)
+  wFlowBlock(C, iS, iE, jS, jE, eR, eT) {
+    const n = this.n;
     const h = this.h, w = this.w, ux = this.ux, uz = this.uz, fx = this.fx, fz = this.fz, sc = this.wd;
-    const inR = this.inR, rough = this.rough, shore = this.shore;
+    const rough = this.rough, shore = this.shore;
     const gdt = C[0], cf = C[1], umax = C[2], lin = C[3], visc = C[4], rest = C[5], fric = C[6], thin = C[7];
-    const bi = b % nb, bj = (b / nb) | 0;
-    const iS = bi * B, iE = Math.min(n, iS + B), jS = bj * B, jE = Math.min(n, jS + B);
-    // an edge is simulated only when both its cells are in the region
-    const iLast = bi < nb - 1 && inR[b + 1] ? iE : iE - 1;
-    const jLast = bj < nb - 1 && inR[b + nb] ? jE : jE - 1;
+    const iLast = eR ? iE : iE - 1;
+    const jLast = eT ? jE : jE - 1;
     for (let j = jS; j < jE; j++) {
       // a dry row (and dry under it, and at its far end): every edge rests, so only the zeros and 2b (as below)
       let dry = true;
@@ -1525,12 +1554,10 @@ export class Sand {
   }
 
   // 2c of stepWater for one block: move the water (and any sand it carries) across its edges
-  wMoveBlock(b) {
-    const n = this.n, nb = this.nb, B = BLOCK;
+  wMoveBlock(b, iS, iE, jS, jE) {
+    const n = this.n;
     const w = this.w, ux = this.ux, uz = this.uz, fx = this.fx, fz = this.fz, sc = this.wd;
     const sed = this.sed, sedMat = this.sedMat, act = this.act;
-    const bi = b % nb, bj = (b / nb) | 0;
-    const iS = bi * B, iE = Math.min(n, iS + B), jS = bj * B, jE = Math.min(n, jS + B);
     // while it rains on the window (rainOn, weather.js) a thin sheet running (both sides shallower than RILL_D) doesn't
     // count toward keeping the block awake: the rain's own run-off (rainBand) moves the sheets on blocks at rest, so the
     // water step stays with the rivulets and ponds and doesn't spread over every wet block of the window
