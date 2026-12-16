@@ -190,6 +190,11 @@ const W_ERODE_MAX = 0.09;  // most sand height a cell can lose per second
 // shallow water: deeper than that it lies flat over them, so a pond is level right out to its shallows)
 const W_MICRO = 0.22 / 255, W_MICRO_D = 0.12, W_MICRO_I = W_MICRO / W_MICRO_D;
 const W_BANK = 2.2;        // how hard running water cuts into the dry banks beside it
+// the rain (rainBand, for weather.js): light rain lands in drops this deep (so the ground darkens in spots first), a
+// sheet of run-off runs RUN_K x depth^(2/3) x sqrt(slope) a paced second (Manning's rule, toy units), up to RUN_HOPS
+// cells a visit; a block's ground is redrawn once its moisture has changed by M_SHOW (summed over its cells); and while
+// it rains, water running shallower than RILL_D doesn't keep a block of the water step awake (see stepWater)
+const RAIN_DROP = 0.003, RUN_K = 30, RUN_HOPS = 8, RILL_D = 0.006, M_SHOW = 4;
 // The sand is BED units deeper than the old 0.9: the sandbox floor sits at y = 0 and the wooden frame and grass are
 // raised by BED (see scenery.js), so holes can go much deeper and there is far more sand to heap into tall dunes.
 export const BED = 2.6;
@@ -292,6 +297,16 @@ export class Sand {
     this.seeped = 0;                       // water that has soaked through walls so far (for tests)   // slumps found by settle, done after its sweep
     this.ground = new GroundQuery(this);    // row 70: the terrain query for route planning (ground.js)
     this.dryMul = 1;                       // weather hook (weather.js): how many times faster wet ground dries (a sunny spell)
+    // the weather's hooks for the rain (weather.js, see rainBand; Lane N rows 43, 44): how many times faster each block's
+    // wet ground dries where the sun is on it (null: dryMul everywhere), how fast thin films dry in moving water (the
+    // air's dryness), how strongly the preserve's spring runs (its ground water, filled by rain), whether it rains on
+    // the window now, when rainBand last did each block's resting water (so soakResting leaves it alone meanwhile),
+    // and its scratch. All inert until weather.js sets them.
+    this.dryB = null; this.evapMul = 1; this.springMul = 1; this.rainOn = false; this.rainSim = false;
+    this.rainAt = new Int32Array(NB);
+    this.rinc = null; this.rbW = new Float64Array(this.nb); this.rbN = new Int32Array(this.nb); this.rbM = new Float32Array(NB);
+    this.rbF = new Uint8Array(this.nb);
+    this.rseed = 0x9e3779b9;
     // these hold fractions once the game runs. Storing one now gives every Sand its final shape from the start, so V8
     // never has to reshape it mid game (which threw the moisture and water steps out of fast code, frame after frame)
     for (const k of DOUBLE_FIELDS) { const v = this[k]; this[k] = 0.5; this[k] = v; }
@@ -1332,7 +1347,7 @@ export class Sand {
     const par = this.frame & 1;
     dt *= 2;
     const ca = W_ADV * dt / dx;
-    const film = 0.0004 * dt;
+    const film = 0.0004 * dt * this.evapMul;   // (evapMul: the weather's dry air and sun, weather.js; 1 without it)
     const smooth = 1 - Math.exp(-dt * 8); // the drawn flow eases, so nothing flickers
     const eroMax = W_ERODE_MAX * dt;
     const sea = this.seaLevel;
@@ -1448,6 +1463,10 @@ export class Sand {
     const sed = this.sed, sedMat = this.sedMat, act = this.act;
     const bi = b % nb, bj = (b / nb) | 0;
     const iS = bi * B, iE = Math.min(n, iS + B), jS = bj * B, jE = Math.min(n, jS + B);
+    // while it rains on the window (rainOn, weather.js) a thin sheet running (both sides shallower than RILL_D) doesn't
+    // count toward keeping the block awake: the rain's own run-off (rainBand) moves the sheets on blocks at rest, so the
+    // water step stays with the rivulets and ponds and doesn't spread over every wet block of the window
+    const sheetMin = this.rainOn ? RILL_D : -1;
     let moved = 0;
     for (let j = jS; j < jE; j++) {
       for (let i = iS, k = j * n + iS; i < iE; i++, k++) {
@@ -1460,8 +1479,8 @@ export class Sand {
           if (a > 0) {
             const ws = w[src], ss = sed[src];
             if (ss > 0) { const c = Math.min(ss, a * ss / ws); sed[src] = ss - c; if (c > sed[dst]) sedMat[dst] = sedMat[src]; sed[dst] += c; }
+            if (ws > sheetMin || w[dst] > sheetMin) moved += a;
             w[src] = ws - a; w[dst] += a;
-            moved += a;
           }
         }
         f = fz[k];
@@ -1473,8 +1492,8 @@ export class Sand {
           if (a > 0) {
             const ws = w[src], ss = sed[src];
             if (ss > 0) { const c = Math.min(ss, a * ss / ws); sed[src] = ss - c; if (c > sed[dst]) sedMat[dst] = sedMat[src]; sed[dst] += c; }
+            if (ws > sheetMin || w[dst] > sheetMin) moved += a;
             w[src] = ws - a; w[dst] += a;
-            moved += a;
           }
         }
       }
@@ -1636,7 +1655,7 @@ export class Sand {
     // water still soaking in fast enough to watch (a puddle on loose sand, anything on gravel): keep the block going
     // until it has gone. A slow soak (clay, packed ground, a pool on soaked sand) lets it rest, puddle and all. The
     // sea topping up keeps it going while it refills. (Per frame: this pass covers two.)
-    bKeep[b] = (wet && soakSum > W_SOAK_KEEP * 2 * wet ? W_ACT * 2 : 0) + topped * 0.5;
+    bKeep[b] = (wet && !this.rainOn && soakSum > W_SOAK_KEEP * 2 * wet ? W_ACT * 2 : 0) + topped * 0.5;
     this.blockW[b] = bw;
     if (!wet && wetB[b]) this.clearEdges(b); // just ran dry: no stale flow left on its edges
     wetB[b] = wet > 0 ? 1 : 0;
@@ -1693,7 +1712,7 @@ export class Sand {
       let cnt = 0;
       for (let q = 0; q < K.length; q++) if (h[K[q]] + w[K[q]] < s.top) cnt++;
       if (!cnt) continue;
-      const a = s.q * dt / cnt;   // (q: cells x depth a paced second, like PUSH_MAX)
+      const a = s.q * this.springMul * dt / cnt;   // (q: cells x depth a paced second, like PUSH_MAX; springMul: its ground water, weather.js)
       for (let q = 0; q < K.length; q++) {
         const k = K[q];
         if (h[k] + w[k] >= s.top) continue;
@@ -1929,12 +1948,14 @@ export class Sand {
     const bj = this.frame % nb;
     const visit = Math.floor(this.frame / nb), mark = visit % 4 === 0, wake = visit % 10 === 0;
     const el = dt * nb; // time since this row was last visited
-    const dry = 0.0007 * el * this.dryMul; // soaked sand stays wet for about twenty minutes, like a real sandbox (weather hook: dryMul, faster in a sunny spell)
+    const dry = 0.0007 * el; // soaked sand stays wet for about twenty minutes, like a real sandbox (weather hook: dryMul or dryB, faster in the sun)
     const j0 = bj * B, j1 = Math.min(n, j0 + B);
     this.soakResting(bj, el * WATER_PACE);
     // the loops are plain functions of the arrays (below the class): as loops in here V8 kept falling out of their
     // fast code every frame (tools/world/draws.mjs TIME=1)
-    const total = moistDry(m, this.w, this.mat, this.shore, j0 * n, j1 * n, dry);
+    // (dryB: each block's own sun from weather.js, in place of the one dryMul)
+    const total = this.dryB === null ? moistDry(m, this.w, this.mat, this.shore, j0 * n, j1 * n, dry * this.dryMul)
+      : moistDryB(m, this.w, this.mat, this.shore, j0, j1, n, dry, this.dryB, bj * nb);
     if (total > 0) {
       // a little wicking into neighbours so wet edges blur
       moistWick(m, this.shore, n, Math.max(1, j0), Math.min(n - 1, j1), Math.min(0.025, 0.02 * el));
@@ -1959,6 +1980,7 @@ export class Sand {
     for (let bi = 0; bi < nb; bi++) {
       const b = bj * nb + bi;
       if (!this.wetBlock[b] || this.prevR[b]) continue;   // dry, or the water step is looking after it
+      if (this.frame < this.rainAt[b]) continue;   // the weather's rain pass is doing it (rainBand)
       const i0 = bi * B, i1 = Math.min(n, i0 + B);
       let took = 0, wet = 0, edge = false;
       for (let j = j0; j < j1; j++) for (let k = j * n + i0, ke = j * n + i1; k < ke; k++) {
@@ -1983,6 +2005,189 @@ export class Sand {
         if (this.frame - this.seepFrame > 240) { this.seepFrame = this.frame; this.seepShow = true; }
       }
     }
+  }
+
+  // ---------- the weather's rain (weather.js drives it) ----------
+  // Rain, run-off and drying on one band of rows (bj: a row of blocks), done by the weather a band a frame while it has
+  // anything to do here (every: 1, or 4 while only drying). el: seconds since this band was last done. r0, r1: the rain
+  // (depth a second) along the band's top and bottom edge at each block's corners (nb + 1 each), from the clouds
+  // overhead, so it is heavier under a thick cloud and lighter under its edge; ev: how fast standing water evaporates
+  // over each block of the band (depth a second, from the sun on it). All of it is real water in the sim, in its books
+  // (poured: the rain; soaked: what the ground drinks; dried: what the sun takes; seaOut: what falls on or runs into the
+  // sea, the lake and the river, and off the preserve's window):
+  //  - the rain falls on each cell. Light rain comes in drops (RAIN_DROP deep), so the ground darkens in spots first
+  //    and they run together as it goes on; heavy rain wets every cell every time.
+  //  - the ground drinks what it can, by its own kind, its packing and how wet it already is (the same soaking as a
+  //    puddle's: GROUND soak and psi), and darkens as it does; soaked through, only what drains on down (drain) gets in.
+  //    So sand and gravel drink a shower for a good while, soil less, and clay and rolled tracks shed it at once.
+  //  - what the ground can't drink stays on top, and runs downhill: to the lowest of its four neighbours by the water's
+  //    surface (and the ground's small lumps, which steer a thin sheet, as in stepWater, so rivulets wander), as far as
+  //    it runs on that slope in the time (Manning's rule: deeper and steeper runs faster). A thin sheet gets part of the
+  //    way to the next cell; where the sheets have gathered into a rivulet it runs several cells on down its line in a
+  //    visit, spread along it (so the rivulet shows as a thread of water, thinner where it runs fast). A sheet thinner
+  //    than the water step's own film (W_FILM), or on ground too flat for its stickiness (W_STICK), stays put, as
+  //    stepWater keeps it. Where it stops, in a dip, a rut or a hole, a puddle starts and grows, and once it is full it
+  //    spills over its lowest side and runs on; it runs into the sea, the lake and the river, and in the preserve off
+  //    over the window's edge where the ground falls away.
+  //  - standing water evaporates where the sun is on it (ev).
+  // Water at rest stays asleep: only its soaking is done here (soakResting leaves those blocks alone meanwhile). st
+  // gathers the band's totals (rain, sea, drunk, gone, out, moved, wet: the water standing on the band afterwards).
+  // Water that is moving in the water step (a block it is awake on) gets its rain and evaporation here, and the rest
+  // from the water step itself.
+  rainBand(bj, el, every, r0, r1, ev, st) {
+    const n = this.n, nb = this.nb, B = BLOCK, N = n * n;
+    const h = this.h, w = this.w, m = this.m, mat = this.mat, pack = this.pack, shore = this.shore, rough = this.rough;
+    const prevR = this.prevR, wetB = this.wetBlock, sea = this.seaLevel, dx = this.dx;
+    if (this.rinc === null) this.rinc = new Float32Array(N);
+    const inc = this.rinc, bW = this.rbW, bN = this.rbN, bF = this.rbF, bM = this.rbM;
+    const pdt = el * WATER_PACE, packK = PACK_SOAK / 255;
+    const sheet = RUN_K * pdt / dx;   // the share of a sheet that runs on in a visit, per depth^(2/3) x sqrt(slope)
+    const j0 = bj * B, j1 = Math.min(n, j0 + B);
+    const edgeOut = this.rock !== null;   // the preserve: the ground goes on past the window, and so does the water
+    let rs = this.rseed | 0, rainIn = 0, rainSea = 0, drunk = 0, gone = 0, out = 0, moved = 0, wet = 0;
+    let incLo = Math.max(0, j0 - 1), incHi = Math.min(n - 1, j1);   // the rows run-off has run on to
+    bW.fill(0); bN.fill(0); bF.fill(0);
+    for (let j = j0; j < j1; j++) {
+      const fj = (j - j0 + 0.5) / B;
+      for (let bi = 0; bi < nb; bi++) {
+        const b = bj * nb + bi, awake = prevR[b] !== 0;
+        const ra = r0[bi] + (r1[bi] - r0[bi]) * fj, rb = r0[bi + 1] + (r1[bi + 1] - r0[bi + 1]) * fj;
+        if (ra <= 0 && rb <= 0 && !wetB[b]) continue;   // dry and no rain: nothing to do
+        bF[bi] |= 4;
+        const e = ev[bi] * el, i0 = bi * B, i1 = Math.min(n, i0 + B), dr = (rb - ra) / B;
+        for (let i = i0, k = j * n + i0; i < i1; i++, k++) {
+          // the rain on this cell (R: its share since the last visit; a: what lands now, a drop or the lot)
+          const R = (ra + dr * (i - i0 + 0.5)) * el;
+          let a = 0;
+          if (R > 0) {
+            if (R >= RAIN_DROP) a = R;
+            else { rs ^= rs << 13; rs ^= rs >>> 17; rs ^= rs << 5; if ((rs >>> 0) * (RAIN_DROP / 4294967296) < R) a = RAIN_DROP; }
+          }
+          if (shore[k] >= 254) { rainSea += a; continue; }   // the sea, the lake and the river take it in (their own level)
+          const w0 = w[k];
+          let wk = w0 + a;
+          rainIn += a;
+          if (!awake && wk > 0 && h[k] > 0.01) {
+            // the ground drinks (the water step does this itself where it runs)
+            const mk = m[k], g = mat[k], pf = 1 - pack[k] * packK, ps = G_PSI[g], mx = G_MMAX[g];   // (row 71: clay only to its limit)
+            let cap = mk < mx ? pdt * G_SOAK[g] * pf * (mx - mk) * (1 - ps + ps * GA_K / (mk + GA_K)) * GA_N : 0;
+            if (w0 <= 0) {
+              // bare ground: soaked through, it drains on down; and a drop meets ground that has drunk and drained
+              // since the last one fell here (a / R visits' worth)
+              if (mk > mx - 0.02 && h[k] > sea) cap += G_DRAIN[g] * pf * pdt;
+              if (a > R) cap *= a / R;
+            }
+            const d = wk < cap ? wk : cap;
+            if (d > 0) {
+              const nm = mk + d / G_HOLD[g];
+              m[k] = nm < mx ? nm : mx;
+              bM[b] += m[k] - mk;
+              drunk += d; wk -= d;
+              if (wk < 1e-6) { drunk += wk; wk = 0; }
+            }
+          }
+          if (wk > 0 && e > 0) { const t = wk < e ? wk : e; wk -= t; gone += t; if (wk < 1e-6) { gone += wk; wk = 0; } }
+          if (!awake && wk > W_FILM) {
+            // run-off: downhill to the lowest neighbour (the small lumps steer a thin sheet, as in stepWater)
+            const mk0 = wk < W_MICRO_D ? rough[k] * (W_MICRO - wk * W_MICRO_I) : 0;
+            const sk = h[k] + wk + mk0;
+            let to = -1, bs = sk, bh = 0;
+            for (let q = 0; q < 4; q++) {
+              let kk;
+              if (q === 0) { if (i === 0) continue; kk = k - 1; } else if (q === 1) { if (i === n - 1) continue; kk = k + 1; }
+              else if (q === 2) { if (j === 0) continue; kk = k - n; } else { if (j === n - 1) continue; kk = k + n; }
+              const w2 = w[kk] + inc[kk];
+              const s2 = h[kk] + w2 + (w2 < W_MICRO_D && shore[kk] !== 255 ? rough[kk] * (W_MICRO - w2 * W_MICRO_I) : 0);
+              if (s2 < bs) { bs = s2; to = kk; bh = h[kk]; }
+            }
+            if (edgeOut && (i === 0 || j === 0 || i === n - 1 || j === n - 1)) {
+              // at the window's edge: the ground beyond goes on as it comes (the slope across the edge cell, continued)
+              const hin = i === 0 ? h[k + 1] : i === n - 1 ? h[k - 1] : j === 0 ? h[k + n] : h[k - n];
+              const s2 = 2 * h[k] - hin;
+              if (s2 < bs) { bs = s2; to = -2; bh = s2; }
+            }
+            if (to !== -1) {
+              const bed = h[k] > bh ? h[k] : bh, dg = sk - mk0 - bed;
+              let drop = sk - bs;
+              if (dg < W_STICK_D) drop -= W_STICK * (1 - (dg > 0 ? dg : 0) / W_STICK_D) * (0.35 + rough[k] * 0.0051);
+              const dd = dg < wk ? dg : wk;
+              if (drop > 0 && dd > W_FILM) {
+                // how far it runs this visit, in cells: a thin sheet only part of the way to the next cell, a
+                // gathered rivulet several cells on down its line (spread along it evenly, deepest where it slows)
+                const f = sheet * Math.cbrt(dd * dd) * Math.sqrt(drop / dx);
+                let q = f < 1 ? dd * f : dd;
+                if (q > drop * 0.5) q = drop * 0.5;   // never past level with the lower side
+                wk -= q; moved += q;
+                const hops = f < 2 ? 1 : f < RUN_HOPS ? f | 0 : RUN_HOPS, share = q / hops;
+                if (to === -2) out += q;
+                else {
+                  inc[to] += share;
+                  let c = to, left = q - share;
+                  for (let hp = 1; hp < hops; hp++) {
+                    // on down the steepest way from c (by the water's surface, with what is on its way there)
+                    const ci = c % n, cj = (c / n) | 0, wc = w[c] + inc[c];
+                    const sc = h[c] + wc + (wc < W_MICRO_D && shore[c] !== 255 ? rough[c] * (W_MICRO - wc * W_MICRO_I) : 0);
+                    let nx = -1, ns = sc;
+                    for (let q2 = 0; q2 < 4; q2++) {
+                      let kk;
+                      if (q2 === 0) { if (ci === 0) continue; kk = c - 1; } else if (q2 === 1) { if (ci === n - 1) continue; kk = c + 1; }
+                      else if (q2 === 2) { if (cj === 0) continue; kk = c - n; } else { if (cj === n - 1) continue; kk = c + n; }
+                      const w2 = w[kk] + inc[kk];
+                      const s2 = h[kk] + w2 + (w2 < W_MICRO_D && shore[kk] !== 255 ? rough[kk] * (W_MICRO - w2 * W_MICRO_I) : 0);
+                      if (s2 < ns) { ns = s2; nx = kk; }
+                    }
+                    if (nx < 0 || shore[c] >= 254) break;   // a hollow (or the sea, the lake, the river): the rest stays here
+                    c = nx; inc[c] += share; left -= share;
+                    const cr = (c / n) | 0;
+                    if (cr < incLo) incLo = cr; if (cr > incHi) incHi = cr;
+                  }
+                  if (left > 0) inc[c] += left;
+                }
+              }
+            }
+          }
+          w[k] = wk;
+          if (wk !== w0) {
+            bW[bi] += wk - w0;
+            if ((wk > 0.004) !== (w0 > 0.004)) bF[bi] |= 3;
+            else if (wk > 0.004 && (wk - w0 > 5e-4 || w0 - wk > 5e-4)) bF[bi] |= 1;
+          }
+          if (wk > 0) { bN[bi]++; wet += wk; }
+        }
+      }
+    }
+    this.rseed = rs;
+    // each block's water books, and what to redraw: the water that changed, the ground a puddle has spread over or
+    // left, and the ground that has darkened (once enough has to show)
+    const till = this.frame + (every + 1) * nb;
+    for (let bi = 0; bi < nb; bi++) {
+      if (!(bF[bi] & 4)) continue;
+      const b = bj * nb + bi;
+      this.rainAt[b] = till;
+      this.blockW[b] += bW[bi];
+      if (bN[bi] > 0) wetB[b] = 1;
+      else if (!prevR[b]) { wetB[b] = 0; this.blockW[b] = 0; }
+      if (bF[bi] & 1) this.wdirty[b] = 1;
+      if (bF[bi] & 2) this.dirty[b] = 1;
+      if (bM[b] > M_SHOW) { this.dirty[b] = 1; bM[b] = 0; }
+    }
+    // the run-off that ran on into the next cells (onto the rows either side of the band too)
+    for (let j = incLo; j <= incHi; j++) {
+      for (let k = j * n, ke = k + n; k < ke; k++) {
+        const v = inc[k];
+        if (v === 0) continue;
+        inc[k] = 0;
+        const w0 = w[k], b = ((j / B) | 0) * nb + (((k - j * n) / B) | 0);
+        w[k] = w0 + v; wet += v;
+        this.blockW[b] += v; wetB[b] = 1;
+        if (w0 + v > 0.004) { this.wdirty[b] = 1; if (w0 <= 0.004) this.dirty[b] = 1; }
+      }
+    }
+    this.poured += rainIn + rainSea; this.seaOut += rainSea + out;
+    this.soaked += drunk; this.dried += gone;
+    this.waterTotal += rainIn - drunk - gone - out;
+    if (st) { st.rain += rainIn; st.sea += rainSea; st.drunk += drunk; st.gone += gone; st.out += out; st.moved += moved; st.wet += wet; }
+    return moved;
   }
 
   // recompute the per-block water bookkeeping from w (after loading or clearing)
@@ -2134,6 +2339,26 @@ function unb64(str) {
   const u8 = new Uint8Array(s.length);
   for (let i = 0; i < s.length; i++) u8[i] = s.charCodeAt(i);
   return u8;
+}
+
+// moistDry with each block's own drying speed (dryB from b0, the band's first block: weather.js's sun on it)
+function moistDryB(m, w, mat, shore, j0, j1, n, dry, dryB, b0) {
+  const SW = 1 / 254, B = BLOCK;
+  let total = 0;
+  for (let j = j0; j < j1; j++) for (let i = 0, k = j * n; i < n; i++, k++) {
+    const v = m[k], sh = shore[k];
+    if (v <= 0 && !sh) continue;
+    if (w[k] <= 0) {
+      const g = mat[k], st = v * G_MST[g];
+      const d = dryB[b0 + ((i / B) | 0)] * dry * G_DRY[g] * (st >= 1 ? 1 : st * st > DRY2_MIN ? st * st : DRY2_MIN);
+      let nv = v > d ? v - d : 0;
+      if (sh) { let f = sh === 255 ? 1 : sh * SW; if (f > G_MMAX[g]) f = G_MMAX[g]; if (nv < f) nv = f; }
+      m[k] = nv;
+    }
+    else if (sh === 255) m[k] = G_MMAX[mat[k]];
+    total += m[k];
+  }
+  return total;
 }
 
 // stepMoisture's three loops over one row of blocks (cells k0..ke): drying, returning the row's total wetness

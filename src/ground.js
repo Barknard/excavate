@@ -34,14 +34,15 @@ const TREE_R = 1.2;         // how near a tree's trunk counts as the tree
 const STEEP_TRACK = 0.62, STEEP_SKID = 0.5, STEEP_WHEEL = 0.45;   // rise over run: about 32, 27 and 24 degrees
 const WADE_TRACK = 0.35, WADE_WHEEL = 0.25;                       // water deeper than this is out
 
-// a machine's numbers for driving (Lane V's machine limits, row 49, can take over here)
+// a machine's numbers for driving: Lane V's machine limits (m.limits.climb, .wade; row 49) when set, else by steering
 export function moverOf(m) {
   const S = (m && m.spec) || {}, hs = (m && m.halfSize) || S.halfSize || { x: 1, z: 1.5 };
+  const L = (m && m.limits) || S.limits || null;   // Lane V's per-machine limits (row 49): climb, wade
   const tracked = S.steer === 'track' || (!S.steer && m && m.kind === 'excavator'), skid = S.steer === 'skid';
   return {
     kind: m ? m.kind : '', tracked, skid, halfW: hs.x, halfL: hs.z,
-    maxSlope: tracked ? STEEP_TRACK : skid ? STEEP_SKID : STEEP_WHEEL,
-    maxWade: tracked ? WADE_TRACK : WADE_WHEEL,
+    maxSlope: L && L.climb > 0 ? L.climb : tracked ? STEEP_TRACK : skid ? STEEP_SKID : STEEP_WHEEL,
+    maxWade: L && L.wade > 0 ? L.wade : tracked ? WADE_TRACK : WADE_WHEEL,
     plow: !!m && m.kind === 'snowplow',
   };
 }

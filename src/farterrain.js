@@ -130,9 +130,9 @@ export class FarTerrain {
 
   // Row 42: the shower's dampness (damp.js) moves on; the far ground shows it. Returns true when it has moved far
   // enough to be seen since it was last drawn (so the picture rests between those steps while the ground dries).
-  stepDamp(dt, rain, dryMul) {
+  stepDamp(dt, rain, dryMul, depth = null) {   // (depth: the real rain a second, weather.js rows 43, 44; damp.js)
     const D = this.store.damp;
-    if (!D.step(dt, rain, dryMul) && !this.dampOn.value) return false;
+    if (!D.step(dt, rain, dryMul, depth) && !this.dampOn.value) return false;
     const on = D.any ? 1 : 0, sh = this.dampShown, v = D.v;
     let far = on !== this.dampOn.value;
     for (let k = 0; k < v.length && !far; k++) if (Math.abs(v[k] - sh[k]) > 0.01) far = true;
