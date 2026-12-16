@@ -45,6 +45,9 @@ const HEAD_REACH = 4.4;           // the furthest a felling head reaches from th
 // bodies, fitted to the models (see the head comment): two or three circles as wide as the body along its length
 const STAB_X = 0.62, STAB_L = 0.83;   // a backhoe's stabiliser mount (out from its middle) and leg length (backhoe.js)
 const STAB_UP = 1.6;   // past this turn a leg is folded up for driving (row 66)
+// a cement mixer's pump outriggers (pump.js LEGS: z of the front and back pair, sliding out from out0 to out1 beside
+// it, as the mixer's legs go 0 .. 1): a circle round each jack's foot while they are out (row 66)
+const MLEG_Z = [0.72, -2.0], MLEG_X0 = 0.55, MLEG_X1 = 1.72, MLEG_R = 0.26;
 const BODY = {
   excavator: [[0.62, 1.28, 0], [-0.62, 1.28, 0]],
   bulldozer: [[0.72, 1.2, 0], [-0.74, 1.2, 0]],
@@ -168,6 +171,14 @@ export function feet(m) {
       R = Math.max(R, Math.hypot(1.35, x) + 0.24);
     }
     out.push(T[0], T[1]);
+  } else if (m.kind === 'mixer' && m.legs > 0.01) {
+    const x = MLEG_X0 + (MLEG_X1 - MLEG_X0) * Math.min(1, m.legs * 2);   // (ahead of the eased slide: never short of it)
+    if (T.length < 4) T.push([0, 0, 0], [0, 0, 0]);
+    for (let k = 0; k < 4; k++) {
+      T[k][0] = MLEG_Z[k >> 1]; T[k][1] = MLEG_R; T[k][2] = k % 2 ? -x : x;
+      R = Math.max(R, Math.hypot(MLEG_Z[k >> 1], x) + MLEG_R);
+    }
+    out.push(T[0], T[1], T[2], T[3]);
   } else if (m.kind === 'excavator' && m.pose && m.pose.y + 0.68 < LOW) {
     const p = m.pose, d = p.r - 0.1;
     T[0][0] = Math.cos(p.swing) * d; T[0][1] = 0.72; T[0][2] = Math.sin(p.swing) * d;
