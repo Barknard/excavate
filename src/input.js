@@ -97,6 +97,10 @@ const JOB_WORDS = { dig: 'dig here', load: 'load up here', fill: 'fill in here',
 const DIG_JOBS = new Set(['dig', 'load']), BUILD_JOBS = new Set(['fill', 'dump']);
 // machines with no job ring whose painted patch digs (a blade or plow cuts down to a level)
 const DIG_KINDS = new Set(['bulldozer', 'grader', 'snowplow']);
+// The preserve's stacked orders: a far patch painted for a machine already working a patch (or already driving to
+// one) waits its turn instead of calling the machine away (preserve.js areaTrip starts a long drive, which drops the
+// work it had). A patch this near, inside the sim window, joins the work at once, as in the sandbox (preserve.js TRIP)
+const LATER_NEAR = 16;
 
 export class Input {
   constructor({ canvas, camera, sand, fleet, scenery, audio, marker, particles, hooks }) {
@@ -109,6 +113,7 @@ export class Input {
     this.lastSleepy = 0;
     this.holdTimer = null;
     this.combo = { step: 0, t: 0 };
+    this.later = new Map();     // machine -> [{ reg, go, t0, snap }]: painted patches waiting their turn (the preserve)
     this.fingerLevel = 0; this.scrapeLevel = 0; this.pourLevel = 0; this.waterLevel = 0;
     this.brushName = 'L';
     this.sel = 'shovel';        // a tool name or a machine
@@ -278,6 +283,7 @@ export class Input {
   // painted patch gives it a job (areaOrder: the one lit on its job ring, or its own job without a ring).
   tapOrder(m, w) {
     const drop = this.dropLit(m), ok = drop ? this.jobs.tap(m, w) : m.goTo ? m.goTo(w) : m.command(w);
+    if (ok && !drop) this.dropLater(m);   // a move: the patches it had waiting are forgotten
     if (ok) logOrder(m, drop ? 'unload spot here' : m.kind === 'crane' ? 'swing over here' : 'drive here');
     return ok;
   }
@@ -300,6 +306,65 @@ export class Input {
     if (this.jobs) return this.jobs.area(m, reg);
     if (!m.workArea(reg)) return false;
     if (m.area !== reg) this.marker.paint.forget(reg);   // joined an area it is already working: that one shows it
+    return true;
+  }
+
+  // ---------- the preserve's stacked orders ----------
+  // the painted work a machine has now: the patch it is working (with orders still on it), or the one it drives to
+  areaWork(m) {
+    if (m.pendingArea && !m.pendingArea.finished) return m.pendingArea;
+    const a = m.area;
+    if (!a || a.finished) return null;
+    if ((m.target && m.target.area) || (m.job && m.job.area === a) || (m.orders && m.orders.some((o) => o.area))) return a;
+    return null;
+  }
+  // a far patch for a machine that already has painted work: it waits its turn (shown painted all the while), and
+  // starts once that work is done (update). True: queued. Only on the preserve (the sandbox never sends a machine away).
+  queueArea(m, reg, go) {
+    if (!this.hooks.areaTrip || !m || !m.root || m.kind === 'crane' || !reg || !reg.count) return false;
+    const after = this.areaWork(m), q = this.later.get(m);
+    if (!after && !(q && q.length)) return false;
+    const I = reg.info(), p = m.root.position;
+    const rad = Math.max(I.amax - I.amin, I.bmax - I.bmin) / 2;
+    if (!(q && q.length) && this.sand.inside(I.cx, I.cz, 3) && Math.hypot(I.cx - p.x, I.cz - p.z) - rad < LATER_NEAR) return false;
+    const P = this.marker && this.marker.paint;
+    if (P) P.loose.add(reg);   // stays on show, at full strength, while it waits
+    (q || this.later.set(m, []).get(m)).push({ reg, go, t0: performance.now(), snap: null });
+    playlog.event('order-later', { m: m.kind, waiting: this.later.get(m).length });
+    return true;
+  }
+  // forget the patches a machine had waiting (a new move, a tapped tree or rock, the stop sign): their paint fades
+  dropLater(m) {
+    const q = this.later.get(m);
+    if (!q) return;
+    this.later.delete(m);
+    const P = this.marker && this.marker.paint;
+    for (const e of q) { if (P) { P.loose.delete(e.reg); P.drop(e.reg); } else e.reg.finishAll(); }
+  }
+  // each frame: a machine whose painted work is done starts the next patch it had waiting. Work that stopped
+  // part done (the stop sign, a reset, a trip that never got there) takes the waiting patches with it.
+  updateLater() {
+    if (!this.later.size) return false;
+    const P = this.marker && this.marker.paint;
+    for (const [m, q] of this.later) {
+      const e = q[0];
+      if (!e || m.parked || m.parkWanted || m.state === 'asleep' || m.state === 'sleeping' || e.reg.finished || (m.stoppedAt || 0) > e.t0) { this.dropLater(m); continue; }
+      // the work it has now (and its orders on painted cells), frame by frame, so work that was called off can be told
+      // from work that was finished: called off (the stop sign, a reset) takes the waiting patches with it
+      const w = this.areaWork(m), n = m.orders ? m.orders.reduce((k, o) => k + (o.area ? 1 : 0), 0) : 0, was = e.snap;
+      e.snap = { w, n, pend: m.pendingArea || null };
+      if (was && was.n >= 2 && n === 0) { this.dropLater(m); continue; }   // every order on its patch gone at once
+      if (w) continue;
+      if (was && was.w && was.n >= 1) { this.dropLater(m); continue; }   // its work and the order it was on, gone
+      if (was && was.pend && was.pend.finished && was.pend !== m.area) { this.dropLater(m); continue; }   // never got there
+      if ((m.steps && m.steps.length) || m.state !== 'ready') continue;
+      q.shift();
+      if (!q.length) this.later.delete(m); else q[0].snap = null;
+      if (P) P.loose.delete(e.reg);
+      const far = !!this.hooks.areaTrip(m, e.reg, e.go);
+      if (!far && !e.go()) { if (P) P.drop(e.reg); else e.reg.finishAll(); }
+      this.hooks.wake();
+    }
     return true;
   }
 
@@ -592,7 +657,8 @@ export class Input {
           if (ok && again) this.markLevels(m, s.region, again, old);
           return ok;
         };
-        const far = !!(!this.dropLit(m) && this.hooks.areaTrip && this.hooks.areaTrip(m, s.region, go));
+        const later = !this.dropLit(m) && this.queueArea(m, s.region, go);
+        const far = later || !!(!this.dropLit(m) && this.hooks.areaTrip && this.hooks.areaTrip(m, s.region, go));
         if (far || go()) { this.audio.tock(); this.hooks.commanded(m); this.logArea(m, s.region, far); return; }
         P.drop(s.region);
         this.nope(m);   // a patch it could not take: no job, and no drive either
@@ -618,14 +684,14 @@ export class Input {
       if (quick && this.hooks.trip && !this.dropLit(m)) {
         const w = this.worldAt(p.x, p.y);
         if (w && this.onMap(w) && this.workTap(m, w, p.x, p.y)) return;   // (row 40) a tree or a rock out there
-        if (w && this.hooks.trip(m, w)) { this.particles.tapPuff(w); this.audio.tock(); this.hooks.commanded(m); logOrder(m, 'long drive there'); return; }
+        if (w && this.hooks.trip(m, w)) { this.dropLater(m); this.particles.tapPuff(w); this.audio.tock(); this.hooks.commanded(m); logOrder(m, 'long drive there'); return; }
       }
       if (quick) this.tapScenery(p.x, p.y);
       return;
     }
     if (this.workTap(m, p.cur, p.x, p.y)) return;   // (row 40) a tap on a tree or a rock: the machine works it
     this.particles.tapPuff(p.cur);
-    if (this.hooks.trip && !this.dropLit(m) && this.hooks.trip(m, p.cur)) { this.audio.tock(); this.hooks.commanded(m); logOrder(m, 'long drive there'); return; }   // far from it: a long drive
+    if (this.hooks.trip && !this.dropLit(m) && this.hooks.trip(m, p.cur)) { this.dropLater(m); this.audio.tock(); this.hooks.commanded(m); logOrder(m, 'long drive there'); return; }   // far from it: a long drive
     if (this.tapOrder(m, p.cur)) this.hooks.commanded(m);
   }
 
@@ -704,6 +770,7 @@ export class Input {
     const P = this.marker && this.marker.paint, go = () => m.workOn(best);
     const far = !!(P && P.spot && this.hooks.areaTrip && this.hooks.areaTrip(m, P.spot(best.x, best.z, 0.6), go));
     if (!far && !go()) return false;
+    this.dropLater(m);   // a tapped tree or rock is its job now
     if (P && P.glow) P.glow(best);
     this.audio.tock(); this.hooks.commanded(m); this.hooks.wake();
     playlog.event('work-tap', { m: m.kind, what: best.tree ? 'tree' : best.log ? 'log' : 'rock', far });
@@ -1265,6 +1332,7 @@ export class Input {
       if (x || y) { this.hooks.panBy(-x * sp, -y * sp); busy = true; }
     }
     busy = this.updateWaits() || busy;
+    busy = this.updateLater() || busy;
     busy = this.updateLoad(time) || busy;
     busy = this.updateHand(dt, time) || busy;
     this.audio.setFinger(this.fingerLevel);
