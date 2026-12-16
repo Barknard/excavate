@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import * as D from '../detail.js';
 import * as FD from '../fleetdetail.js';
 import { alongStroke } from '../region.js';
+import { cutFloor } from '../bite.js';
 import { LIM, Machine, _w } from './machine.js';
 import { BK, CB, DK, LR, Ram, ST, Y, YD, axle, box, cab, clamp, cyl, ease, gridInside, lamp, lampMarker, tailLamps, lerp, lerpAngle, loadKind, loadLook, marker, mats, pin, pointInPolygon, precleaner, profile, rbox, stack, steerWheel, tube, wrapAngle, HEFT } from './kit.js';
 import { loaderBucket } from './loaderbase.js';
@@ -358,7 +359,7 @@ export class Backhoe extends Machine {
         for (const q of [BH_TEETH, BH_CUT]) {
           const w = this.hbucket.localToWorld(this.t3.copy(q));
           if (!this.sand.inside(w.x, w.z, 0.3)) continue;
-          const c = this.sand.cutBelow(w.x, w.z, 0.3, Math.max(0, w.y), room - got, mo);
+          const c = this.sand.cutBelow(w.x, w.z, 0.3, Math.max(0, cutFloor(this, w.x, w.z, w.y)), room - got, mo);   // (row 77: not under a dig's floor)
           got += c; mw += c * mo.v;
           if (c > gk) { gk = c; km = mo.mat; }
         }
