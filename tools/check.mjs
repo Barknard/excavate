@@ -303,6 +303,15 @@ if (!FAST && !failed && !process.env.NOCREW && fs.existsSync(path.join(GAME, 'to
     over.length ? fail('crew', `${line} (limits idle ${CREW_IDLE}%, blocked ${CREW_BLOCKED}%, crowd ${CREW_CROWD}; over in ${over.join(' ')})`) : ok('crew', line);
   }
 }
+// 10 pour: the cement mixer and pump pour lay an even slab where brushed and nothing drives on it while fresh (Lane U's meter, tools/pourcheck.mjs, fixed dice)
+if (!FAST && !failed && !process.env.NOPOUR && fs.existsSync(path.join(GAME, 'tools/pourcheck.mjs'))) {
+  const r = spawnSync(process.execPath, [path.join(GAME, 'tools/pourcheck.mjs')], { cwd: GAME, encoding: 'utf8', timeout: 3 * 60 * 1000 });
+  const out = String(r.stdout || '');
+  const bad = out.split('\n').filter((l) => l.startsWith('FAIL'));
+  const n = out.split('\n').filter((l) => l.startsWith('ok')).length;
+  if (r.status === 0) ok('pour', `${n} pour checks passed (line and L pours, no driving on fresh cement)`);
+  else fail('pour', (bad.length ? bad.join('; ') : 'the pour check did not run:\n' + String(r.stderr || out).slice(-2000)));
+}
 fs.rmSync(RUN, { recursive: true, force: true });
 console.log(failed ? `\n${failed} stage(s) failed: do not push` : '\nall checks passed');
 process.exit(failed ? 1 : 0);
