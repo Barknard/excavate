@@ -54,6 +54,7 @@ import * as THREE from 'three';
 import { BLOCK } from './sim.js';
 import { MAP_X0, MAP_X1, MAP_Z0, MAP_Z1 } from './chunks.js';
 import { Waterfall } from './falls.js';
+import { season } from './season.js';
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const smooth = (a, b, v) => { const t = clamp((v - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
@@ -153,6 +154,9 @@ export class Weather {
     const geo = preserve && preserve.store && preserve.store.geo;
     this.falls = geo && geo.on && geo.fall ? new Waterfall(geo.fall, sand) : null;
     if (this.falls && scene) scene.add(this.falls.group);
+    // row 55: what drifts down round the camera in this season (snow, leaves, blossom; nothing in summer)
+    this.drift = season.now !== 'summer' && typeof window !== 'undefined' ? new Drift(season.now) : null;
+    if (this.drift && scene) scene.add(this.drift.points);
   }
 
   // ---------------- the sky ----------------
@@ -384,6 +388,12 @@ export class Weather {
     const far = this.preserve && this.preserve.far, dryMul = 1 + DRY_SUN * this.sun;
     const dampMoved = far && far.stepDamp ? far.stepDamp(dt, this.rain, dryMul, this.real ? this.winRain : null) : false;
     const fallMoved = this.falls ? this.falls.update(dt, this.wind, this.daylight && this.daylight.tint) : false;
+    if (this.drift) {
+      // row 55: in winter what falls from the clouds is snow, so the rain's streaks round the camera (extras.js) are
+      // not drawn; the snow drifting down shows it instead, as a light flurry when nothing is falling from the sky
+      if (this.drift.mode === 'winter' && R && R.drops) R.drops.visible = false;
+      this.drift.update(dt, this.view(), this.sand, this.wind, this.windSpeed, this.rain, this.zoom(), this.daylight);
+    }
     if (typeof performance !== 'undefined') { this.stats.ms += performance.now() - t0; this.stats.frames++; }
     return fallMoved || (CLOUDS_DRAW && shown && playing) || (easing && playing) || this.rain > 0.001 || show || dampMoved;
   }
@@ -615,3 +625,89 @@ export class Weather {
 const _white = new THREE.Color(1, 1, 1);
 const _cloudTop = new THREE.Color('#ffffff'), _cloudUnder = new THREE.Color('#dfe6ef'), _rainUnder = new THREE.Color('#bcc8d6');
 const _cloudBg = new THREE.Color('#cfdbe3'), _sunBg = new THREE.Color('#aedcf7'), _sunTint = new THREE.Color('#fff6e6');
+
+// ---------------- row 55: snow, leaves and blossom drifting down ----------------
+// Eddie: "All four, follow the calendar". Round whatever the camera looks at, a few hundred soft points drift down in
+// the season's way: in winter snowflakes, a light flurry always and thicker while the clouds are letting it fall (the
+// 'rain' then falls as snow: its water still reaches the ground in the sim, as wet snow would); in autumn leaves
+// tumbling down, more in a breeze; in spring a few blossom petals. One draw call, moved in the shader (nothing to
+// copy a frame), and never a reason to keep drawing: they move while the picture is being drawn anyway, and only the
+// snow from the clouds (the shower) keeps it drawing, as the rain did. They fade out when zoomed far out.
+const DRIFT = {
+  winter: { n: 900, fall: 1.1, sway: 0.35, size: 0.1, base: 0.3, kind: 0 },
+  autumn: { n: 120, fall: 0.9, sway: 0.9, size: 0.2, base: 0.55, kind: 1 },
+  spring: { n: 70, fall: 0.6, sway: 0.7, size: 0.13, base: 0.5, kind: 2 },
+};
+class Drift {
+  constructor(mode) {
+    const D = this.D = DRIFT[mode];
+    this.mode = mode; this.t = 0; this.wx = 0; this.wz = 0; this.den = D.base;
+    const N = D.n, seed = new Float32Array(N * 4);
+    for (let i = 0; i < N; i++) seed.set([Math.random() * 2 - 1, Math.random() * 2 - 1, Math.random(), Math.random()], i * 4);
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(N * 3), 3));
+    geo.setAttribute('seed', new THREE.BufferAttribute(seed, 4));
+    this.u = {
+      uC: { value: new THREE.Vector3() }, uR: { value: 20 }, uT: { value: 0 }, uW: { value: new THREE.Vector2() },
+      uA: { value: 0 }, uDen: { value: D.base }, uPx: { value: 800 }, uTint: { value: new THREE.Color(1, 1, 1) },
+    };
+    const mat = new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, fog: false, uniforms: this.u,
+      vertexShader: `uniform vec3 uC; uniform vec2 uW; uniform float uR, uT, uDen, uPx; attribute vec4 seed;
+        varying float vK, vRot;
+        void main() {
+          float H = 14.0, fall = ${D.fall.toFixed(3)} * (0.75 + 0.5 * seed.w), sway = ${D.sway.toFixed(3)};
+          float ph = seed.z * 6.2832;
+          float y = uC.y - 1.0 + H - mod(uT * fall + seed.z * H, H);
+          float r2 = 2.0 * uR;
+          float x = mod(seed.x * uR + uW.x + uR, r2) - uR + sin(uT * 0.9 + ph) * sway;
+          float z = mod(seed.y * uR + uW.y + uR, r2) - uR + cos(uT * 0.7 + ph * 1.3) * sway * 0.7;
+          vK = seed.w; vRot = uT * (1.0 + seed.w * 2.0) + ph;
+          vec4 mv = modelViewMatrix * vec4(uC.x + x, y, uC.z + z, 1.0);
+          gl_Position = projectionMatrix * mv;
+          // uDen: the share of them out now (the rest wait off screen)
+          if (fract(seed.w * 7.13 + seed.z) < uDen) gl_PointSize = max(1.5, ${D.size.toFixed(3)} * (0.7 + 0.6 * seed.w) * projectionMatrix[1][1] * uPx * 0.5);
+          else { gl_PointSize = 0.0; gl_Position = vec4(2.0, 2.0, 2.0, 1.0); }
+        }`,
+      fragmentShader: `uniform float uA; uniform vec3 uTint; varying float vK, vRot;
+        void main() {
+          vec2 p = gl_PointCoord - 0.5;
+          ${D.kind === 0 ? `
+          float d = length(p);
+          float a = 1.0 - smoothstep(0.15, 0.5, d);
+          gl_FragColor = vec4(vec3(0.97, 0.985, 1.0) * uTint, a * uA);` : `
+          float c = cos(vRot), s = sin(vRot);
+          vec2 q = vec2(c * p.x - s * p.y, s * p.x + c * p.y);
+          float e = length(q / vec2(0.46, ${D.kind === 1 ? '0.24' : '0.3'}));
+          if (e > 1.0) discard;
+          vec3 col = ${D.kind === 1 ? `vK < 0.33 ? vec3(0.88, 0.47, 0.17) : vK < 0.66 ? vec3(0.8, 0.27, 0.17) : vec3(0.91, 0.7, 0.24)` : `vK < 0.6 ? vec3(1.0, 0.72, 0.82) : vec3(1.0, 0.95, 0.97)`};
+          col *= mix(0.72, 1.0, 1.0 - smoothstep(0.7, 1.0, e));   // a darker rim, like the toy outline
+          gl_FragColor = vec4(col * uTint, uA);`}
+        }`,
+    });
+    this.points = new THREE.Points(geo, mat);
+    this.points.frustumCulled = false; this.points.renderOrder = 6; this.points.visible = false;
+    this.points.name = 'season-drift';
+  }
+
+  // v: the view {x, z, r}; rain: the shower where the camera looks (0..1); span: world units across the screen
+  update(dt, v, sand, wind, windSpeed, rain, span, day) {
+    const D = this.D, u = this.u;
+    this.t += dt;
+    // the wind carries them along (snow and petals a little, leaves more)
+    const carry = this.mode === 'autumn' ? 1.2 : 0.7;
+    this.wx += wind[0] * windSpeed * carry * dt; this.wz += wind[1] * windSpeed * carry * dt;
+    const want = this.mode === 'winter' ? D.base + (1 - D.base) * Math.min(1, rain * 1.3)
+      : this.mode === 'autumn' ? D.base + 0.45 * Math.min(1, windSpeed / 1.5) : D.base;
+    this.den += (want - this.den) * Math.min(1, dt / 3);
+    const far = Math.max(0, Math.min(1, (span - 40) / 30));   // zoomed far out they fade away
+    const a = (this.mode === 'winter' ? 0.9 : 1) * (1 - far);
+    this.points.visible = a > 0.01;
+    if (!this.points.visible) return;
+    const gy = sand && sand.heightAt ? sand.heightAt(v.x, v.z) : 0;
+    u.uC.value.set(v.x, Number.isFinite(gy) ? gy : 0, v.z); u.uR.value = v.r * 1.25 + 2; u.uT.value = this.t;
+    u.uW.value.set(this.wx, this.wz); u.uA.value = a; u.uDen.value = this.den;
+    u.uPx.value = (window.innerHeight || 800) * (window.devicePixelRatio || 1);
+    if (day && day.tint) u.uTint.value.copy(day.tint);
+  }
+}
