@@ -5,8 +5,10 @@ import * as D from '../detail.js';
 import * as FD from '../fleetdetail.js';
 import { BUCKETERS, YIELD, recruit, greet, helpOrder, letGo, areasOf, sourceSpot } from '../team.js';
 import { TRUCK_COMMON, TruckBase, truckChassis, truckWheels } from './truckbase.js';
-import { BL, CB, CH, DK, GR, OR, ST, TAU, WH, Y, box, clamp, cyl, ease, ladder, lampMarker, lerp, loadKind, marker, mat, pin, rails, rbox, rod, torus, HEFT } from './kit.js';
+import { BL, CB, DK, OR, TAU, WH, Y, box, clamp, cyl, ease, ladder, lampMarker, lerp, lerpAngle, loadKind, marker, pin, rails, rbox, rod, torus, wrapAngle, HEFT, Ram } from './kit.js';
 import { LIM, _v } from './machine.js';
+import { CELL, Region } from '../region.js';
+import { BOOM, FOLDED, LEGS, QUARTERS, addCells, buildBoom, left, newJob, pathOf, pickSetup, reachable, solveBoom } from './pump.js';
 
 // ------------------------------------------------------------------ cement mixer
 export const MIX_CAP = 120;
@@ -30,13 +32,14 @@ export const MIX_POURS = {
   rock: { mat: 6, moist: 0.1, col: GROUND[6].gcol[0] },   // coarse rubble, nearly dry
   water: { water: true, col: '#4b9fe0' },
 };
-const MIX_WATER = 6;   // water poured per second
-// The chute: a trough on a pivot under the drum's mouth, and two telescoping sections inside it that slide out when
-// the pour is far, up to 2.5 times the folded length (base + 2 ext = 2.37). It tips down while it pours.
-const CHUTE = { y: 1.65, z: -2.2, base: 0.95, ext: 0.71, x1: -0.2, tilt: 0.32, swing: 1.05, drop: -0.12, lip: 0.12 };
-// how far from the pivot (on the ground) the pour lands for an extension e (0 folded .. 1 all the way out)
-const chuteReach = (e) => (CHUTE.base + 2 * CHUTE.ext * e) * Math.cos(CHUTE.tilt) - CHUTE.drop * Math.sin(CHUTE.tilt) + CHUTE.lip;
-const REACH0 = chuteReach(0), REACH1 = chuteReach(1);
+// A pour's layer: the drum shares about two loads over the shape, no thinner than LAYER[0] and no thicker than
+// LAYER[1] (a castle's tower, a build job's pour, may stand taller). Cement comes out of the pump a stiff mix (PUMP_WET),
+// wet enough to look poured but firm enough to keep the brushed shape instead of running off it.
+const LAYER = [0.12, 0.25], LAYER_BUILD = [0.2, 0.7], PUMP_WET = 0.5;
+const WATER_DEPTH = 0.1;   // water poured on each cell (height), from the truck's tank
+const POUR_SET = 0.6;      // how packed a poured layer settles (sim.js pack: 0 loose .. 1 rolled hard)
+const SCREED = 0.4;        // how fast a fresh pour levels itself over its cell (flattenRect strength at 10 frames a second)
+const EDGE_IN = -0.2;      // on the shape's edge a quarter's part goes this far toward the cell's middle (1: none)
 let MIXLOOK = null;   // shared: the band and hopper heap geometry, their outlines, and a toon colour per pour
 function mixLook(kind) {
   if (!MIXLOOK) {
@@ -52,22 +55,9 @@ export class MixerTruck extends TruckBase {
   constructor(o) {
     super(o, MIXER);
     this.drumSpeed = 0;
-    this.chuteT = 0; this.chuteX = 0; this.chuteYaw = 0;   // chute: tipped down (0..1), slid out (0..1), swung (radians)
-    this.aimX = 0; this.aimYaw = 0;
-    this._tip = new THREE.Vector3(); this._piv = new THREE.Vector3(); this.pourAt = new THREE.Vector3();
     this.setPour('cement');
   }
-  onStop() { this.foldChute(false); }
-  // slide the chute in, swing it straight and tip it back up (next: as the very next step, else after the others)
-  foldChute(next) {
-    const c0 = this.chuteT, x0 = this.chuteX, y0 = this.chuteYaw;
-    if (c0 < 0.01 && x0 < 0.01 && Math.abs(y0) < 0.01) return;
-    const st = { k: 'anim', dur: 0.4 + 0.5 * x0 + 0.3, fn(k) {
-      this.chuteX = x0 * (1 - ease(k * 1.6)); const e = 1 - ease(k * 1.6 - 0.6);   // slide in, then fold
-      this.chuteT = c0 * e; this.chuteYaw = y0 * e; return 0.5;
-    } };
-    if (next) this.steps.unshift(st); else this.steps.push(st);
-  }
+  onStop() { this.foldUp(true); }
 
   // what the drum pours from now on (MIX_POURS; the job ring sets it): its band and hopper heap take that colour
   setPour(kind) {
@@ -130,37 +120,28 @@ export class MixerTruck extends TruckBase {
     FD.mixerDrum(dr);
     dr.build(spin);
     root.add(drum);
-    // the chute
-    const chute = new THREE.Group(); chute.name = 'chute';
-    chute.position.set(0, 1.65, -2.2);
-    const ch = new CB();
-    ch.add(new THREE.CylinderGeometry(0.17, 0.17, 0.95, 10, 1, true, Math.PI / 2, Math.PI).rotateX(Math.PI / 2).rotateZ(Math.PI), GR, 0, 0, -0.47);
-    ch.add(box(0.36, 0.03, 0.95), DK, 0, -0.17, -0.47, 0, 0, 0, false);
-    ch.add(pin(0.05, 0.4), ST);
-    ch.add(box(0.26, 0.02, 0.93), ST, 0, -0.09, -0.47, 0, 0, 0, false);              // the trough's light floor (seen from above)
-    FD.mixerChute(ch);
-    ch.build(chute);
-    // two telescoping sections, nested inside the trough; each slides out by CHUTE.ext (see applyChute)
-    let host = chute;
-    for (const [nm, r, z, fy, fw] of [['chuteX1', 0.15, CHUTE.x1, -0.085, 0.22], ['chuteX2', 0.13, 0, -0.08, 0.18]]) {
-      const g = new THREE.Group(); g.name = nm;
-      g.position.set(0, -0.015, z);
-      const c = new CB();
-      c.add(new THREE.CylinderGeometry(r, r, 0.75, 10, 1, true, Math.PI / 2, Math.PI).rotateX(Math.PI / 2).rotateZ(Math.PI), ST, 0, 0, -0.375);
-      c.add(box(r * 2 + 0.03, 0.04, 0.06), Y, 0, -r + 0.005, -0.72, 0, 0, 0, false);   // a yellow lip on each end
-      c.add(box(fw, 0.02, 0.73), CH, 0, fy, -0.375, 0, 0, 0, false);                     // its light floor
-      c.build(g);
-      host.add(g);
-      host = g;
-    }
-    root.add(chute);
+    // the pump: the turret behind the cab, the boom folded back over the drum, the outrigger legs (pump.js)
+    buildBoom(root);
     return root;
   }
 
   rigMore() {
-    this.drumSpin = this.part('drumSpin'); this.chute = this.part('chute');
-    this.chute.rotation.order = 'YXZ';   // tip down first, then swing: the swing is the chute's heading on the ground
-    this.chuteX1 = this.part('chuteX1'); this.chuteX2 = this.part('chuteX2');
+    this.bp = { ...FOLDED };     // the boom's pose (pump.js): turret yaw, section angles
+    this.legs = 0;               // outriggers: 0 tucked in .. 1 out and down
+    this.hoseLen = 0.35;         // the end hose: short and curled up folded, hanging long while it pours
+    this.hose = new THREE.Vector3(); this.hoseOn = false;   // where the hose is over the ground, while it pours
+    this._hp = new THREE.Vector3(); this._pose = {};
+    this.drumSpin = this.part('drumSpin');
+    this.turret = this.part('turret');
+    this.boom1 = this.part('boom1'); this.boom2 = this.part('boom2'); this.boom3 = this.part('boom3');
+    this.hoseG = this.part('boomHose'); this.hoseL = this.part('boomHoseLen');
+    this.legG = [0, 1, 2, 3].map((k) => this.part('leg' + k));
+    this.jackG = [0, 1, 2, 3].map((k) => this.part('jack' + k));
+    this.footG = [0, 1, 2, 3].map((k) => this.part('foot' + k));
+    this.footY = [0.5, 0.5, 0.5, 0.5];
+    // the ram that lifts the first section, from the turret to the section's belly
+    this.liftRam = new Ram(this.turret, 0.065, 0.62, Y);
+    this._ra = new THREE.Vector3(); this._rb = new THREE.Vector3();
     // the pour's colour: a band round the drum and a heap in the hopper (hidden for the plain cement mix)
     const L = mixLook();
     const belt = new THREE.Mesh(L.belt), heap = new THREE.Mesh(L.heap);
@@ -169,64 +150,140 @@ export class MixerTruck extends TruckBase {
     this.drumSpin.add(belt, bo); this.model.add(heap, ho);
     this.looks = [belt, heap, bo, ho];
     for (const m of this.looks) m.visible = false;
+    this.applyBoom();
   }
-  // the chute's pose from chuteT, chuteX, chuteYaw (cheap: called every frame it runs)
-  applyChute() {
-    const c = this.chute, e = this.chuteX * CHUTE.ext;
-    c.rotation.x = -this.chuteT * CHUTE.tilt;
-    c.rotation.y = this.chuteYaw;
-    this.chuteX1.position.z = CHUTE.x1 - e;
-    this.chuteX2.position.z = -e;
+  // the boom, hose and legs from bp, hoseLen and legs (cheap: called every frame)
+  applyBoom() {
+    const P = this.bp;
+    this.turret.rotation.y = P.yaw;
+    this.boom1.rotation.x = -P.a1; this.boom2.rotation.x = -P.q2; this.boom3.rotation.x = -P.q3;
+    // the hose hangs straight down whatever the sections do, swaying a little while it pours
+    const t = this.t || 0, sw = this.hoseOn ? Math.sin(t * 2.3) * 0.05 : 0;
+    this.hoseG.rotation.set(P.a1 + P.q2 + P.q3 + sw, 0, this.hoseOn ? Math.sin(t * 1.7) * 0.03 : 0);
+    this.hoseL.scale.y = this.hoseLen;
+    // the lift ram: from the turret's front to under the first section
+    const A = this._ra.set(0, 0.12, 0.42), B = this._rb.set(0, -0.14, 1.15);
+    this.boom1.updateMatrix(); B.applyMatrix4(this.boom1.matrix);
+    this.liftRam.set(A, B);
+    // the legs slide out, then each jack goes down to the sand under its own foot
+    const L = this.legs, out = ease(L * 2), down = ease(L * 2 - 1);
+    if (L > 0.01) {
+      this.root.updateMatrix();
+      const e = this.root.matrix.elements, sand = this.sand;
+      for (let k = 0; k < 4; k++) {
+        const x = (k % 2 ? -1 : 1) * LEGS.out1, z = LEGS.z[k >> 1];
+        const wx = e[0] * x + e[8] * z + e[12], wy = e[1] * x + e[9] * z + e[13], wz = e[2] * x + e[10] * z + e[14];
+        const rel = sand.inside(wx, wz) ? sand.heightAt(wx, wz) - wy : 0;
+        this.footY[k] = clamp(LEGS.y - rel, 0.15, 1.4);
+      }
+    }
+    for (let k = 0; k < 4; k++) {
+      const sx = k % 2 ? -1 : 1, d = lerp(0.12, this.footY[k], down);
+      this.legG[k].position.x = sx * lerp(LEGS.out0, LEGS.out1, out);
+      this.jackG[k].scale.y = d;
+      this.footG[k].position.y = -d;
+    }
   }
-  // where the chute's tip is in the world (this._tip), and where what falls off it lands (this.pourAt, on the ground)
-  tipWorld() {
-    this.applyChute();
-    const c = this.chute;
-    c.updateWorldMatrix(true, false);
-    const T = this._tip.set(0, CHUTE.drop, -(CHUTE.base + 2 * CHUTE.ext * this.chuteX)).applyMatrix4(c.matrixWorld);
-    const P = this._piv.set(0, 0, 0).applyMatrix4(c.matrixWorld);
-    let dx = T.x - P.x, dz = T.z - P.z;
-    const d = Math.hypot(dx, dz) || 1; dx /= d; dz /= d;
-    const x = T.x + dx * CHUTE.lip, z = T.z + dz * CHUTE.lip;
-    this.pourAt.set(x, this.sand.inside(x, z) ? this.ground(x, z) : 0, z);
-    return T;
+  folded() { return this.legs < 0.01 && Math.abs(wrapAngle(this.bp.yaw - FOLDED.yaw)) < 0.02 && this.bp.a1 < 0.02 && this.bp.q2 > FOLDED.q2 - 0.02; }
+
+  // the boom pose that puts the hose over (x, z) (world), into out
+  poseFor(x, z, out) {
+    const [lx, lz] = this.toLocal(x, z), dz = lz - BOOM.TZ;
+    const r = Math.hypot(lx, dz);
+    const piv = this.root.position.y + BOOM.TY + BOOM.PIV;
+    const g = this.sand.inside(x, z) ? this.ground(x, z) : this.root.position.y;
+    solveBoom(r, g + BOOM.TIP_UP + BOOM.HOSE - piv, out);
+    out.yaw = Math.atan2(lx, dz);
+    return out;
   }
-  // swing and slide the chute so the pour lands on o (as near as it reaches): sets aimYaw and aimX
-  aimAt(o) {
-    const [tx, tz] = this.toLocal(o.x, o.z);
-    const dx = tx, dz = tz - CHUTE.z;
-    this.aimYaw = clamp(Math.atan2(-dx, -dz), -CHUTE.swing, CHUTE.swing);
-    const D = Math.hypot(dx, dz);
-    this.aimX = clamp((D - REACH0) / (REACH1 - REACH0), 0, 1);
-  }
-  // o is behind the truck where the chute can reach it from here (no need to drive)
-  inReach(o) {
-    const [tx, tz] = this.toLocal(o.x, o.z);
-    const dx = tx, dz = tz - CHUTE.z, D = Math.hypot(dx, dz);
-    return dz < -0.6 && D > REACH0 - 0.15 && D < REACH1 - 0.1 && Math.abs(Math.atan2(-dx, -dz)) < CHUTE.swing * 0.85;
-  }
-  // near enough behind for the chute to pour on o (a little short is fine)
-  canAim(o) {
-    const [tx, tz] = this.toLocal(o.x, o.z);
-    const dx = tx, dz = tz - CHUTE.z;
-    return dz < -0.3 && Math.hypot(dx, dz) < REACH1 + 0.6 && Math.abs(Math.atan2(-dx, -dz)) < CHUTE.swing + 0.2;
-  }
-  // how far behind the truck's middle to stand: the folded chute's reach, or well out when that spot is no good (another
-  // machine there, off the sand, water) so the long chute reaches over
-  standOff(o) {
-    const near = -CHUTE.z + REACH0, far = -CHUTE.z + REACH0 + (REACH1 - REACH0) * 0.8;
-    const [fx, fz] = this.fwd(), x = o.x + fx * near, z = o.z + fz * near;
-    const [cx, cz] = this.clampXZ(x, z);
-    const S = this.sand, [ci, cj] = S.toCell(o.x, o.z), i = Math.round(ci), j = Math.round(cj);
-    const wet = i >= 0 && j >= 0 && i < S.n && j < S.n && S.w[S.idx(i, j)] > 0.04;
-    return Math.hypot(cx - x, cz - z) > 0.3 || this.crowd(x, z) > 0.2 || wet ? far : near;
+  // ease the boom toward a pose, the turret the short way round
+  easeBoom(to, k) {
+    const P = this.bp;
+    P.yaw = lerpAngle(P.yaw, to.yaw, k); P.a1 = lerp(P.a1, to.a1, k); P.q2 = lerp(P.q2, to.q2, k); P.q3 = lerp(P.q3, to.q3, k);
   }
 
-  // ---------- teamwork: an empty drum calls a free wheel loader or skid steer to top it up ----------
-  command(world) { if (!this.parked && this.pourKind !== 'water') this.wantFill(); const ok = super.command(world); this.tagPours(); return ok; }
-  workArea(a) { if (!this.parked && this.pourKind !== 'water') this.wantFill(); const ok = super.workArea(a); this.tagPours(); return ok; }
-  // each order keeps the pour it was given (pick soil, tap, pick clay, tap: soil there, then clay there)
+  // ---------- setting up and packing away ----------
+  // legs out and down (a soft clunk as the feet take the weight), then the boom lifts, turns and unfolds until the
+  // hose hangs over (x, z)
+  setUpStep(x, z) {
+    return { k: 'anim', dur: 5.2, fn(k, dt, s) {
+      if (!s.from) { s.from = { ...this.bp }; s.l0 = this.legs; s.to = this.poseFor(x, z, {}); s.hx = x; s.hz = z; }
+      this.v = 0; this.drumSpeed = 1.5; this.work = 0.6;
+      this.legs = Math.max(s.l0, Math.min(1, k / 0.3));
+      if (!s.clunk && this.legs >= 0.97) { s.clunk = true; if (this.audio && this.audio.clunk) this.audio.clunk(0.45); this.shake = Math.max(this.shake || 0, 0.25); }
+      const F = s.from, T = s.to, P = this.bp;
+      // lift the first section clear of the drum, swing round, then unfold the outer two (up and over)
+      const lift = ease((k - 0.28) / 0.2), turn = ease((k - 0.42) / 0.2), open = ease((k - 0.58) / 0.42);
+      P.a1 = lerp(lerp(F.a1, 1.25, lift), T.a1, open);
+      P.yaw = F.yaw + wrapAngle(T.yaw - F.yaw) * turn;
+      P.q2 = lerp(F.q2, T.q2, open); P.q3 = lerp(F.q3, T.q3, open);
+      this.hoseLen = lerp(0.35, 1, open);
+      this.hose.set(x, 0, z);
+      return 0.6;
+    } };
+  }
+  // the boom folds back over the drum, then the legs come up (next: as the very next step, else after the others)
+  foldUp(next) {
+    if (this.folded()) return;
+    const st = { k: 'anim', dur: 4.6, fn(k, dt, s) {
+      if (!s.from) { s.from = { ...this.bp }; s.l0 = this.legs; }
+      const F = s.from, P = this.bp;
+      this.v = 0; this.work = 0.6; this.hoseOn = false;
+      const close = ease(k / 0.4), turn = ease((k - 0.38) / 0.2), lower = ease((k - 0.55) / 0.2);
+      P.q2 = lerp(F.q2, FOLDED.q2, close); P.q3 = lerp(F.q3, FOLDED.q3, close);
+      P.a1 = lerp(lerp(F.a1, 1.25, close), FOLDED.a1, lower);
+      P.yaw = F.yaw + wrapAngle(FOLDED.yaw - F.yaw) * turn;
+      this.hoseLen = lerp(1, 0.35, close);
+      this.legs = s.l0 * (1 - ease((k - 0.75) / 0.25));
+      if (k >= 1) { this.bp = { ...FOLDED }; this.legs = 0; }
+      return 0.55;
+    } };
+    if (next) this.steps.unshift(st); else this.steps.push(st);
+  }
+
+  // ---------- a brushed shape (or a tap, or a build job's cells) to pour ----------
+  // A tap with the pour job lit pours a round pad there.
+  command(world) {
+    if (this.parked) return false;
+    const reg = new Region(this.sand.size);
+    const [x, z] = this.clampXZ(world.x, world.z, 1);
+    reg.stamp(x, z, 0.8);
+    if (!reg.count) reg.add(reg.cellOf(x, z));
+    return this.workArea(reg);
+  }
+  // The shape becomes one pour order (o.pump: its cells, pump.js newJob). Paint added while it pours the same stuff
+  // joins that pour; a different pick is a pour of its own, after this one.
+  workArea(shape) {
+    if (this.parked) return false;
+    const reg = Region.from(shape, this.sand.size);
+    if (!reg || !reg.count) return false;
+    if (this.helping) letGo(this);
+    let cells = reg.list;
+    if (this.area && !this.area.finished && this.area !== reg) {
+      const r2 = reg.inFrameOf(this.area), A = this.area;
+      cells = r2.list.filter((c) => !A.on[c] || A.want[c] === 0);
+      A.merge(r2);
+    } else this.area = reg;
+    this.keepClear = this.area;
+    if (!cells.length) return true;
+    const kind = this.pourKind;
+    const same = (o) => o && o.pump && o.pour === kind && !o.build && o.pump.area === this.area;
+    const J = same(this.target) ? this.target : this.orders.find(same);
+    if (J) { addCells(J.pump, cells); J.cells.push(...cells); this.idle = 0; return true; }
+    if (kind !== 'water') this.wantFill();
+    const I = reg.info(), [x, z] = this.clampXZ(I.cx, I.cz, 0.5);
+    const o = new THREE.Vector3(x, this.ground(x, z), z);
+    o.order = true; o.area = true; o.pour = kind;
+    o.pump = newJob(this.area, cells, reg); o.pump.area = this.area;
+    o.cells = cells.slice();   // the paint of all of it fades when the pour is done
+    this.orders.push(o);
+    this.idle = 0;
+    if (this.state === 'asleep' || this.state === 'sleeping') this.wake();
+    else if (this.state === 'ready') this.nextOrder();
+    return true;
+  }
   tagPours() { for (const o of this.orders) if (o.pour === undefined) o.pour = this.pourKind; }
+  // ---------- teamwork: an empty drum calls a free wheel loader or skid steer to top it up ----------
   wantFill() {
     if (this.job || this.load >= this.capacity * 0.35) return;
     const p = this.root.position, h = recruit(this.fleet, p.x, p.z, BUCKETERS);
@@ -239,7 +296,6 @@ export class MixerTruck extends TruckBase {
   readyForLoad(h) { return !!this.waitFill && !!this.job && this.job.mate === h && this.load < this.capacity - 1; }
   endJob() { const j = this.job; this.job = null; this.waitFill = false; if (j && j.mate && j.mate.helping === this) letGo(j.mate); }
   cancelOrders() { this.endJob(); super.cancelOrders(); }
-  update(dt, time) { if (this.job) this.teamTick(Math.min(dt, 0.05)); return super.update(dt, time); }
   teamTick(dt) {
     this.teamT = (this.teamT || 0) - dt;
     if (this.teamT > 0) return;
@@ -256,14 +312,19 @@ export class MixerTruck extends TruckBase {
     if (s) { j.src = s; helpOrder(h, s.x, s.z, this); }
   }
 
-  // a drum load taken evenly and very thinly from a wide disc of sand around the truck (mass-conserving)
-  selfLoad(vol, R = 3.4) {
+  // a drum load taken evenly and very thinly from a wide disc of sand around the truck (mass-conserving). avoid: a
+  // painted area (the shape it is pouring) it leaves alone, with a margin round it
+  selfLoad(vol, R = 3.4, avoid = null) {
     const p = this.root.position, mo = this.mo;
     const pts = [];
-    for (let x = -R; x <= R; x += 0.5) for (let z = -R; z <= R; z += 0.5) if (x * x + z * z <= R * R && this.sand.inside(p.x + x, p.z + z, 0.5)) pts.push([p.x + x, p.z + z]);
+    for (let x = -R; x <= R; x += 0.5) for (let z = -R; z <= R; z += 0.5) {
+      if (x * x + z * z > R * R || !this.sand.inside(p.x + x, p.z + z, 0.5)) continue;
+      if (avoid && avoid.contains(p.x + x, p.z + z, 0.9)) continue;
+      pts.push([p.x + x, p.z + z]);
+    }
     if (!pts.length) return 0;
     let got = 0, mw = 0;
-    const kv = [0, 0, 0, 0];   // how much of each kind of ground went in
+    const kv = GROUND.map(() => 0);   // how much of each kind of ground went in
     for (let pass = 0; pass < 3 && got < vol - 0.01; pass++) {
       const per = (vol - got) / pts.length;
       for (const [x, z] of pts) {
@@ -277,66 +338,151 @@ export class MixerTruck extends TruckBase {
     return got;
   }
 
+
+  // ---------- pouring ----------
+  // A pour order's steps: wait for a friend's bucket if the drum is low and one is coming, then set-up after set-up
+  // (nextSetup) until every cell of the shape is poured. Each set-up: drive beside the shape, legs down, boom out,
+  // pour every cell the hose reaches, boom in, legs up.
   plan(o) {
-    const steps = [];
+    const J = o.pump;
+    if (!J) return [];
     const kind = o.build ? 'cement' : MIX_POURS[o.pour] ? o.pour : this.pourKind, P = MIX_POURS[kind];
     this.showPour(kind);   // the drum shows what this order pours (back to the latest pick once it is poured)
-    const mix = { k: 'anim', dur: 3.0, fn(k, dt) { this.drumSpeed = 3; this.selfLoad(MIX_CAP * 0.7 * dt / 3.0); this.work = 0.8; return 0.85; } };
+    const steps = [];
     if (P.water) { if (this.job) this.endJob(); }
     else if (this.load < MIX_CAP * 0.35 && this.job && this.job.mate) {
-      // a friend with a bucket is coming to fill the drum: wait here for it (and mix a drum after all if it can't)
+      // a friend with a bucket is coming to fill the drum: wait here for it (the pour mixes more itself if it can't)
       steps.push({ k: 'anim', dur: 60, fn(k, dt, s) {
         this.waitFill = true; this.drumSpeed = 1.5; this.work = 0.2; this.idle = 0;
         const j = this.job, h = j && j.mate;
         const want = h ? Math.min(MIX_CAP * 0.6, (YIELD[h.kind] || 40) * 2.5) : 0;
         if (!h || this.load >= want) s.t = s.dur;
-        if (s.t >= s.dur) { this.waitFill = false; this.endJob(); if (this.load < 8) this.steps.splice(1, 0, mix); }
+        if (s.t >= s.dur) { this.waitFill = false; this.endJob(); }
         return 0.35;
       } });
-    } else if (this.load < 8) steps.push(mix);
-    // already standing where the chute reaches it: pour from here (the long chute slides out); else back up to it
-    if (!this.inReach(o)) {
-      steps.push(...this.approachRear(o, this.standOff(o), { must: false }));
-      // could not get all the way there (something parked in the way): pour if the long chute still reaches, else drop it
-      steps.push({ k: 'call', fn() { if (!this.canAim(o)) { this.steps.length = 0; this.v = 0; } } });
     }
-    steps.push({ k: 'anim', dur: 0.9, fn(k, dt, s) {
-      if (!s.aim) { s.aim = true; this.aimAt(o); s.c0 = this.chuteT; s.x0 = this.chuteX; s.y0 = this.chuteYaw; }
-      const e = ease(k);
-      this.chuteT = lerp(s.c0, 1, e); this.chuteYaw = lerp(s.y0, this.aimYaw, e);
-      this.chuteX = lerp(s.x0, this.aimX, ease(k * 1.25 - 0.25));   // tip down, then slide out
-      return 0.5;
-    } });
-    steps.push({ k: 'anim', dur: 4.0, fn(k, dt, s) {
-      // an area shares the drum out over its spots
-      if (s.keep === undefined) s.keep = o.area ? this.load * (1 - 1 / (1 + this.orders.filter((q) => q.area).length)) : 0;
-      this.pourOut(dt, k, s.keep, P); this.work = 0.8; return 0.8;
-    } });
-    steps.push({ k: 'call', fn() { this.foldChute(true); this.showPour(this.pourKind); } });
-    steps.push(this.straight(1.6));
+    steps.push({ k: 'call', fn() { this.nextSetup(o, P); } });
     return steps;
   }
-  // pour a little (P: the MIX_POURS entry) from the chute's tip; the chute sways a little round its aim to spread it
-  pourOut(dt, k, keep, P) {
-    this.drumSpeed = -2.5;
-    this.chuteT = 1; this.chuteX = this.aimX;
-    this.chuteYaw = this.aimYaw + Math.sin(this.t * 1.3) * 0.12;
-    const T = this.tipWorld(), A = this.pourAt;
-    const x = clamp(A.x, -LIM - 1, LIM + 1), z = clamp(A.z, -LIM - 1, LIM + 1);
-    if (P.water) {
-      if (this.sand.inside(x, z, 0.3)) this.sand.addWater(x, z, 0.55, MIX_WATER * dt);
-      const h = this.heading + this.chuteYaw;
-      if (Math.random() < 0.8) { _v.set(-Math.sin(h) * 0.6, -0.6, -Math.cos(h) * 0.6); this.particles.water(T, _v, 1); }
-      if (Math.random() < dt * 5) this.particles.splash({ x, z }, 3);
+  // where to set up next (pump.js pickSetup) and the drive there; nothing left: the order is done
+  nextSetup(o, P) {
+    const J = o.pump, A = J.area;
+    if (!J.per) {
+      // how much goes on each cell: an even layer (see LAYER), worked out once the order's tags are known
+      const spc = (CELL / this.sand.dx) ** 2, n = Math.max(1, J.cells.length);
+      if (P.water) J.per = WATER_DEPTH * spc;
+      else { const [t0, t1] = o.build ? LAYER_BUILD : LAYER; J.per = clamp(2 * MIX_CAP / (n * spc), t0, t1) * spc; }
+      J.dwell = clamp(24 / n, 0.07, 0.22);   // seconds on each cell: a big patch goes quicker
+      J.got = new Map();
+    }
+    if (J.setups >= 40 || !left(J).length) return;
+    const S = pickSetup(this, A, J);
+    if (!S) { for (const c of left(J)) J.skip.add(c); return; }   // nowhere reaches what is left: leave it
+    J.setups++; J.want = [S.x, S.z];
+    const p = this.root.position, steps = [];
+    if (Math.hypot(S.x - p.x, S.z - p.z) > 0.6 || Math.abs(wrapAngle(S.h - this.heading)) > 0.35) steps.push({ k: 'drive', x: S.x, z: S.z, face: S.h, tol: 0.5 });
+    steps.push({ k: 'call', fn() { this.startSetup(o, P); } });
+    this.steps.unshift(...steps);
+  }
+  // there (or as near as it got): set up and pour every cell the hose reaches from here, in rows
+  startSetup(o, P) {
+    const J = o.pump, A = J.area, p = this.root.position;
+    const path = pathOf(A, J, reachable(A, left(J), p.x, p.z, this.heading));
+    if (!path.length) {
+      // the spot it set out for did not work out (it stopped short, or the hose reaches nothing from there): not again
+      if (J.want) { J.bad.push(J.want); J.want = null; }
+      // got nowhere useful twice running (something in the way): leave the first cell still to pour and go on
+      if (++J.fails >= 2) { J.fails = 0; const r = pathOf(A, J, left(J)); if (r.length) J.skip.add(r[0]); }
+      this.steps.unshift({ k: 'call', fn() { this.nextSetup(o, P); } });
       return;
     }
-    const avail = this.load - keep;
-    if (avail <= 1e-6) return;
-    const out = k > 0.95 ? avail : Math.min(avail, avail * dt / Math.max(0.2, 4.0 * (1 - k)) + MIX_CAP * dt / 8);
-    const mat = P.mat >= 0 ? P.mat : this.loadMat;
-    this.sand.addMound(x, z, 0.6, out, P.moist, mat);
-    this.load = Math.max(0, this.load - out);
-    this.particles.pour(T, A.y, 4, P.moist, mat);
+    J.fails = 0;
+    this.steps.unshift(this.setUpStep(A.cx(path[0]), A.cz(path[0])), this.pourStep(o, P, path), { k: 'call', fn() {
+      if (left(J).length) this.steps.unshift({ k: 'call', fn() { this.nextSetup(o, P); } });
+      this.foldUp(true);
+      this.showPour(this.pourKind);
+    } });
+  }
+  // the hose crosses the path's cells one by one, each cell getting J.per in four small even parts (QUARTERS), the
+  // boom following the hose. Gaps in the shape: it swings over them without pouring. The drum running low: it mixes
+  // more right here, from the sand round the truck but not from the shape.
+  pourStep(o, P, path) {
+    const J = o.pump, A = J.area, mat0 = P.mat;
+    return { k: 'anim', dur: 1e4, fn(k, dt, s) {
+      const H = this.hose;
+      this.v = 0; this.work = 0.8;
+      if (s.i === undefined) { s.i = 0; s.dry = 0; this.hoseOn = true; }
+      while (s.i < path.length && (J.done.has(path[s.i]) || J.skip.has(path[s.i]))) s.i++;
+      if (s.i >= path.length || this.legs < 0.99) { s.t = s.dur; this.hoseOn = false; return 0.5; }   // done (or folded to make way)
+      const c = path[s.i], cx = A.cx(c), cz = A.cz(c), got = J.got.get(c) || 0;
+      if (!got && Math.hypot(H.x - cx, H.z - cz) > 0.8) {
+        const d = Math.hypot(cx - H.x, cz - H.z), st = Math.min(d, 3 * dt);
+        H.x += (cx - H.x) / d * st; H.z += (cz - H.z) / d * st;
+        this.hoseOn = false; this.drumSpeed = 1.2;
+        this.easeBoom(this.poseFor(H.x, H.z, this._pose), Math.min(1, dt * 12));
+        return 0.6;
+      }
+      this.hoseOn = true;
+      let amt = Math.min(J.per * dt / J.dwell, J.per - got);
+      if (!P.water && (s.mixing || this.load < amt)) {
+        // mix more: about two thirds of a drum, or what the rest of this set-up needs if that is less
+        let need = 0;
+        for (let q = s.i; q < path.length; q++) if (!J.done.has(path[q])) need += J.per - (J.got.get(path[q]) || 0);
+        const g = this.selfLoad(MIX_CAP * 0.7 * dt / 3, 3.4, A);
+        this.drumSpeed = 3; this.hoseOn = false;
+        s.dry = g > 1e-4 ? 0 : s.dry + dt;
+        if (s.dry > 3) { for (const q of path) if (!J.done.has(q)) J.skip.add(q); }   // nothing left round here to mix
+        if (this.load < Math.min(MIX_CAP * 0.7, need)) { s.mixing = true; return 0.85; }
+        s.mixing = false;
+        amt = Math.min(amt, this.load);
+      }
+      // the quarter of the cell this part goes on
+      // (on the shape's edge the parts go a little inward, so what slides off the layer's edge stays on the shape)
+      const q = QUARTERS[Math.min(3, Math.floor((got / J.per) * 4))], n = A.n, on = A.on;
+      const x = cx + q[0] * (on[q[0] < 0 ? c - 1 : c + 1] ? 1 : EDGE_IN), z = cz + q[1] * (on[q[1] < 0 ? c - n : c + n] ? 1 : EDGE_IN);
+      if (this.sand.inside(x, z, 0.1)) {
+        if (P.water) this.sand.addWater(x, z, 0.2, amt);
+        else {
+          const mat = mat0 >= 0 ? mat0 : this.loadMat;
+          this.sand.addMound(x, z, 0.2, amt, mat0 >= 0 ? P.moist : PUMP_WET, mat, true);
+          // the layer settles as it lands (a pour sets, it is not a loose heap), so its edges keep the brushed shape
+          this.sand.packAt(x, z, 0.26, POUR_SET, 1);
+          // and levels out over its cell as it comes (concrete finds its own level), so no peak is left to slide off
+          this.sand.flattenRect(cx, cz, 1, 0, CELL * 0.5, CELL * 0.5, SCREED * Math.min(1, dt * 10));
+          this.load = Math.max(0, this.load - amt);
+        }
+      }
+      J.got.set(c, got + amt);
+      if (got + amt >= J.per - 1e-6) { J.done.add(c); A.doneCells([c]); s.i++; }
+      // the hose sweeps over the cell, the boom after it
+      const e = Math.min(1, dt * 9);
+      H.x += (x - H.x) * e; H.z += (z - H.z) * e;
+      this.easeBoom(this.poseFor(H.x, H.z, this._pose), Math.min(1, dt * 12));
+      this.drumSpeed = P.water ? 1.2 : -2.5;
+      this.pourFx(P, dt, x, z);
+      return 0.8;
+    } };
+  }
+  // what comes out of the hose's mouth: grains of the pour falling (just for show; the pour itself is laid above), or
+  // a stream of water
+  pourFx(P, dt, x, z) {
+    const M = this.hoseL;
+    M.updateWorldMatrix(true, false);
+    const T = _v.set(0, -1, 0).applyMatrix4(M.matrixWorld);
+    const g = this.sand.inside(x, z) ? this.ground(x, z) : T.y - 1;
+    if (P.water) {
+      if (Math.random() < 0.8) this.particles.water(T, this._hp.set(0, -1.2, 0), 1);
+      if (Math.random() < dt * 4) this.particles.splash({ x, z }, 2);
+      return;
+    }
+    if (Math.random() < 0.6) this.particles.pour(T, g, 2, P.mat >= 0 ? P.moist : PUMP_WET, P.mat >= 0 ? P.mat : this.loadMat);
+  }
+  // the stop sign or a drive (making way for a friend) while the boom is out: it folds up first
+  update(dt, time) {
+    if (this.job) this.teamTick(Math.min(dt, 0.05));
+    const s = this.steps[0];
+    if (s && s.k === 'drive' && !this.folded()) this.foldUp(true);
+    return super.update(dt, time);
   }
   dropLoad() {}
   animateMore(dt) {
@@ -344,10 +490,11 @@ export class MixerTruck extends TruckBase {
     const want = running ? (this.state === 'working' ? this.drumSpeed : 1.2) : 0;
     this.drumV = lerp(this.drumV || 0, want, Math.min(1, dt * 1.5));
     if (Math.abs(this.drumV) > 0.001) this.drumSpin.rotation.z += this.drumV * dt;
-    this.applyChute();
+    this.applyBoom();
     if (this.state !== 'working') this.drumSpeed = 1.2;
   }
 }
+
 
 // ------------------------------------------------------------------ recipe
 // What this machine is, in one place: its spec (size, speed, how much it holds), its weight and springs (HEFT), and
