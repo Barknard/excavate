@@ -83,6 +83,39 @@
   @keyframes tl-card { to { transform: scale(1); } }
   @keyframes tl-wob { 0%, 100% { transform: rotate(0); } 20% { transform: rotate(-4deg); } 45% { transform: rotate(3deg); } 70% { transform: rotate(-1.5deg); } }
   @media (prefers-reduced-motion: reduce) { #title .card { animation: none; transform: none; } #title .card.wob .in { animation: none; } }
+  /* the picked card grows to fill the screen, then its picture drifts and moves gently (a slow zoom, the digger's arm,
+     trees in the breeze) while the game loads behind it, and it fades into the game once ready. The Nature Preserve
+     reloads the page (a different world): the new page opens on the grown picture at once (?grow=1), never the title. */
+  #grow { position: fixed; left: 0; top: 0; width: 100%; height: 100%; z-index: 25; overflow: hidden; box-sizing: border-box;
+    background: #bfe3f5; border: 0 solid #2a2118; touch-action: none; transition: opacity .9s ease; }
+  #grow.sizing { transition: left .75s cubic-bezier(.45,0,.2,1), top .75s cubic-bezier(.45,0,.2,1), width .75s cubic-bezier(.45,0,.2,1),
+    height .75s cubic-bezier(.45,0,.2,1), border-radius .75s ease, border-width .75s ease; }
+  #grow.fadein { opacity: 0; }
+  #grow.out { opacity: 0; pointer-events: none; }
+  #grow > svg { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block; transform-origin: 50% 58%; will-change: transform; }
+  #grow.live > svg { animation: gr-drift 16s ease-in-out infinite alternate; }
+  #grow.live .cloud { animation: gr-cloud 22s ease-in-out infinite alternate; }
+  #grow.live .arm { transform-box: view-box; transform-origin: 112px 100px; animation: gr-arm 5s ease-in-out infinite alternate; }
+  #grow.live .mach { transform-box: fill-box; transform-origin: 50% 100%; animation: gr-bob 2.8s ease-in-out infinite alternate; }
+  #grow.live .tree { transform-box: fill-box; transform-origin: 50% 100%; animation: gr-sway 4.6s ease-in-out infinite alternate; animation-delay: var(--d, 0s); }
+  #grow.live .rip { animation: gr-rip 3.6s ease-in-out infinite alternate; }
+  #grow .gbar { position: absolute; left: 50%; bottom: calc(env(safe-area-inset-bottom, 0px) + min(6vh, 44px)); width: min(36vw, 300px); height: min(2.4vw, 3.4vh, 18px);
+    margin-left: calc(min(36vw, 300px) / -2); border: 3px solid #2a2118; border-radius: 10px; background: #fff3d6; overflow: hidden; box-sizing: border-box;
+    opacity: 0; transition: opacity .6s ease; }
+  #grow.live .gbar { opacity: .92; }
+  #grow .gbar i { position: absolute; left: 0; top: 0; bottom: 0; width: 0; border-right: 2px solid #2a2118;
+    background: repeating-linear-gradient(-45deg, #ffc21a 0 12px, #2a2118 12px 24px); }
+  @keyframes gr-drift { from { transform: scale(1); } to { transform: scale(1.09) translate(-1.6%, -1.1%); } }
+  @keyframes gr-cloud { to { transform: translateX(34px); } }
+  @keyframes gr-arm { from { transform: rotate(0deg); } to { transform: rotate(-7deg); } }
+  @keyframes gr-bob { to { transform: translateY(-1.2px); } }
+  @keyframes gr-sway { from { transform: rotate(-2.2deg); } to { transform: rotate(2.2deg); } }
+  @keyframes gr-rip { to { transform: translateX(5px); } }
+  @media (prefers-reduced-motion: reduce) { #grow.live > svg, #grow.live .cloud, #grow.live .arm, #grow.live .mach, #grow.live .tree, #grow.live .rip { animation: none; } }
+  /* the reloaded page (?grow=1, set on <html> before the first paint): no letters, no studio intro, only sky until the picture is up */
+  html.grow #intro { display: none; }
+  html.grow #title { background: #bfe3f5; }
+  html.grow #title > * { visibility: hidden; }
   /* studio intro: a black screen with one big play button (a tap is needed so the video and the title can make sound),
      then the 9th Rivet video fades in and out, then the title. Tap again to skip the video. */
   #intro { position: fixed; inset: 0; z-index: 30; background: #000; display: flex; align-items: center; justify-content: center;
@@ -115,6 +148,10 @@
   @media (orientation: portrait) and (max-width: 600px) and (pointer: coarse) { .turnme.early { display: flex; } }
   #nogl { display: none; position: fixed; inset: 0; align-items: center; justify-content: center; font: 18px -apple-system, sans-serif; color: #2a2118; padding: 24px; text-align: center; }
 </style>
+<script>
+  // coming from the Nature Preserve card (?grow=1): mark the page before it paints, so it opens on the grown picture, not the title
+  if (/[?&]grow=1(&|$)/.test(location.search)) document.documentElement.className += ' grow';
+</script>
 <script type="importmap">{ "imports": { "three": "./vendor/three.min.js" } }</script>
 </head>
 <body>
@@ -122,7 +159,7 @@
 <div id="title" aria-label="Excavate"><h1 aria-hidden="true"><span style="--i:0;--c:#ffc21a;--r:-14deg;--rr:-3deg">E</span><span style="--i:1;--c:#ff8a3d;--r:10deg;--rr:2deg">X</span><span style="--i:2;--c:#ff6f61;--r:-8deg;--rr:-2deg">C</span><span style="--i:3;--c:#7fd18f;--r:12deg;--rr:3deg">A</span><span style="--i:4;--c:#5fb8f0;--r:-10deg;--rr:-2deg">V</span><span style="--i:5;--c:#b69cf0;--r:9deg;--rr:2deg">A</span><span style="--i:6;--c:#ffc21a;--r:-12deg;--rr:-3deg">T</span><span style="--i:7;--c:#ff8a3d;--r:8deg;--rr:2deg">E</span></h1><div class="bar"><i></i></div><div class="pick">
 <button class="card" id="pickSandbox" style="--k:0" aria-label="Play in the sandbox"><span class="in"><span class="pic"><svg viewBox="0 0 200 150" aria-hidden="true">
   <rect width="200" height="150" fill="#bfe3f5"/>
-  <path d="M26 40 a9 9 0 0 1 15 -7 a12 12 0 0 1 22 3 a8 8 0 0 1 1 16 h-36 a6.5 6.5 0 0 1 -2 -12z" fill="#fff"/>
+  <path class="cloud" d="M26 40 a9 9 0 0 1 15 -7 a12 12 0 0 1 22 3 a8 8 0 0 1 1 16 h-36 a6.5 6.5 0 0 1 -2 -12z" fill="#fff"/>
   <g stroke="#2a2118" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round">
     <circle cx="170" cy="30" r="13" fill="#ffd95a"/>
     <path d="M-4 78 Q60 66 110 73 T204 70 V154 H-4Z" fill="#8fcf6a"/>
@@ -131,16 +168,16 @@
     <path d="M6 132 H194 V145 H6 Z" fill="#a86c35"/>
     <path d="M70 132 V145 M130 132 V145" stroke-width="2.5"/>
     <path d="M28 126 Q50 96 80 126 Z" fill="#e6c27a"/>
-    <path d="M112 100 L94 62 L72 96" fill="none" stroke-width="11"/>
+    <g class="mach"><g class="arm"><path d="M112 100 L94 62 L72 96" fill="none" stroke-width="11"/>
     <path d="M112 100 L94 62 L72 96" fill="none" stroke="#ffc21a" stroke-width="5.5"/>
     <circle cx="94" cy="62" r="3" fill="#8a7a6a" stroke-width="2.5"/>
-    <path d="M62 94 L82 96 L78 110 Q68 113 61 104 Z" fill="#8a7a6a"/>
+    <path d="M62 94 L82 96 L78 110 Q68 113 61 104 Z" fill="#8a7a6a"/></g>
     <rect x="98" y="110" width="52" height="14" rx="7" fill="#4a4038"/>
     <circle cx="107" cy="117" r="3.5" fill="#8a7a6a"/><circle cx="141" cy="117" r="3.5" fill="#8a7a6a"/>
     <rect x="102" y="93" width="42" height="18" rx="4" fill="#ffc21a"/>
     <rect x="124" y="75" width="19" height="21" rx="3.5" fill="#ffc21a"/>
     <rect x="127.5" y="79" width="12" height="9" rx="2" fill="#bfe3f5"/>
-    <circle cx="134" cy="71" r="3.5" fill="#ff8a3d" stroke-width="2.5"/>
+    <circle cx="134" cy="71" r="3.5" fill="#ff8a3d" stroke-width="2.5"/></g>
   </g>
   <ellipse cx="156" cy="108" rx="10" ry="3" fill="#d9b46c"/>
 </svg></span><b>Sandbox</b></span></button>
@@ -158,20 +195,20 @@
     <path d="M138 78 Q118 88 128 98 Q138 108 102 112 Q80 114 66 120" fill="none" stroke-width="11"/>
     <path d="M138 78 Q118 88 128 98 Q138 108 102 112 Q80 114 66 120" fill="none" stroke="#4fa6e0" stroke-width="5.5"/>
     <ellipse cx="44" cy="124" rx="36" ry="13" fill="#4fa6e0"/>
-    <path d="M30 122 Q40 118 50 121 M44 129 Q54 126 62 128" fill="none" stroke="#bfe5fb" stroke-width="2.2"/>
-    <path d="M12 106 V92 M17 106 V88 M22 106 V94" fill="none" stroke="#5e7d3a" stroke-width="2.5"/>
-    <rect x="17" y="86" width="4" height="8" fill="#7d5230" stroke-width="2"/><path d="M19 64 L29 86 H9 Z" fill="#3f8a4c"/>
-    <rect x="35" y="84" width="4" height="8" fill="#7d5230" stroke-width="2"/><path d="M37 58 L48 84 H26 Z" fill="#3f8a4c"/>
-    <rect x="94" y="90" width="4" height="9" fill="#7d5230" stroke-width="2"/><circle cx="96" cy="84" r="9" fill="#5ea53f"/>
-    <rect x="109" y="86" width="4" height="9" fill="#7d5230" stroke-width="2"/><circle cx="111" cy="79" r="8" fill="#76b85a"/>
+    <path class="rip" d="M30 122 Q40 118 50 121 M44 129 Q54 126 62 128" fill="none" stroke="#bfe5fb" stroke-width="2.2"/>
+    <path class="tree" style="--d:-1.1s" d="M12 106 V92 M17 106 V88 M22 106 V94" fill="none" stroke="#5e7d3a" stroke-width="2.5"/>
+    <g class="tree" style="--d:0s"><rect x="17" y="86" width="4" height="8" fill="#7d5230" stroke-width="2"/><path d="M19 64 L29 86 H9 Z" fill="#3f8a4c"/></g>
+    <g class="tree" style="--d:-2.3s"><rect x="35" y="84" width="4" height="8" fill="#7d5230" stroke-width="2"/><path d="M37 58 L48 84 H26 Z" fill="#3f8a4c"/></g>
+    <g class="tree" style="--d:-3.4s"><rect x="94" y="90" width="4" height="9" fill="#7d5230" stroke-width="2"/><circle cx="96" cy="84" r="9" fill="#5ea53f"/></g>
+    <g class="tree" style="--d:-1.7s"><rect x="109" y="86" width="4" height="9" fill="#7d5230" stroke-width="2"/><circle cx="111" cy="79" r="8" fill="#76b85a"/></g>
     <rect x="146" y="96" width="50" height="22" rx="3" fill="#e9c77f"/>
     <path d="M146 96 V89 M158 96 V89 M170 96 V89 M182 96 V89 M194 96 V89 M146 91 H194" fill="none" stroke-width="2.5"/>
     <path d="M151 116 L155 104 L159 116 Z" fill="#ff8a3d" stroke-width="2.5"/>
-    <path d="M176 104 L168 98 L163 108" fill="none" stroke-width="6"/>
+    <g class="mach"><path d="M176 104 L168 98 L163 108" fill="none" stroke-width="6"/>
     <path d="M176 104 L168 98 L163 108" fill="none" stroke="#ffc21a" stroke-width="2.5"/>
     <rect x="168" y="110" width="22" height="7" rx="3.5" fill="#4a4038" stroke-width="2.5"/>
     <rect x="172" y="102" width="16" height="9" rx="2" fill="#ffc21a" stroke-width="2.5"/>
-    <rect x="181" y="96" width="8" height="8" rx="1.5" fill="#ffc21a" stroke-width="2.5"/>
+    <rect x="181" y="96" width="8" height="8" rx="1.5" fill="#ffc21a" stroke-width="2.5"/></g>
   </g>
 </svg></span><b>Nature Preserve</b></span></button>
 </div></div>
@@ -223,8 +260,9 @@
     catch (e) { document.getElementById('nogl').style.display = 'flex'; document.getElementById('title').style.display = 'none'; document.getElementById('intro').style.display = 'none'; }
   })();
   // the title stays for at least 3.6 s (letters land, the stripe slides in) and until the sandbox is ready. Then the letters
-  // glide up small to the top and the start choice pops in: Sandbox starts today's game (the title fades off as before,
-  // and the play clock still waits for the first touch in the sandbox); the Nature Preserve card reloads into the preserve.
+  // glide up small to the top and the start choice pops in. The picked card grows to fill the screen and fades into the
+  // game (the play clock still waits for the first touch in the sandbox); the Nature Preserve card grows, then reloads
+  // into the preserve, whose page opens on that grown picture (?grow=1) instead of the title.
   (function () {
     var t = document.getElementById('title'), MIN = 3600, gone = false, started = false, menu = false, menuAt = 0, sndAc = null;
     function ready() { return document.body.classList.contains('ready'); }
@@ -265,22 +303,80 @@
       } catch (e) {}
       setTimeout(closeSnd, 1500);
     }
+    // the picked card grows to fill the screen (its picture, cropped to cover), then drifts and moves gently while the
+    // game finishes loading, and fades into the game when it is ready. done: called once it has grown.
+    var calm = matchMedia('(prefers-reduced-motion: reduce)').matches, grown = null;
+    function growCard(card, done) {
+      var pic = card.querySelector('.pic'), r = pic.getBoundingClientRect(), g = makeGrow(pic.querySelector('svg'));
+      card.style.visibility = 'hidden';
+      if (calm || !r.width) {   // reduced motion: no zoom, the picture only fades in
+        g.classList.add('fadein'); g.getBoundingClientRect(); g.classList.remove('fadein');
+        setTimeout(function () { live(g); done(); }, 900);
+        return;
+      }
+      var cs = getComputedStyle(pic);
+      g.style.left = r.left + 'px'; g.style.top = r.top + 'px'; g.style.width = r.width + 'px'; g.style.height = r.height + 'px';
+      g.style.borderRadius = cs.borderTopLeftRadius; g.style.borderWidth = cs.borderTopWidth;
+      g.getBoundingClientRect();
+      g.classList.add('sizing');
+      g.style.left = '0px'; g.style.top = '0px'; g.style.width = innerWidth + 'px'; g.style.height = innerHeight + 'px';
+      g.style.borderRadius = '0px'; g.style.borderWidth = '0px';
+      var fin = false;
+      function end() {
+        if (fin) return; fin = true;
+        g.classList.remove('sizing');
+        g.style.left = g.style.top = g.style.width = g.style.height = g.style.borderRadius = g.style.borderWidth = '';   // back to the CSS full screen (turning the iPad keeps it full)
+        live(g); done();
+      }
+      g.addEventListener('transitionend', function (e) { if (e.target === g && e.propertyName === 'width') end(); });
+      setTimeout(end, 950);   // in case the transition's end never arrives
+    }
+    function makeGrow(svg) {
+      var g = document.createElement('div');
+      g.id = 'grow'; g.setAttribute('aria-hidden', 'true');
+      g.appendChild(svg.cloneNode(true));
+      g.firstChild.setAttribute('preserveAspectRatio', 'xMidYMid slice');
+      g.insertAdjacentHTML('beforeend', '<div class="gbar"><i></i></div>');
+      for (var k = 0, ev = ['pointerdown', 'touchstart', 'wheel']; k < ev.length; k++) g.addEventListener(ev[k], function (e) { e.stopPropagation(); }, { passive: true });
+      document.body.appendChild(g);
+      grown = g;
+      return g;
+    }
+    // the gentle motion starts, the little progress bar follows the real loading, and the picture fades into the game
+    // once the game is ready and the bar is full (after at least a short calm moment, so it never just blinks past)
+    function live(g) {
+      g.classList.add('live');
+      var t0 = Date.now(), fill = g.querySelector('.gbar i'), shown = 0;
+      (function grow() {
+        var want = window.__loadProgress ? window.__loadProgress() : 1;
+        shown = Math.min(want, shown + Math.max(0.004, (want - shown) * 0.05));
+        if (fill) fill.style.width = (shown * 100).toFixed(1) + '%';
+        if (ready() && shown >= 0.999 && Date.now() - t0 > 1600) { bye(g); return; }
+        requestAnimationFrame(grow);
+      })();
+    }
+    function bye(g) {
+      if (t.parentNode) { gone = true; t.remove(); }
+      g.classList.add('out');
+      setTimeout(function () { g.remove(); }, 1000);
+    }
     // click, not pointerdown, so a phone counts it as a real tap (sound and full screen allowed)
     document.getElementById('pickSandbox').addEventListener('click', function (e) {
       e.preventDefault(); e.stopPropagation();
-      if (!menu || gone || Date.now() - menuAt < 400) return;   // not a finger still lifting from the tap that brought the cards
+      if (!menu || gone || grown || Date.now() - menuAt < 400) return;   // not a finger still lifting from the tap that brought the cards
       if (window.goFullPhone) window.goFullPhone();
       window.excavateMode = 'sandbox';
       closeSnd();
-      go();
+      growCard(this, function () {});   // the sandbox is already built behind the title: grow, a calm moment, then into it
     });
     var nat = document.getElementById('pickNature');
     nat.addEventListener('click', function (e) {
       e.preventDefault(); e.stopPropagation();
-      if (!menu || gone || Date.now() - menuAt < 400) return;
-      // the preserve is a different world, built when the page loads: open it fresh, skipping the studio intro this time
+      if (!menu || gone || grown || Date.now() - menuAt < 400) return;
+      // the preserve is a different world, built when the page loads: open it fresh, skipping the studio intro and the
+      // title this time (?grow=1: the new page opens on this grown picture and loads behind it)
       closeSnd();
-      location.href = 'index.html?preserve=1&skip=1';
+      growCard(nat, function () { location.href = 'index.html?preserve=1&skip=1&grow=1'; });
     });
     nat.addEventListener('animationend', function (e) { if (e.animationName === 'tl-wob') nat.classList.remove('wob'); });
     // a tap on the title once the game is ready skips straight to the choice
@@ -289,6 +385,13 @@
     window.startTitle = function (ac) {
       if (started) return; started = true;
       sndAc = ac || null;
+      if (document.documentElement.classList.contains('grow')) {   // from the Nature Preserve card: its picture, already full screen
+        menu = true; window.excavateMode = 'preserve'; closeSnd();
+        var pg = makeGrow(document.querySelector('#pickNature .pic svg'));
+        t.style.visibility = 'hidden';
+        live(pg);
+        return;
+      }
       setTimeout(closeSnd, 30000);   // never left open for long if loading drags on
       var t0 = Date.now();
       t.classList.add('go');
@@ -382,7 +485,7 @@
       setTimeout(function () { if (!shown) finish(true); }, 5000);     // never got going: skip it
       setTimeout(function () { finish(false); }, 15000);               // stalled partway: move on
     }
-    // coming from the Nature Preserve card: no second studio intro, straight to the title
+    // coming from the Nature Preserve card or the five-tap home button: no second studio intro (the card: no title either)
     if (/[?&]skip=1(&|$)/.test(location.search)) { done = true; box.style.display = 'none'; window.startTitle(null); setTimeout(function () { box.remove(); }, 0); return; }
     box.addEventListener('click', function (e) { e.preventDefault(); start(); });   // click, not pointerdown: a touch only counts as a real tap (sound allowed) once the finger lifts
   })();
@@ -397,6 +500,7 @@
       n.textContent = "Excavate couldn't start on this browser. Please try reloading. (" + String(msg || 'unknown').slice(0, 160) + ')';
       n.style.display = 'flex'; if (t) t.style.display = 'none';
       var it = document.getElementById('intro'); if (it) it.style.display = 'none';
+      var gr = document.getElementById('grow'); if (gr) gr.style.display = 'none';
     }
     window.addEventListener('error', function (e) { fail(e.message || (e.target && e.target.src ? 'could not load ' + e.target.src : '')); }, true);
     window.addEventListener('unhandledrejection', function (e) { fail(e.reason && e.reason.message); });
