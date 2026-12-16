@@ -23,7 +23,7 @@
 const TILT_P = 0.5, TILT_R = 0.36;
 
 export class Ride {
-  constructor(halfL, halfW, { samples = 5, freq = 2.4, damp = 0.38 } = {}) {
+  constructor(halfL, halfW, { samples = 5, freq = 2.4, damp = 0.38, pts = null } = {}) {
     this.halfL = halfL; this.halfW = halfW;
     this.ls = [];
     for (let i = 0; i < samples; i++) this.ls.push(samples === 1 ? 0 : -halfL + (2 * halfL * i) / (samples - 1));
@@ -36,6 +36,10 @@ export class Ride {
     this.oy = 0; this.op = 0; this.or = 0; this.lean = 0; this.maxP = TILT_P; this.maxR = TILT_R;
     this.gp = 0; this.gr = 0;
     this.g = new Float32Array(samples * 2);
+    // where the wheels meet the ground [l, side, give, ...]: not part of the fitted plane, but the body is lifted so none
+    // goes further into the ground than its springs give (a crest between the axles, a pile under the last one)
+    this.pts = pts && pts.length ? Float32Array.from(pts) : null;
+    this.gpt = this.pts ? new Float32Array(this.pts.length / 3) : null;
   }
 
   aim(ground, x, z, heading) {
@@ -57,6 +61,11 @@ export class Ride {
     if (cr !== gr) c = Math.tan(cr);
     let lift = 0; k = 0;
     for (const side of [halfW, -halfW]) for (const l of ls) { lift = Math.max(lift, g[k++] - (a + b * l + c * side)); }
+    const P = this.pts;
+    if (P) for (let i = 0, j = 0; i < P.length; i += 3, j++) {
+      const l = P[i], sd = P[i + 1], v = this.gpt[j] = ground(x + fx * l + rx * sd, z + fz * l + rz * sd);
+      lift = Math.max(lift, v - (a + b * l + c * sd) - P[i + 2]);
+    }
     this.ty = a + lift + this.oy;
     const tp = cp + this.op, tr = cr * (1 + this.lean) + this.or;
     this.tp = tp > this.maxP ? this.maxP : tp < -this.maxP ? -this.maxP : tp;
@@ -81,6 +90,14 @@ export class Ride {
     }
     // never sink into the sand by more than a whisker on the way down
     if (this.y < this.ty - 0.06) { this.y = this.ty - 0.06; if (this.vy < 0) this.vy *= -0.3; }
+    // nor tip a corner into it while the body swings to a new tilt (it stopped on a slope, sand piled under one end):
+    // the body rides up over the high corner and keeps swinging from there
+    const tb = -Math.tan(this.pitch), tc = Math.tan(this.roll), { ls, halfW, g } = this;
+    let lift = 0, k = 0;
+    for (const side of [halfW, -halfW]) for (const l of ls) lift = Math.max(lift, g[k++] + this.oy - (this.y + tb * l + tc * side) - 0.06);
+    const P = this.pts;
+    if (P) for (let i = 0, j = 0; i < P.length; i += 3, j++) lift = Math.max(lift, this.gpt[j] + this.oy - (this.y + tb * P[i] + tc * P[i + 1]) - P[i + 2] - 0.06);
+    if (lift > 0) { this.y += lift; if (this.vy < 0) this.vy *= -0.3; }
     return !this.settled();
   }
 
