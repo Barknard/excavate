@@ -176,7 +176,8 @@ export class Particles {
 
   rnd(a) { return (Math.random() - 0.5) * a; }
 
-  ground(x, z) { return this.sand.inside(x, z) ? this.sand.surfaceAt(x, z) : 0; }
+  // the ground or water as drawn (row 67); 0 outside the sandbox (the preserve has its far ground there)
+  ground(x, z) { const s = this.sand; return s.far || s.inside(x, z) ? s.drawnAt(x, z, true) : 0; }
 
   // sand flicked up by teeth or a blade: mostly big chunky grains, with a few fine specks between them
   // the kind of ground for p: mat if given, else p.mat, else -1 (unknown: the look of the ground under p)
@@ -319,6 +320,9 @@ export class Particles {
         if (P[i3 + 1] < g) this.land(i, k, x, g, z);
       } else if (k === SETTLE) {
         this.alpha[i] = this.peak[i] * t;
+        // sand poured or pushed over it while it fades: it stays on top (row 67)
+        const g = this.ground(P[i3], P[i3 + 2]) + 0.01;
+        if (P[i3 + 1] < g) P[i3 + 1] = g;
         this.size[i] *= 1 - dt * 1.5;
       } else {
         // billows: drag, a slow rise, eased growth, and the breeze carrying them more as they age
