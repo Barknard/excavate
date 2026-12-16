@@ -617,6 +617,7 @@ export class Sand {
   // (in cell-height units: sum of height removed), never more than maxVol.
   cutBelow(x, z, r, cutY, maxVol, outMoist) {
     if (maxVol <= 0) return 0;
+    if (this.grainCut) this.grainCut(x, z, r, cutY);   // (row 67, the hybrid: loose grains lying here go in with the cut)
     const n = this.n;
     const [ci, cj] = this.toCell(x, z);
     const rc = r / this.dx;
@@ -776,6 +777,7 @@ export class Sand {
     const rx = fz, rz = -fx;
     if (out) { out.got = 0; out.face = st.face || 0; out.fwd = 0; out.side = 0; out.top = 0; out.moist = 0; out.mat = -1; }
     if (st.px === undefined) { st.px = cx; st.pz = cz; st.fx = fx; st.fz = fz; st.face = 0; return 0; }
+    if (this.grainPush) this.grainPush(cx, cz, fx, fz, halfW, (cx - st.px) * fx + (cz - st.pz) * fz);   // (row 67: loose grains in the way ride ahead)
     // the strip between the blade and the tracks: anything above cutY there is taken every frame (sand that slumps
     // back off the heap can't get past the blade; settle alone would let it run back under it)
     const BAND = 0.7;

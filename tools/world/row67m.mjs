@@ -16,7 +16,7 @@ const G = X.particles.grains;
 if (process.env.NOFLEET) G.setFleet(null); else if (!G.fleet) G.setFleet(X.fleet);   // (as main.js does; NOFLEET: without, to see the test bite)
 const fails = [];
 const need = (ok, what) => { if (!ok) fails.push(what); console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); };
-const FLY = 1, ROLL = 2, PILE = 5;
+const FLY = 1, ROLL = 2, PILE = 4;
 
 // the bodies as grains.js sees them: [x, z, r, base, top, machine]
 function drums() {
