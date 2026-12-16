@@ -26,8 +26,9 @@ const TOOLS = process.env.TOOLS || '/tmp/tools/node_modules';
 const BUDGET_MS = +(process.env.BUDGET_MS || 12);
 // heavy measured 11.2 to 12.0 ms here (CPU time, December 2026, after the perf pass); the default leaves 40% over that
 const BUDGET_HEAVY_MS = +(process.env.BUDGET_HEAVY_MS || 16);
-const CREW_IDLE = 20, CREW_BLOCKED = 4, CREW_CROWD = 200;   // crew stage limits (Lane C, row 63; idle has 2 points of room over its 18% ask, since quarry sits at 17.7%)
+const CREW_IDLE = 22, CREW_BLOCKED = 4, CREW_CROWD = 200;   // crew stage limits (Lane C, row 63; idle 22% since the planner hook (lane C's call, Dec 16 05:50Z): lake idle 21.3% but built 14 -> 18%, crowding 61 -> 33)
 const HEAVY_SEEDS = (process.env.HEAVY_SEEDS || '12345,777,4242').split(',').map(Number);
+const HEAVY_REPS = +(process.env.HEAVY_REPS || 3);   // each seed is timed this many times and its median run counts (one run per seed swung 4-5 ms)
 const FAST = process.argv.includes('--fast');
 let failed = 0;
 const ok = (stage, msg) => console.log(`ok   ${stage}: ${msg}`);
@@ -274,14 +275,18 @@ process.exit(0);
     if (Math.abs(res.massDrift) > Math.max(1, res.mass * 1e-3)) probs.push(`sand changed by ${res.massDrift} of ${res.mass}`);
     probs.length ? fail('run', probs.join('; ')) : ok('run', `${res.kinds.length} machines worked 30 s, sand drift ${res.massDrift}${res.still.length ? ', stayed put: ' + res.still.join(' ') : ''}`);
     res.busyMs > BUDGET_MS ? fail('speed', `${res.busyMs} ms a frame with everything busy (budget ${BUDGET_MS})`) : ok('speed', `${res.busyMs} ms a frame with everything busy (budget ${BUDGET_MS})`);
-    const runs = await Promise.all(HEAVY_SEEDS.map((sd) => goAsync('heavy', String(sd))));
+    const reps = [];
+    // one at a time: three side by side on this 4-core box read 30-40% slower and swung 4-5 ms
+    for (let r = 0; r < HEAVY_REPS; r++) { const rr = []; for (const sd of HEAVY_SEEDS) rr.push(await goAsync('heavy', String(sd))); reps.push(rr); }
+    const runs = HEAVY_SEEDS.map((sd, i) => { const each = reps.map((rr) => rr[i]); const bad1 = each.find((r) => r.err); if (bad1) return bad1;
+      each.sort((x, y) => x.heavyMs - y.heavyMs); return each[(each.length - 1) >> 1]; });
     const bad = runs.find((r) => r.err);
     const hres = bad || { ...runs[0], heavyMs: +(runs.reduce((t, r) => t + r.heavyMs, 0) / runs.length).toFixed(2), heavyWorst: Math.max(...runs.map((r) => r.heavyWorst)),
       nan: [...new Set(runs.flatMap((r) => r.nan))], each: runs.map((r) => r.heavyMs) };
     if (hres.err) fail('heavy', 'the sandbox did not boot or run:\n' + hres.err);
     else {
       const sh = hres.shares ? `; fleet time ${Object.entries(hres.shares).map(([k, v]) => k + ' ' + Math.round(v * 100) + '%').join(', ')}` : '';
-      const hv = `${hres.heavyMs} ms a frame with every machine on a work area, the crane carrying and the player digging and pouring (worst frame ${hres.heavyWorst} ms, budget ${BUDGET_HEAVY_MS}; mean of seeds ${hres.each ? hres.each.join(' / ') : ''}); ${hres.draws ?? '?'} draw calls, ${hres.tris ? Math.round(hres.tris / 1000) + 'k' : '?'} triangles${sh}`;
+      const hv = `${hres.heavyMs} ms a frame with every machine on a work area, the crane carrying and the player digging and pouring (worst frame ${hres.heavyWorst} ms, budget ${BUDGET_HEAVY_MS}; mean of seeds ${hres.each ? hres.each.join(' / ') : ''}, each the median of ${HEAVY_REPS} runs); ${hres.draws ?? '?'} draw calls, ${hres.tris ? Math.round(hres.tris / 1000) + 'k' : '?'} triangles${sh}`;
       if (hres.nan.length) fail('heavy', 'NaN in ' + hres.nan.join(' '));
       else hres.heavyMs > BUDGET_HEAVY_MS ? fail('heavy', hv) : ok('heavy', hv);
     }
