@@ -26,8 +26,9 @@ const TOOLS = process.env.TOOLS || '/tmp/tools/node_modules';
 const BUDGET_MS = +(process.env.BUDGET_MS || 12);
 // heavy measured 11.2 to 12.0 ms here (CPU time, December 2026, after the perf pass); the default leaves 40% over that
 const BUDGET_HEAVY_MS = +(process.env.BUDGET_HEAVY_MS || 16);
-const CREW_IDLE = 20, CREW_BLOCKED = 4, CREW_CROWD = 200;   // crew stage limits (Lane C, row 63; idle has 2 points of room over its 18% ask, since quarry sits at 17.7%)
+const CREW_IDLE = 22, CREW_BLOCKED = 4, CREW_CROWD = 200;   // crew stage limits (Lane C, row 63; idle 22% since the planner hook (lane C's call, Dec 16 05:50Z): lake idle 21.3% but built 14 -> 18%, crowding 61 -> 33)
 const HEAVY_SEEDS = (process.env.HEAVY_SEEDS || '12345,777,4242').split(',').map(Number);
+const HEAVY_REPS = +(process.env.HEAVY_REPS || 3);   // each seed is timed this many times and its median run counts (one run per seed swung 4-5 ms)
 const FAST = process.argv.includes('--fast');
 let failed = 0;
 const ok = (stage, msg) => console.log(`ok   ${stage}: ${msg}`);
@@ -88,7 +89,7 @@ export class WebGLRenderer { constructor() { this.shadowMap = {}; this.pr = 1; t
     let calls = 0, tris = 0;
     const walk = (o) => { if (!o.visible) return;
       if ((o.isMesh || o.isLine || o.isPoints || o.isSprite) && o.geometry && (o.frustumCulled === false || o.isInstancedMesh || fr.intersectsObject(o))) {
-        const g = o.geometry, n = Array.isArray(o.material) ? Math.max(1, g.groups.length) : 1; calls += n;
+        const g = o.geometry, n = Array.isArray(o.material) ? Math.max(1, g.groups.length) : 1; calls += n; if (globalThis.__drawGroups) { let q = o; while (q.parent && q.parent !== scene) q = q.parent; const key = q.userData?.kind ? 'machine:' + q.userData.kind : (q.name || q.type); globalThis.__drawGroups[key] = (globalThis.__drawGroups[key] || 0) + n; }
         if (o.isMesh) { const c = g.index ? g.index.count : (g.attributes.position ? g.attributes.position.count : 0); tris += c / 3 * (o.isInstancedMesh ? o.count : 1); } }
       for (const k of o.children) walk(k); };
     walk(scene); this.info.render.calls = calls; this.info.render.triangles = Math.round(tris); } }\n`);
@@ -239,10 +240,17 @@ run(2); const tb = Date.now(); run(5); out.busyMs = +((Date.now() - tb) / 300).t
   out.heavyMs = +((cu.user + cu.system) / 1000 / 360).toFixed(2); out.heavyWorst = Math.round(worst);
   // after the timing: what a real renderer would draw (close, far and in between), and how the fleet spent the time
   globalThis.__countDraws = true;
+  if (process.env.DUMPSCENE) globalThis.__drawGroups = {};
   let calls = [], tris = 0;
   for (let i = 0; i < 30; i++) { tick(); const ri = (X.renderer || X.playlog?.renderer)?.info?.render; if (ri) { calls.push(ri.calls); tris = Math.max(tris, ri.triangles); } }
   out.draws = calls.length ? Math.max(...calls) : null; out.tris = tris;
   const sm = X.playlog?.summary?.(); if (sm) out.shares = sm.machines;
+  if (process.env.DUMPSCENE) { let sc = X.fleet[0].root; while (sc.parent) sc = sc.parent; const g = {}; const lbl = (o) => o.name || o.userData?.kind || o.userData?.id || o.type;
+    const fleetRoots = new Set(X.fleet.map((m) => m.root));
+    for (const top of sc.children) { const key = fleetRoots.has(top) ? 'machine:' + (top.userData?.kind || '') : lbl(top);
+      const e = (g[key] ||= { tops: 0, nodes: 0, auto: 0, meshes: 0, vis: 0 }); e.tops++;
+      top.traverse((o) => { e.nodes++; if (o.matrixAutoUpdate) e.auto++; if (o.isMesh || o.isPoints || o.isLine || o.isInstancedMesh) { e.meshes++; let v = true; for (let q = o; q; q = q.parent) if (!q.visible) { v = false; break; } if (v) e.vis++; } }); }
+    for (const k in globalThis.__drawGroups) globalThis.__drawGroups[k] = Math.round(globalThis.__drawGroups[k] / 30); (await import('fs')).writeFileSync(process.env.DUMPSCENE, JSON.stringify({ g, draws: globalThis.__drawGroups }, null, 1)); }
   for (const m of X.fleet) if (!Number.isFinite(m.root.position.x)) out.nan.push(m.kind);
 }
 console.log(JSON.stringify(out));
@@ -254,7 +262,7 @@ process.exit(0);
   };
   // the heavy scene is chaotic: one seed can swing by several ms from a small change elsewhere, so the gate takes
   // the mean of HEAVY_SEEDS boots (run side by side; each is timed by its own CPU use)
-  const goAsync = (...a) => new Promise((done) => { const ch = spawn(process.execPath, [runner, ...a], { cwd: RUN }); let o = '', e = '';
+  const goAsync = (...a) => new Promise((done) => { const ch = spawn(process.execPath, [...(process.env.CPUPROF ? ["--cpu-prof", "--cpu-prof-dir=" + process.env.CPUPROF] : []), runner, ...a], { cwd: RUN }); let o = '', e = '';
     ch.stdout.on('data', (d) => { o += d; }); ch.stderr.on('data', (d) => { e += d; });
     ch.on('close', () => { try { done(JSON.parse(o.trim().split('\n').pop())); } catch { done({ err: String(e || o).slice(-2500) }); } }); });
   let res = go();
@@ -267,14 +275,18 @@ process.exit(0);
     if (Math.abs(res.massDrift) > Math.max(1, res.mass * 1e-3)) probs.push(`sand changed by ${res.massDrift} of ${res.mass}`);
     probs.length ? fail('run', probs.join('; ')) : ok('run', `${res.kinds.length} machines worked 30 s, sand drift ${res.massDrift}${res.still.length ? ', stayed put: ' + res.still.join(' ') : ''}`);
     res.busyMs > BUDGET_MS ? fail('speed', `${res.busyMs} ms a frame with everything busy (budget ${BUDGET_MS})`) : ok('speed', `${res.busyMs} ms a frame with everything busy (budget ${BUDGET_MS})`);
-    const runs = await Promise.all(HEAVY_SEEDS.map((sd) => goAsync('heavy', String(sd))));
+    const reps = [];
+    // one at a time: three side by side on this 4-core box read 30-40% slower and swung 4-5 ms
+    for (let r = 0; r < HEAVY_REPS; r++) { const rr = []; for (const sd of HEAVY_SEEDS) rr.push(await goAsync('heavy', String(sd))); reps.push(rr); }
+    const runs = HEAVY_SEEDS.map((sd, i) => { const each = reps.map((rr) => rr[i]); const bad1 = each.find((r) => r.err); if (bad1) return bad1;
+      each.sort((x, y) => x.heavyMs - y.heavyMs); return each[(each.length - 1) >> 1]; });
     const bad = runs.find((r) => r.err);
     const hres = bad || { ...runs[0], heavyMs: +(runs.reduce((t, r) => t + r.heavyMs, 0) / runs.length).toFixed(2), heavyWorst: Math.max(...runs.map((r) => r.heavyWorst)),
       nan: [...new Set(runs.flatMap((r) => r.nan))], each: runs.map((r) => r.heavyMs) };
     if (hres.err) fail('heavy', 'the sandbox did not boot or run:\n' + hres.err);
     else {
       const sh = hres.shares ? `; fleet time ${Object.entries(hres.shares).map(([k, v]) => k + ' ' + Math.round(v * 100) + '%').join(', ')}` : '';
-      const hv = `${hres.heavyMs} ms a frame with every machine on a work area, the crane carrying and the player digging and pouring (worst frame ${hres.heavyWorst} ms, budget ${BUDGET_HEAVY_MS}; mean of seeds ${hres.each ? hres.each.join(' / ') : ''}); ${hres.draws ?? '?'} draw calls, ${hres.tris ? Math.round(hres.tris / 1000) + 'k' : '?'} triangles${sh}`;
+      const hv = `${hres.heavyMs} ms a frame with every machine on a work area, the crane carrying and the player digging and pouring (worst frame ${hres.heavyWorst} ms, budget ${BUDGET_HEAVY_MS}; mean of seeds ${hres.each ? hres.each.join(' / ') : ''}, each the median of ${HEAVY_REPS} runs); ${hres.draws ?? '?'} draw calls, ${hres.tris ? Math.round(hres.tris / 1000) + 'k' : '?'} triangles${sh}`;
       if (hres.nan.length) fail('heavy', 'NaN in ' + hres.nan.join(' '));
       else hres.heavyMs > BUDGET_HEAVY_MS ? fail('heavy', hv) : ok('heavy', hv);
     }

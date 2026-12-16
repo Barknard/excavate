@@ -34,7 +34,7 @@ import * as THREE from 'three';
 import { softDotTexture } from './toon.js';
 import { Grains } from './grains.js';
 import { WaterFx } from './waterfx.js';
-import { feelOf } from './materials.js';
+import { feelOf, GROUND } from './materials.js';
 
 const MAX = 1400;
 // kinds
@@ -52,6 +52,7 @@ const C_DUSTK = C_FINE.map((c) => c.map((v, q) => (C_DUST[q] + v) * 0.5));
 const C_DUSTK_LIGHT = C_FINE.map((c) => c.map((v, q) => (C_DUST_LIGHT[q] * 2 + v) / 3));
 const C_SNOW = [0.97, 0.98, 1.0], C_WOOD = [0.86, 0.72, 0.5], C_BARK = [0.45, 0.33, 0.22], C_SAWDUST = [0.93, 0.85, 0.68];
 const C_TURF = [0.38, 0.55, 0.24];
+const TOUCH_NAME = GROUND.map((g) => g.name.replace(/ /g, ''));   // audio.touch's names ('red rock': 'redrock')
 const SAND_K = 0, SOIL_K = 1, GRAVEL_K = 2, CLAY_K = 3, SNOW_K = 4, MUD_K = 5, ROCK_K = 6, RED_K = 7, GRASS_K = 8;
 const C_WATER = [0.62, 0.86, 0.95], C_WATER_LIGHT = [0.8, 0.94, 1.0], C_MIST = [0.9, 0.97, 1.0];
 // a gentle breeze toward the right of the screen, slowly breathing in strength
@@ -103,6 +104,7 @@ export class Particles {
     this.spin = new Float32Array(MAX);
     this.tmp = [0, 0, 0];
     this._feel = {};
+    this.audio = null;        // row 69: audio.js, for the sound of what is worked (audio.touch); set by main.js / fell.js
     this.next = 0;            // no free slot below this one
     this.hi = -1;             // the highest slot in use
     this.alive = 0;
@@ -218,6 +220,7 @@ export class Particles {
     for (let k = 0; k < fine; k++) this.spawn(GRAIN, p.x + this.rnd(0.5), p.y + this.rnd(0.15), p.z + this.rnd(0.5), this.rnd(0.3), -0.5 - Math.random(), this.rnd(0.3), 0.11 + Math.random() * 0.07, 2, c, 0, 1, 0.05);
     // dust where a dry load lands, in the load's own colour (gravel makes none, a wet load none, snow a white puff)
     const gk = g < 0 ? this.sand.materialAt(p.x, p.z) : g;
+    this.touch(TOUCH_NAME[gk], p.x, p.z, n / 10, wet > 0.6 ? 'soupy' : wet > 0.3 ? 'damp' : 'dry');
     if (gk === SNOW_K) { if (Math.random() < 0.5) this.powder({ x: p.x, y: groundY + 0.05, z: p.z }, 1); }
     else if (Math.random() < 0.4 && wet < 0.6 && gk !== GRAVEL_K && gk !== MUD_K) this.dust({ x: p.x, y: groundY + 0.1, z: p.z }, 1, gk);
   }
@@ -256,6 +259,8 @@ export class Particles {
     const water = s.sample(s.w, p.x, p.z), y = p.y === undefined ? this.ground(p.x, p.z) : p.y;
     const f = feelOf(g, water > 0.02 ? 1 : s.sample(s.m, p.x, p.z), undefined, this._feel), st = f.state;
     const q = Math.max(1, Math.round(n * 0.35));
+    // its sound (audio.js rate-limits each kind): water when it is in water, else the ground's own, wet or dry
+    this.touch(water > 0.03 ? 'water' : TOUCH_NAME[g], p.x, p.z, n / 8, water > 0.03 ? 'flooded' : st);
     if (water > 0.03) {   // working in standing water: it splashes, whatever is under it
       this.splash({ x: p.x, y: s.heightAt(p.x, p.z) + water, z: p.z }, Math.min(8, 2 + q));
       if (this.waterfx) this.waterfx.ring(p.x, p.z, 0.08);
@@ -289,8 +294,16 @@ export class Particles {
     }
   }
 
+  // the sound of something worked at (x, z), strength 0..1, state its wetness (materials.js feelOf state, or
+  // 'flooded'; audio.js picks squelch, slush or splash from it). Nothing when no audio is set.
+  touch(kind, x, z, v, state) {
+    const A = this.audio;
+    if (A && A.touch) A.touch(kind, x, z, v < 0.2 ? 0.2 : v > 1 ? 1 : v, state);
+  }
+
   // a tree cut or pushed over at (p.x, p.z): pale wood chips and bark flicked out, and a puff of sawdust (row 69)
   woodChips(p, n, sc = 1) {
+    this.touch('chips', p.x, p.z, n / 8);
     for (let k = 0; k < n; k++) {
       const a = Math.random() * 6.283, sp = (0.8 + Math.random() * 1.2) * Math.min(1.4, sc);
       this.spawn(GRAIN, p.x + Math.cos(a) * 0.15 * sc, p.y, p.z + Math.sin(a) * 0.15 * sc, Math.cos(a) * sp, 1.2 + Math.random() * 1.2, Math.sin(a) * sp, 0.06 + Math.random() * 0.05, 1.3, k % 3 ? C_WOOD : C_BARK, 0, 1, 0.06);
