@@ -38,6 +38,8 @@ export function biteShape(o, sand, x, z, out = {}) {
   // wet sand and soil hold a heaped bucket; dry sand runs off the top (the fill stays near full on average)
   const wf = Math.min(1, wet * 1.6);
   out.fill = Math.max(0.55, Math.min(1, K.fill + K.wetFill * wf + 0.1 * (f - 0.5) + (skim ? -0.05 : 0)));
+  // how far out the teeth go in (the drag starts there) and a little to one side or the other
+  out.reach = 0.6 + 0.15 * (d() * 2 - 1); out.sw = (d() - 0.5) * 0.16;
   out.mat = mat; out.wet = wet; out.kind = skim ? 'skim' : plunge ? 'plunge' : 'bite';
   return out;
 }
