@@ -161,12 +161,14 @@ export class Travel {
     };
     const F = this.flora && this.flora.kinds;
     if (F && F.boulder) { const it = F.boulder.items; for (let q = 0; q < it.n; q++) if (it.alive[q]) add(it.x[q], it.z[q], 0.7 + it.s[q] * 0.6, Infinity); }
-    for (const kd of ['bigtree', 'pine', 'leafy', 'palm', 'snowpine', 'cactus']) {
-      const it = F && F[kd] && F[kd].items;
-      if (it) for (let q = 0; q < it.n; q++) if (it.alive[q]) add(it.x[q], it.z[q], 1.2, 2.5);   // trees tip, but a way round is nicer
-    }
     const mr = m.radius || 1.8;
     const mw = Math.max(...feet(m).slice(0, m.nBody || 9).map((d) => Math.abs(d[2] || 0) + d[1])) + 0.25;   // the mover's half width and a little room
+    // trees tip, but a way round is nicer; a machine too light for trees (the site pickup: spareTrees) only goes round
+    const spare = !!(m.spareTrees || (m.spec && m.spec.spareTrees));
+    for (const kd of ['bigtree', 'pine', 'leafy', 'palm', 'snowpine', 'cactus']) {
+      const it = F && F[kd] && F[kd].items;
+      if (it) for (let q = 0; q < it.n; q++) if (it.alive[q]) { add(it.x[q], it.z[q], 1.2, 2.5); if (spare) add(it.x[q], it.z[q], 1.25, Infinity); }
+    }
     for (const o of this.fleet) {
       if (o === m || !o.root) continue;
       if (o.kind !== 'crane' && (!settled(o) || this.recs.has(o))) continue;
@@ -652,10 +654,10 @@ export function areaFeel(m, dt) {
   const t = clamp((wet - 0.3) / 0.5, 0, 1);
   const grip = G.grip + (G.wetGrip - G.grip) * t, firm = G.firm + (G.wetFirm - G.firm) * t;
   const soft = clamp((0.75 - firm) / 0.4, 0, 1);
-  const H = m.heft, hv = H ? H.heavy : 1, track = H && H.track;
-  // slippery: how far the grip falls short of good dirt's
-  const slick = kind === MUD || grip < 0.5 ? clamp((0.62 - grip) / 0.22, 0, 1) * (track ? 0.6 : 1) : 0;
-  const drag = kind === SNOW ? 0.32 * (0.5 + soft) : 0;
+  const H = m.heft, hv = H ? H.heavy : 1, track = H && H.track, tread = H && H.tread > 1 ? H.tread : 1;
+  // slippery: how far the grip falls short of good dirt's (tracks and 4x4 mud tyres feel it less)
+  const slick = kind === MUD || grip < 0.5 ? clamp((0.62 - grip) / 0.22, 0, 1) * (track ? 0.6 : 1) / (tread * tread) : 0;
+  const drag = kind === SNOW ? 0.32 * (0.5 + soft) / tread : 0;
   // (the trucks and the heavy wheeled machines; tracks spread the weight; the yard's own sand is packed)
   const yard = Math.max(Math.abs(p.x), Math.abs(p.z)) < YARD;
   const bog = kind === SANDK && wet < 0.45 && !yard ? 0.36 * soft * clamp((hv - 0.7) / 0.8, 0, 1) * (track ? 0.35 : 1) : 0;

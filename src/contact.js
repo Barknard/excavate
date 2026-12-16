@@ -187,7 +187,9 @@ export function blocked(m, nx, nz, nh) {
   const next = overlapAt(m, nx, nz, nh, GAP);
   if (next <= now + 1e-5) return false;
   const who = hit.who;
-  if (who && who.prop) { who.pressM = m; who.pressF = FRAME; }   // pressed on this frame (the preserve tips trees, cracks rocks)
+  // pressed on this frame (the preserve tips trees, cracks rocks); a machine too light for trees (the site pickup,
+  // spareTrees) never pushes one: it stops and goes round
+  if (who && who.prop && !(who.tree && (m.spareTrees || (m.spec && m.spec.spareTrees)))) { who.pressM = m; who.pressF = FRAME; }
   const dx = nx - p.x, dz = nz - p.z;
   if (dx * dx + dz * dz < 1e-6 && next <= TURN_TOL) return false;   // turning on the spot beside something
   // getting out of the way of the machine that radioed it (askAside): it may graze that one a little as it slides
