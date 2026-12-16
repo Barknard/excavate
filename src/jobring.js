@@ -41,16 +41,18 @@ const JOBS = {
   logtruck: ['load', 'drop'],   // Load: fetch the logs and sticks here onto the bunk; Drop spot: where its loads go
   mixer: POUR_JOBS,             // what it pours (cement, the drum's own mix, first)
   feller: ['fell', 'stack', 'drop', 'team'],   // Cut: fell the trees here and stack the logs; Stack: only gather the logs lying here
+  pickup: ['survey', 'winch'],   // Look: survey the patch for the foreman; Winch: pull out a stuck machine, drag a log or rock (winch.js)
 };
 export function jobsFor(m) { return (m && JOBS[m.kind]) || []; }
 
 // where each job sits round the machine (degrees on screen, -90 is straight up where the STOP is), so a job keeps
 // its place from machine to machine
-const SLOT = { dig: -150, fill: -30, load: 165, dump: 15, fell: -150, stack: 165, drop: 60, team: 115, ...POUR_SLOT };
-const LABEL = { dig: 'Dig', fill: 'Fill', dump: 'Dump', load: 'Load', fell: 'Cut', stack: 'Stack', drop: '', team: '', ...POUR_LABEL };   // drop, team: picture only
+const SLOT = { dig: -150, fill: -30, load: 165, dump: 15, fell: -150, stack: 165, drop: 60, team: 115, survey: -150, winch: -30, ...POUR_SLOT };
+const LABEL = { dig: 'Dig', fill: 'Fill', dump: 'Dump', load: 'Load', fell: 'Cut', stack: 'Stack', drop: '', team: '', survey: '', winch: '', ...POUR_LABEL };   // drop, team, survey, winch: picture only
 const TIP = { dig: 'Dig: take sand away here', fill: 'Fill: bring sand here', dump: 'Dump: tip the load here', load: 'Load: put the sand in a truck',
   fell: 'Cut: fell the trees here and stack the logs', stack: 'Stack: gather the logs lying here',
-  drop: 'Drop spot: tap where this task unloads (tap the flag again to take it away)', team: 'Team: set up a job with helpers, step by step', ...POUR_TIP };
+  drop: 'Drop spot: tap where this task unloads (tap the flag again to take it away)', team: 'Team: set up a job with helpers, step by step',
+  survey: 'Look: drive round the patch and see what the ground is like', winch: 'Winch: pull a stuck machine free, or drag a log or a small rock', ...POUR_TIP };
 const MAX_TAPS = 8;
 const FILL_TRIPS = { loader: 2, skidsteer: 3 };
 
@@ -279,7 +281,20 @@ PICS.team = wrap(`<rect x="2" y="56" width="60" height="6" rx="3" fill="${SAND}"
     <path d="M14 22 Q32 2 50 22" fill="none" stroke="#f28c28" stroke-width="3" stroke-dasharray="1 6"/>
     <path d="M32 24 C24 17 24 9 30 10 Q32 11 32 13 Q32 11 34 10 C40 9 40 17 32 24 Z" fill="#e0559b" stroke-width="1.8"/>`);
 const COLORS = { dig: ['#ffc78a', '#d9822a'], fill: ['#b8e59a', '#5ea53f'], dump: ['#ffb3a6', '#d65a4a'], load: ['#aedcf8', '#3f8fc4'],
-  fell: ['#b8e59a', '#5ea53f'], stack: ['#f3d3a5', '#b9803f'], drop: ['#dcc8f7', '#8e5cc8'], team: ['#ffd1e6', '#c94683'], ...POUR_COLORS };
+  fell: ['#b8e59a', '#5ea53f'], stack: ['#f3d3a5', '#b9803f'], drop: ['#dcc8f7', '#8e5cc8'], team: ['#ffd1e6', '#c94683'],
+  survey: ['#fff1a8', '#d4a514'], winch: ['#d7dce3', '#7f8a94'], ...POUR_COLORS };
+// the site pickup's Look: a magnifying glass over a patch of ground, a soft ring spreading on it
+PICS.survey = wrap(`<ellipse cx="32" cy="50" rx="28" ry="10" fill="${SAND}"/><ellipse cx="32" cy="50" rx="21" ry="6.5" fill="none" stroke="#f2b705" stroke-width="3"/>
+    <path d="M14 52 Q20 47 27 49 M38 53 Q44 49 50 51" fill="none" stroke="${SANDD}" stroke-width="2"/>
+    <path d="M42 32 L54 46" stroke-width="8"/><path d="M42 32 L54 46" stroke="#8e5cc8" stroke-width="4.2"/>
+    <circle cx="32" cy="22" r="15" fill="#a8dcf7"/><circle cx="32" cy="22" r="15" fill="none" stroke-width="4"/><path d="M24 16 Q28 11 34 11" fill="none" stroke="#fff" stroke-width="2.6"/>`);
+// the winch: the drum with the cable wound on it, the cable running out to the hook, and the hook round a log's end
+PICS.winch = wrap(`<rect x="3" y="55" width="58" height="7" rx="3.5" fill="${SAND}"/>
+    <rect x="4" y="18" width="17" height="26" rx="4" fill="#3a3e45"/><rect x="7" y="22" width="11" height="18" rx="2" fill="#c3cad1" stroke-width="1.6"/>
+    <path d="M7 26 L18 26 M7 31 L18 31 M7 36 L18 36" stroke="#3a3e45" stroke-width="2"/>
+    <path d="M18 31 L41 31" stroke-width="4"/><path d="M18 31 L41 31" stroke="#8f989f" stroke-width="1.6"/>
+    <path d="M34 50 L58 50" stroke-width="12"/><path d="M34 50 L58 50" stroke="#a8743f" stroke-width="8"/><circle cx="35" cy="50" r="6" fill="#e7c28a"/>
+    <path d="M41 30 L41 40 Q41 47 47 47 Q53 47 53 41" fill="none" stroke-width="7"/><path d="M41 30 L41 40 Q41 47 47 47 Q53 47 53 41" fill="none" stroke="#f6b616" stroke-width="3.6"/>`);
 // the wizard's own pictures: the magic wand (the team picks its own helpers), on to the next step, done, close,
 // and the paint stroke (now paint the patch)
 const WIZ_PICS = {
@@ -533,7 +548,7 @@ export class JobRing {
   // the mouse cursor for m: its natural job's own picture, or the picked job's
   cursorId(m) {
     const j = this.job(m), jobs = jobsFor(m);
-    if (!j || j === jobs[0] || m.setPour || j === 'drop') return machineCursorId(m.action);
+    if (!j || j === jobs[0] || m.setPour || j === 'drop' || j === 'winch') return machineCursorId(m.action);
     return j;
   }
   tap(m, w) { const j = this.job(m), ok = tapJob(m, j, w, this.ctx); if (j === 'drop') this.dropped(m, ok); return ok; }
