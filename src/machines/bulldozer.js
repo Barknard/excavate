@@ -15,6 +15,8 @@ const DZ = { TX: 0.8, A: 1.0, R: 0.26, BLADE_Z: 1.75, BW: 2.3, PIV: [0, 0.35, -0
 // another pass), the heap stands at most HMAX high against it before spilling over, and a pass is pushed again (up to
 // REPEAT more times) while more than LEFT of it still stands above the level it works to
 const DZ_CUT = 0.4, DZ_HMAX = 0.62, DZ_REPEAT = 2, DZ_LEFT = 0.25;
+// (row 83) a push that was not painted bites this deep under the ground where it starts, so sand really leaves the strip
+const DZ_BITE = 0.06;
 const DOZER = {
   kind: 'bulldozer', label: 'Bulldozer', action: 'push', steer: 'track', speed: 1.45, turnRate: 1.25,
   radius: 2.05, halfSize: { x: 1.22, y: 2.2, z: 1.95 }, boxOffset: { x: 0, y: 0, z: 0 },
@@ -298,8 +300,8 @@ export class Bulldozer extends Machine {
       let sum = 0;
       for (let i = 0; i < 5; i++) { const l = (-1 + i * 0.5) * (BW / 2 - 0.2); sum += this.ground(px + rx * l, pz + rz * l); }
       const g0 = sum / 5, T = this.target;
-      s.cut = Math.max(0.02, T && T.base !== undefined ? Math.max(T.base, g0 - DZ_CUT) : g0 - 0.02);
-      s.blade = {};
+      s.cut = Math.max(0.02, T && T.base !== undefined ? Math.max(T.base, g0 - DZ_CUT) : g0 - DZ_BITE);
+      s.blade = { band: 1.3 };   // (row 82, sim.js bladePush: the cut strip reaches back to the tracks, so the path comes out level)
     }
     const B = this.bo || (this.bo = {});
     const got = this.sand.bladePush(s.blade, px, pz, fx, fz, BW / 2 - 0.08, s.cut, DZ_HMAX, B);

@@ -32,7 +32,7 @@ export class Terrain {
     const xDV = XK ? `
 if (uDampOn > 0.5 && color.r < ${kn[NJ - 1]}) {
   float wv[${NK}];
-  wv[1] = gmat.x; wv[2] = gmat.y; wv[3] = gmat.z; wv[4] = gmat2.x; wv[5] = gmat2.y; wv[6] = gmat2.z; wv[7] = gmat2.w; wv[8] = gmat3.x;
+  wv[1] = gmat.x; wv[2] = gmat.y; wv[3] = gmat.z; wv[4] = gmat2.x; wv[5] = gmat2.y; wv[6] = gmat2.z; wv[7] = gmat2.w; wv[8] = gmat3.x; wv[9] = 0.0;
   wv[0] = max(0.0, 1.0 - gmat.x - gmat.y - gmat.z - gmat2.x - gmat2.y - gmat2.z - gmat2.w - gmat3.x);
   float dk[${NJ}];
   for (int j = 0; j < ${NJ}; j++) dk[j] = 0.0;
@@ -114,18 +114,21 @@ ${DAMP_KNOTS.slice(1).map((v, j) => `  ${j ? 'else ' : ''}if (m < ${kn[j + 1]}) 
     this.contour = { value: 1 };   // elevation lines on (1) or off (0)
     const mat = new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: toonGradient(), map: this.marks });
     // the preserve's extra kinds: snow, mud, rock, red rock (gmat2) and grass (gmat3.x), blended like the others
-    const xV = XK ? `\nattribute vec4 gmat2;\nattribute vec4 gmat3;\nvarying vec4 vMat2;\nvarying float vGrass;\nvarying float vRough;\nvarying vec2 vDig;\nvarying float vDampM;\nuniform float uDamp[${NK * DAMP_KNOTS.length}];\nuniform float uDampOn;` : '\nattribute vec4 gmat2;\nvarying float vRock;\nvarying float vRough;\nvarying vec2 vDig;';
-    const xVm = XK ? `\nvMat2 = gmat2;\nvGrass = gmat3.x;\nvRough = gmat3.y;\nvDig = gmat3.zw;\nvDampM = color.r;${xDV}` : '\nvRock = gmat2.z;\nvRough = gmat2.x;\nvDig = vec2(gmat2.y, 1.0);';
-    const xF = XK ? '\nvarying vec4 vMat2;\nvarying float vGrass;\nvarying float vRough;\nvarying vec2 vDig;\nvarying float vDampM;' : '\nvarying float vRock;\nvarying float vRough;\nvarying vec2 vDig;';
+    const xV = XK ? `\nattribute vec4 gmat2;\nattribute vec4 gmat3;\nvarying vec4 vMat2;\nvarying float vGrass;\nvarying float vRough;\nvarying vec2 vDig;\nvarying float vDampM;\nuniform float uDamp[${NK * DAMP_KNOTS.length}];\nuniform float uDampOn;` : '\nattribute vec4 gmat2;\nvarying float vRock;\nvarying float vAsph;\nvarying float vRough;\nvarying vec2 vDig;';
+    const xVm = XK ? `\nvMat2 = gmat2;\nvGrass = gmat3.x;\nvRough = gmat3.y;\nvDig = gmat3.zw;\nvDampM = color.r;${xDV}` : '\nvRock = gmat2.z;\nvAsph = gmat2.w;\nvRough = gmat2.x;\nvDig = vec2(gmat2.y, 1.0);';
+    const xF = XK ? '\nvarying vec4 vMat2;\nvarying float vGrass;\nvarying float vRough;\nvarying vec2 vDig;\nvarying float vDampM;' : '\nvarying float vRock;\nvarying float vAsph;\nvarying float vRough;\nvarying vec2 vDig;';
     const xW = XK ? `
           vec4 gm2 = clamp(vMat2 + (gs2 - 0.5) * 2.4 * vMat2 * (1.0 - vMat2), 0.0, 1.0);
           float gg = clamp(vGrass + (gs2 - 0.5) * 2.4 * vGrass * (1.0 - vGrass), 0.0, 1.0);
+          float ga = 0.0;
           float gx = gm2.x + gm2.y + gm2.z + gm2.w + gg;` : `
           vec4 gm2 = vec4(0.0, 0.0, clamp(vRock + (gs2 - 0.5) * 2.4 * vRock * (1.0 - vRock), 0.0, 1.0), 0.0);
           float gg = 0.0;
-          float gx = gm2.z;`;
+          // row 81: asphalt keeps a clean edge (a laid course, not a blend of kinds)
+          float ga = smoothstep(0.35, 0.65, vAsph);
+          float gx = gm2.z + ga;`;
     const xC = ` + gm2.x * (uGD[4] + uGE[4] * gt1 + uGF[4] * gt2) + gm2.y * (uGD[5] + uGE[5] * gt1 + uGF[5] * gt2)
-            + gm2.z * (uGD[6] + uGE[6] * gt1 + uGF[6] * gt2) + gm2.w * (uGD[7] + uGE[7] * gt1 + uGF[7] * gt2) + gg * (uGD[8] + uGE[8] * gt1 + uGF[8] * gt2)`;
+            + gm2.z * (uGD[6] + uGE[6] * gt1 + uGF[6] * gt2) + gm2.w * (uGD[7] + uGE[7] * gt1 + uGF[7] * gt2) + gg * (uGD[8] + uGE[8] * gt1 + uGF[8] * gt2) + ga * (uGD[9] + uGE[9] * gt1 + uGF[9] * gt2)`;
     // row 55 autumn: the grass is fallen leaves (materials.js), flecked with red, yellow and brown leaves, each its own
     const LEAVES = season.now !== 'autumn' ? '' : `
             if (gg > 0.001) {
@@ -158,7 +161,12 @@ ${DAMP_KNOTS.slice(1).map((v, j) => `  ${j ? 'else ' : ''}if (m < ${kn[j + 1]}) 
               gl_FragColor.rgb *= mix(vec3(1.0), vec3(0.95, 0.98, 1.04), gm2.z);
             }
             // grass: fine blades, a few darker tufts
-            if (gg > 0.001) sp += gg * (0.91 + 0.13 * sandHash(floor(vXZ * 26.0) + 9.0) - 0.08 * step(0.88, gs2) + 0.03 * gs);${LEAVES}`;
+            if (gg > 0.001) sp += gg * (0.91 + 0.13 * sandHash(floor(vXZ * 26.0) + 9.0) - 0.08 * step(0.88, gs2) + 0.03 * gs);${LEAVES}
+            // asphalt: fine dark stone chips with a few light ones, loose mix coarse and lumpy
+            if (ga > 0.001) {
+              float ah = sandHash(floor(vXZ * 40.0) + 13.0);
+              sp += ga * (0.9 + 0.1 * gs2 + 0.08 * ah + 0.18 * step(0.94, ah) - 0.06 * step(0.8, gs) * (1.0 - smoothstep(0.55, 1.0, vPack)));
+            }`;
     // elevation lines fade on rock (its cracks are enough) and on snow (clean white reads as snow)
     const xL = ' * max(0.0, 1.0 - 0.85 * (gm2.z + gm2.w) - 0.7 * gm2.x)';
     // snow: bright white in the sun, cool blue where it turns from the sun or lies in a shadow, so it reads as snow
@@ -568,7 +576,7 @@ ${DAMP_KNOTS.slice(1).map((v, j) => `  ${j ? 'else ' : ''}if (m < ${kn[j + 1]}) 
       col[k * 3 + 2] = this.grain[k];
       const q = gmat[k], k4 = k * 4;
       ga[k4] = q === 1 ? 255 : 0; ga[k4 + 1] = q === 2 ? 255 : 0; ga[k4 + 2] = q === 3 ? 255 : 0; ga[k4 + 3] = pk ? pk[k] : 128;
-      if (g2) { g2[k4 + 2] = q === 6 ? 255 : 0; g2[k4 + 1] = digByte(this.ref[k] - hk); }
+      if (g2) { g2[k4 + 2] = q === 6 ? 255 : 0; g2[k4 + 3] = q === 9 ? 255 : 0; g2[k4 + 1] = digByte(this.ref[k] - hk); }   // (9: asphalt, row 81)
       const wk = w[k];
       // hide dry vertices just under the sand so the water edge meets the sand cleanly
       wpos[k * 3 + 1] = wk > 0.004 ? hk + wk : hk - 0.03;

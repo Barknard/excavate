@@ -123,7 +123,16 @@ export class TruckBase extends Machine {
     this.steps = [];
     // (the lead-in point only from further off: a truck waiting in the foreman's line a few metres away drives straight in)
     const pos0 = this.root.position;
-    if (spot.pre && !(this.job && this.job.side && Math.hypot(spot.x - pos0.x, spot.z - pos0.z) < 7)) this.steps.push({ k: 'drive', x: spot.pre[0], z: spot.pre[1], tol: 0.6 });
+    // row 86 (crew, foreman.js): the foreman may give the truck a staging point (job.stage: x, z and a heading h) a few
+    // metres off the loading spot. It drives there by an ordinary route, then makes one planned move into the spot,
+    // so it pulls in beside the digger cleanly instead of weaving in on the route's last bends
+    const stg = this.job && this.job.mate === dig && this.job.stage;
+    if (stg && Number.isFinite(stg.x) && Number.isFinite(stg.z)) {
+      if (Math.hypot(stg.x - pos0.x, stg.z - pos0.z) > 1.0 && Math.hypot(spot.x - pos0.x, spot.z - pos0.z) > 1.5) {
+        const [sx, sz] = this.clampXZ(stg.x, stg.z, 0.5);
+        this.steps.push(Number.isFinite(stg.h) ? { k: 'drive', x: sx, z: sz, face: stg.h, tol: 0.6 } : { k: 'drive', x: sx, z: sz, tol: 0.6 });
+      }
+    } else if (spot.pre && !(this.job && this.job.side && Math.hypot(spot.x - pos0.x, spot.z - pos0.z) < 7)) this.steps.push({ k: 'drive', x: spot.pre[0], z: spot.pre[1], tol: 0.6 });
     // beside a digger the truck backs in, bed first under the arm, so it drives out forward when full (row 49: on site the
     // truck swings past and reverses in; the route plans the swing, nav.js); a bucket machine's truck just drives up
     if (spot.bed) this.steps.push(...this.approachRear(spot, spot.bed));
