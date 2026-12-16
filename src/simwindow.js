@@ -5,8 +5,8 @@
 //   1. prep: the four chunks coming in are made ready one a frame (their saved detail, or rebuilt from the coarse grid)
 //   2. shift: in one frame the four chunks going out are stored back (only if they were played on), everything in
 //      the sim moves over by 128 cells (copyWithin, row by row), the new chunks are copied in and the window's world
-//      position moves. Blocks along the new edge are woken so the seam settles. Water is put to sleep first and woken
-//      again after, so it simply carries on.
+//      position moves. Blocks along the new edge are woken so the seam settles. The water moves over with everything
+//      else, its flow included, so it simply carries on (row 59, below).
 //   3. the window terrain (windowterrain.js) builds the new chunks' meshes over the next frames; until then the far
 //      terrain (farterrain.js) still shows them.
 // The box edge is a fixed wall as in the sandbox: sand and water never leave the window; outside it nothing moves.
@@ -16,6 +16,14 @@ import { CHUNK, FINE, NCX, NCZ, MAP_X0, MAP_Z0 } from './chunks.js';
 const SLOTS = 4;            // chunks across the window
 const SLIDE = 18;           // how far (world units) the focus may stray from the window's middle before it slides
 const CELL_ARRAYS = ['h', 'm', 'w', 'mat', 'under', 'top', 'fresh', 'freshMat', 'pack', 'sed', 'sedMat', 'rock', 'shore', 'rough', 'grit'];
+// Row 59 (Eddie: "every time i right click hold and drag, the water seems to recreate itself"). Dragging the view
+// slides the window, and each slide used to put all the water to sleep and rebuild its state from the depths alone:
+// every cell's flow was wiped to zero (and the river's drawn current was put back one chunk out of place until the
+// next frame), so the whole river and every running stream stopped dead, lost its white water and ripples' drift,
+// and started flowing again from rest: it looked made afresh at each slide. Now the water's flow and the water sim's
+// bookkeeping per block move over with the water, and only the new chunks (and the seam beside them) start fresh.
+const FLOW_ARRAYS = ['ux', 'uz', 'fx', 'fz', 'vx', 'vz'];
+const WATER_BLOCKS = ['wake', 'inR', 'prevR', 'act', 'bCalm', 'bKeep', 'bDrop', 'wetBlock', 'blockW'];
 
 export class SimWindow {
   constructor(sand, store) {
@@ -157,9 +165,9 @@ export class SimWindow {
 
   shift(J) {
     const s = this.sand, n = s.n, S = FINE, nb = s.nb, BS = S / BLOCK, { ax, d } = J;
-    // water stops where it is for the move (its moving parts are put down); it is woken again after
-    if (s.waterOn) s.sleepWater();
-    const hadWater = s.waterTotal > 1e-9;
+    // the river's drawn current comes off (it is laid on again for the new window: preserve.js riverEnds); the water
+    // itself keeps flowing through the move (row 59)
+    if (s.riverU) s.riverCurrent(null);
     // the chunks going out keep their detail if they were played on
     const outgoing = [];
     for (let k = 0; k < SLOTS; k++) {
@@ -171,12 +179,14 @@ export class SimWindow {
     }
     // everything moves over by one chunk
     for (const name of CELL_ARRAYS) if (s[name]) shiftArray(s[name], ax, d, n, S);
+    for (const name of FLOW_ARRAYS) shiftArray(s[name], ax, d, n, S);
     for (const a of [s.awake, s.dirty, s.wdirty]) shiftArray(a, ax, d, nb, BS);
+    for (const name of WATER_BLOCKS) shiftArray(s[name], ax, d, nb, BS);
     shiftArray(this.touched, ax, d, SLOTS, 1); shiftArray(this.sig, ax, d, SLOTS, 1);
     if (ax === 'x') this.cx0 += d; else this.cz0 += d;
     this.place();
     // the new chunks come in
-    let wet = hadWater;
+    let wet = false;
     for (let k = 0; k < SLOTS; k++) {
       const sx = ax === 'x' ? (d > 0 ? SLOTS - 1 : 0) : k, sz = ax === 'x' ? k : (d > 0 ? SLOTS - 1 : 0);
       const st = this.stage[k], o = sz * S * n + sx * S;
@@ -188,7 +198,9 @@ export class SimWindow {
         if (s.rock) s.rock.set(st.rock.subarray(a, a + S), b);
         s.shore.set(st.shore.subarray(a, a + S), b);
         s.freshMat.fill(0, b, b + S); s.sed.fill(0, b, b + S); s.sedMat.fill(0, b, b + S);
+        for (const name of FLOW_ARRAYS) s[name].fill(0, b, b + S);   // new water starts still
       }
+      for (let bj = sz * BS; bj < sz * BS + BS; bj++) for (const name of WATER_BLOCKS) s[name].fill(0, bj * nb + sx * BS, bj * nb + sx * BS + BS);
       if (s.fillRough) s.fillRough(sx * S, sz * S, sx * S + S, sz * S + S);
       wet = wet || st.wet;
       this.touched[sz * SLOTS + sx] = 0;
@@ -198,18 +210,23 @@ export class SimWindow {
     const lo = ax === 'x' ? (d > 0 ? nb - BS - 1 : 0) : 0, hi = ax === 'x' ? (d > 0 ? nb - 1 : BS) : nb - 1;
     const lo2 = ax === 'z' ? (d > 0 ? nb - BS - 1 : 0) : 0, hi2 = ax === 'z' ? (d > 0 ? nb - 1 : BS) : nb - 1;
     for (let bj = lo2; bj <= hi2; bj++) for (let bi = lo; bi <= hi; bi++) s.awake[bj * nb + bi] = 1;
-    if (wet) { s.resetWaterState(); this.calmSea(); }
+    // the new chunks' water (and the seam's) is counted and woken; the water that stayed carries on as it was
+    s.waterAfterShift(lo, hi, lo2, hi2);
+    if (wet) this.calmSea(lo, hi, lo2, hi2);
     if (this.onShift) this.onShift(ax, d, outgoing, J.incoming);
   }
 
   // Open water lying still at its level (the lake, the river) needs no simulating: after the water state is rebuilt,
   // only blocks holding other water (poured, running, or a lake cell off its level) are kept awake. Digging or driving
   // in the lake wakes its blocks as usual (sim.js wakeCells), so it ripples and flows where it is disturbed.
-  calmSea() {
+  // After a slide only the new chunks and the seam (blocks bi0..bi1 x bj0..bj1) are looked at; the rest stay as they were.
+  calmSea(bi0 = 0, bi1 = this.sand.nb - 1, bj0 = 0, bj1 = this.sand.nb - 1) {
     const s = this.sand, n = s.n, nb = s.nb, B = BLOCK, L = s.seaLevel, w = s.w, h = s.h, sh = s.shore;
     let any = false;
     for (let b = 0; b < nb * nb; b++) {
       if (!s.wake[b]) continue;
+      const bi = b % nb, bj = (b / nb) | 0;
+      if (bi < bi0 || bi > bi1 || bj < bj0 || bj > bj1) { any = true; continue; }
       const i0 = (b % nb) * B, j0 = ((b / nb) | 0) * B;
       let calm = L > 0;
       for (let j = j0; j < j0 + B && calm; j++) for (let k = j * n + i0, e = k + B; k < e; k++) {

@@ -108,6 +108,29 @@ const MODELS = {
   } },
 };
 
+// Row 61 (Eddie: "when rock breaker gets to work... it should make gravel, not vanish rocks"). The pieces a rock breaks
+// into are much smaller than it was (a boulder's three pieces hold about a fifth of its stone), and a pebble's gravel
+// patch was only a thin skin, so most of every rock simply went. Now none of it goes: what the pieces do not hold
+// lies round where the rock cracked as a heap of gravel ground, the very same stone (each model's volume below, from
+// its shapes: a dodecahedron of radius r holds about 1.01 r cubed).
+const DODECA = 1.012;
+const ROCK_VOL = {   // world units cubed at scale 1
+  boulder: DODECA * (0.7 ** 3 * 0.68 * 0.9 + 0.38 ** 3 * 0.7),
+  rock2: DODECA * (0.42 ** 3 * 0.72 * 0.88 + 0.22 ** 3 * 0.75),
+  rock: DODECA * 0.36 ** 3 * 0.68 * 0.9,
+  pebble: DODECA * (0.2 ** 3 * 0.62 + 0.11 ** 3 * 0.62),
+};
+// how much stone a rock (a prop: model and scale) holds, world units cubed
+export function rockVolume(t) { const v = ROCK_VOL[t.model || t.k]; return v ? v * t.s * t.s * t.s : 0; }
+// lay vol (world units cubed) of broken stone round (x, z) as a heap of gravel ground (a real heap of the sim's ground,
+// which then settles to gravel's angle of repose). Returns what was laid (0 outside the sim window).
+export function rubble(sand, x, z, r, vol) {
+  if (!(vol > 0) || !sand.inside(x, z, 0.3)) return 0;
+  const cells = vol / (sand.dx * sand.dx);   // (sim.js addMound: height x cells)
+  sand.addMound(x, z, Math.max(0.5, r), cells, 0, GRAVEL);
+  return vol;
+}
+
 // ------------------------------------------------------------------ scratch (nothing allocated per frame)
 const _m4 = new THREE.Matrix4(), _q = new THREE.Quaternion(), _q2 = new THREE.Quaternion(), _v = new THREE.Vector3(), _s = new THREE.Vector3();
 const _n = new THREE.Vector3(), UP = new THREE.Vector3(0, 1, 0), _ax = new THREE.Vector3(), _c = new THREE.Color();
@@ -210,7 +233,7 @@ export class Destruction {
     this.obs = new Map();                  // standing trees and boulders as contact.js obstacles, made when first near
     this.near = [];                        // the obstacles handed out this frame
     this.sf = sand.frame; this.time = 0; this.sound = {};
-    this.counts = { felled: 0, cracked: 0, gravel: 0, flattened: 0, stumpsOut: 0 };
+    this.counts = { felled: 0, cracked: 0, gravel: 0, gravelVol: 0, flattened: 0, stumpsOut: 0 };
     this.mo = { v: 0, mat: 0 };
     this.props = new Props(extras, this);
     fleet.props = this.props; fleet._props = this.props;
@@ -653,25 +676,33 @@ export class Destruction {
     this.counts.cracked++;
     this.sfx('crack', 0.5 + 0.5 * Math.min(1, t.s));
     const out = [], d = t.spec.r * 0.45;
+    // the pieces' sizes first, so the stone they do not hold can lie under them as gravel (row 61)
+    const parts = [];
+    let kept = 0;
     for (let n = 0; n < kinds.length; n++) {
       const kk = kinds[n];
       if (!MODELS[kk]) continue;
-      const a = t.yaw + (n + 0.5) / kinds.length * TAU, x = t.x + Math.sin(a) * d, z = t.z + Math.cos(a) * d;
       const sc = clamp(t.s * (0.72 + Math.random() * 0.16), 0.45, 1.8);   // a little smaller than what it broke from
+      const v = rockVolume({ model: kk, s: sc });
+      parts.push([kk, sc, n]); kept += v;
+    }
+    const rest = rockVolume(t) - kept;
+    if (rest > 0) { this.counts.gravelVol += rubble(this.sand, t.x, t.z, t.spec.r * 0.9, rest); this.counts.gravel++; }
+    for (const [kk, sc, n] of parts) {
+      const a = t.yaw + (n + 0.5) / kinds.length * TAU, x = t.x + Math.sin(a) * d, z = t.z + Math.cos(a) * d;
       const p = this.addToy(kk, kk, x, z, Math.max(this.ground(x, z), t.y) + 0.05, t.yaw + n * 2.1, sc, t.tint);
       p.vy = 1.1;
       out.push(p);
     }
     return out;
   }
-  // the ground round (x, z) and the rock's own bits become a patch of gravel
+  // the skin of the ground round (x, z) is broken up into gravel too (the pebble's own stone was laid by crack)
   gravel(x, z, s) {
     const sand = this.sand, mo = this.mo;
     if (!sand.inside(x, z, 0.4)) return;
     const R = 0.45 + 0.2 * s;
     const got = sand.cutBelow(x, z, R, sand.heightAt(x, z) - 0.025, 40, mo);
-    sand.addMound(x, z, R + 0.08, got + 1.4 * s * s, (mo.v || 0) * 0.5, GRAVEL);
-    this.counts.gravel++;
+    sand.addMound(x, z, R + 0.08, got, (mo.v || 0) * 0.5, GRAVEL);
     this.sfx('crunch', 0.7);
   }
 
