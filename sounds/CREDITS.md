@@ -31,3 +31,6 @@ evened out in loudness and saved as a small MP3 for the iPad.
 | t-water.mp3 | water splash | Water Splash 1 | qubodup | https://freesound.org/people/qubodup/sounds/210428/ |
 | t-treefall.mp3 | a tree falling | Big Tree Fall in Forest | Kinoton | https://freesound.org/people/Kinoton/sounds/494071/ |
 | t-log1-5.mp3 | log thud | Wood thrown or dropped | vibe_crc | https://freesound.org/people/vibe_crc/sounds/59319/ |
+| x-beep.mp3 | reverse beeper, one soft beep | Back Up BEEP Only | Bon_Vivant_Pictures | https://freesound.org/people/Bon_Vivant_Pictures/sounds/449081/ |
+| x-airbrake.mp3 | air brakes letting go when a truck stops | Pull up, air brake release | kyles | https://freesound.org/people/kyles/sounds/454420/ |
+| x-hydraulics.mp3 | hydraulic pump and valves while a machine works (loop) | hydraulics.wav | nuckan | https://freesound.org/people/nuckan/sounds/212941/ |
