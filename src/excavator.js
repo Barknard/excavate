@@ -1259,6 +1259,16 @@ export class Excavator {
     const gT = this.lower.worldToLocal(new THREE.Vector3(T.x, this.ground(T.x, T.z), T.z)).y - UPPER_Y;
     // dump side on the ground: whichever side is lower, so piles spread instead of towering
     const sides = [];
+    // where its own dump trucks back in to load (truckbase.js helperSpot): keep the spoil off that ground, as a real
+    // digger casts to one side and loads on the other (U's play test: a truck climbed the pile and took 30 s to back in)
+    const loadAt = [];
+    if (this.fleet) for (const o of this.fleet) {
+      if (o === this || typeof o.helperSpot !== 'function' || !((o.job && o.job.mate === this) || this.haulMate === o)) continue;
+      const s = o.helperSpot(this);
+      if (!s) continue;
+      loadAt.push(s);
+      if (s.pre) loadAt.push(Array.isArray(s.pre) ? { x: s.pre[0], z: s.pre[1] } : s.pre);
+    }
     for (const off of [1.55, 2.2, 2.75]) for (const sd of [1, -1]) {
       const sw = pol.swing + sd * off;
       const w = this.worldAtPolar(sw, 3.0, 0);
@@ -1267,6 +1277,7 @@ export class Excavator {
       if (this.keepClear && inArea(this.keepClear, w.x, w.z, 0.9)) score += 50;
       // never pour onto a spot that is still waiting to be dug
       for (const o of this.orders) if (Math.hypot(o.x - w.x, o.z - w.z) < 1.0) score += 20;
+      for (const L of loadAt) if (Math.hypot(L.x - w.x, L.z - w.z) < 3.0) score += 15;
       // nor swing the arm or the back of the house through a machine standing beside it (row 66: it tipped toward a
       // parked truck, its boom going into the truck's side and its counterweight into the cab)
       score += this.swingHits(pol.swing, sw) * 30;
@@ -1477,6 +1488,18 @@ export class Excavator {
     const bp = this.toLowerPolar(o.bedWorld());
     return bp.r > 2.2 && bp.r < 4.5 ? { sw: bp.swing, r: bp.r, truck: o } : null;
   }
+  // how far the nearest dump truck of its team with room for a load is (Infinity: none)
+  teamTruckDist() {
+    let best = Infinity;
+    const p = this.root.position;
+    if (this.fleet) for (const o of this.fleet) {
+      if (o === this || !o.capacity || typeof o.canReceive !== 'function') continue;
+      if (!((o.job && o.job.mate === this) || this.haulMate === o || this.helping === o)) continue;
+      if (o.load > o.capacity * 0.9) continue;   // full, off to tip: it is not the one this load waits for
+      best = Math.min(best, Math.hypot(o.root.position.x - p.x, o.root.position.z - p.z));
+    }
+    return best;
+  }
   // a dump truck of its team is on its way, or will be back (team.js)
   truckComing() { return truckComing(this); }
   // the unload spot of this machine's task (teamup.js): set one (x null: take the child's away), or where it is now
@@ -1491,7 +1514,10 @@ export class Excavator {
     this.idle = 0; this.strain = 0;
     const tr = this.truckInReach();
     if (tr) { this.dump = tr; return false; }
-    if (D.waited > 120 || this.parkWanted || !this.truckComing()) { D.wait = false; return false; }
+    // a truck still far off (out hauling) or full: a short wait only (14 s, as the foreman's HOLD_NONE), then the load
+    // goes beside and the digging goes on, so the painted patch keeps moving (U's play test: up to a minute held with a
+    // full bucket); one close by with room is waited for
+    if (D.waited > 120 || this.parkWanted || !this.truckComing() || (D.waited > 14 && this.teamTruckDist() > 14)) { D.wait = false; return false; }
     return true;
   }
   // pour up to `want` of the load out of the bucket's lip as real grains (grains.js pourLoad): caught by the truck's
