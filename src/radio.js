@@ -30,6 +30,7 @@
 // API: new Radio({ audio, camera, canvas, fleet, crew, playing })   fleet.radio = radio (team.js calls event)
 //   event(kind, a, b) a speaks first, b answers    update(dt)    stats (counts, for tests)
 import * as THREE from 'three';
+import { logOrder } from './orderlog.js';   // (row 47) each call goes into the grown-up's order log
 
 // voice pitch by kind: little machines squeak, big ones are lower (all still chipmunks)
 const VOICE = {
@@ -67,6 +68,8 @@ const TALK = {
 const RANK = { plan: 6, step: 6, wait: 7, aside: 6, backin: 6, turn: 6, call: 5, clear: 5, full: 4, hook: 3, drop: 3, dump: 3, bye: 2, go: 2, load: 1, check: 0 };
 // what the one who answers says back: a check mark, or a little hand up for "I'll wait"
 const ANSWER = { wait: 'hold', aside: 'aside' };
+// talk left out of the order log (orderlog.js): a scoop tipped into a truck, the idle check-ins
+const QUIET = ['load', 'check'];
 
 // ------------------------------------------------------------------ the bubble
 const CSS = `
@@ -311,6 +314,8 @@ export class Radio {
       { who: P.b, icon: ANSWER[P.kind] || 'ok', tone: 'ok', syl: 2, cap: P.kind === 'wait' ? 'ok, waiting' : P.kind === 'aside' ? 'ok, moving' : '', nod: true },
     ], i: -1, t: 0.01 };
     this.stats.log.push(`${this.time.toFixed(1)} ${P.kind} ${P.a.kind}>${P.b.kind}`);
+    // the grown-up's order log (orderlog.js): the calls that are orders or news, not the scoop-by-scoop chatter
+    if (!QUIET.includes(P.kind)) logOrder(P.a, 'radio: ' + (cap || P.kind), { to: P.b });
     if (this.stats.log.length > 80) this.stats.log.shift();
     this.stats.exchanges++;
     this.stats.byKind[P.kind] = (this.stats.byKind[P.kind] || 0) + 1;

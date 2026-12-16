@@ -49,6 +49,7 @@ let raf = null; globalThis.requestAnimationFrame = (f) => { raf = f; };
 let seed = +(process.env.SEED || 1) * 7919 + 12345; Math.random = () => { seed = (seed + 0x6d2b79f5) | 0; let r = Math.imul(seed ^ (seed >>> 15), 1 | seed); r = (r + Math.imul(r ^ (r >>> 7), 61 | r)) ^ r; return ((r ^ (r >>> 14)) >>> 0) / 4294967296; };
 await import('./src/main.js');
 const { isFree } = await import('./src/team.js');
+const { orderLog } = await import('./src/orderlog.js');   // row 47: the grown-up's order log
 const X = globalThis.excavate;
 const SCENE = process.argv[2], SECS = +process.argv[3];
 const FLIPWHY = new Map();
@@ -151,6 +152,7 @@ const out = { scene: SCENE, secs: SECS, idle: pc(S.idle), blocked: pc(S.blocked)
   drive: { share: pc(D.drive), path: D.line ? +(D.len / D.line).toFixed(2) : 0, segs: D.segs, flipsPerMin: +(D.flips / Math.max(1, S.onT / 60)).toFixed(1),
     replans: D.replans, retargets: D.retarget, stops: D.stops, stopShare: pc(D.stopT),
     worst: [...dv].filter(([, V]) => V.segs).map(([m, V]) => [(m.label || m.kind), +(V.len2 / V.line2).toFixed(2), V.flips]).sort((a, b) => b[1] - a[1]).slice(0, 5) },
+  orders: { n: orderLog.lines.length, last: orderLog.lines.slice(-8).map((l) => (l.who || '-') + (l.to ? '>' + l.to : '') + ': ' + l.words) },
   radio: X.radio && X.radio.stats ? X.radio.stats : null, foreman: F ? { backins: F.stats.backins, turns: F.stats.turns, waits: F.stats.swingWaits, joins: F.stats.joins } : null };
 console.log(JSON.stringify(out));
 process.exit(0);

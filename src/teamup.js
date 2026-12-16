@@ -63,6 +63,9 @@
 import * as THREE from 'three';
 import { toon } from './toon.js';
 import { DIGGERS, BUCKETERS, letGo, greet, recruit, sourceSpot, areasOf } from './team.js';
+import { logOrder } from './orderlog.js';   // (row 47) the order log
+// the order log's words for each way of helping (assistKind)
+const ASSIST_WORDS = { haul: 'carries its sand', fill: 'fills it', logs: 'hauls its logs', drum: 'fills its drum', share: 'shares its job', after: 'works after it' };
 
 const KIND_OF = { feller: 'logs', logtruck: 'logs', excavator: 'sand', backhoe: 'sand', dumptruck: 'sand', loader: 'sand', skidsteer: 'sand' };
 // team colours: none of them the paint's orange or the machines' yellow
@@ -317,6 +320,7 @@ export function assist(lead, h) {
   h.assisting = L; h.assistKind = k; h.assistArea = null;
   if (h.state === 'asleep' || h.state === 'sleeping') h.wake();
   greet(L.fleet, L, h);   // wakes it, the dotted line, and "come and help?" on the walkie-talkie
+  logOrder(h, ASSIST_WORDS[k] || 'helps', { to: L });   // (row 47) the grown-up's order log
   if (k === 'fill') fillTruck(L, h, true);
   tickOne(h);
   // nothing for it to do yet (the lead has no job, or the job needs the lead to start first): it comes over and waits

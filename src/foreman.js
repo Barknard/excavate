@@ -53,6 +53,7 @@ import { SiteCards } from './sitecards.js';
 import { isFree, greet, areasOf, YIELD, depotOf, depotDump, areaKind, pileKind, pileHasEnough, pileStocked } from './team.js';
 import { GROUND } from './materials.js';
 import { dropFor, sandSpots, showAuto, hideAuto, pileAxes } from './teamup.js';   // the team's unload flag, planted by the child (jobring.js Drop spot)
+import { logOrder } from './orderlog.js';   // (row 47) the grown-up's order log
 import { overlapAt, hit } from './contact.js';
 import { moverOf } from './ground.js';
 import { playlog } from './playlog.js';
@@ -944,6 +945,7 @@ export class Foreman {
     const boss = ch.boss && !ch.boss.parked && !asleep(ch.boss) ? ch.boss : null;
     if (boss) { this.say('step', boss, m); this.stats.turns++; }
     else if (ch.from && !ch.from.parked) { this.say('turn', ch.from, m); this.stats.turns++; }
+    logOrder(m, 'plan step: ' + step);   // (row 47) the grown-up's order log
     this.phase(ch.what, step, [m]);
     return false;
   }
@@ -1079,6 +1081,7 @@ export class Foreman {
   showPlan(cards, boss = null) {
     const plan = this.plan = { cards, boss, over: false, overT: 0, key: '' };
     this.stats.plans++;
+    logOrder(boss || 'pickup', 'plan: ' + cards.map((c) => c.act).join(', '), { pics: cards.length > 1 ? cards.map((c) => c.who || c.m) : null });   // (row 47)
     if (!this.cards && typeof document !== 'undefined' && document.body) {
       this.cards = new SiteCards({ fleet: this.fleet, onPick: (m) => this.pickMachine(m) });
     }
@@ -1128,6 +1131,7 @@ export class Foreman {
     const boss = J.boss && !J.boss.parked && !asleep(J.boss) ? J.boss : null;
     if (boss && to && boss !== to) { this.say('step', boss, to); this.stats.turns++; }
     else if (from && to && from !== to) { this.say('turn', from, to); this.stats.turns++; }
+    if (to) logOrder(to, 'plan step: ' + p.id);   // (row 47) the grown-up's order log
   }
   phaseEnd(J, p, state) {
     this.stats.phases.push(`${J.id}:${p.id}:${state}`);
