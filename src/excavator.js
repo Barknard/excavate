@@ -664,7 +664,7 @@ export class Excavator {
   }
 
   clampInside(world) {
-    const p = world.clone();
+    const p = world.clone ? world.clone() : new THREE.Vector3(world.x, world.y || 0, world.z);   // the foreman sends a plain {x, y, z}
     const m = 0.3, s = (this.sand.bound ?? this.sand.size / 2) - m;
     p.x = Math.max(-s, Math.min(s, p.x)); p.z = Math.max(-s, Math.min(s, p.z));
     return p;
