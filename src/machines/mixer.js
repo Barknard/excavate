@@ -8,7 +8,7 @@ import { TRUCK_COMMON, TruckBase, truckChassis, truckWheels } from './truckbase.
 import { BL, CB, DK, OR, TAU, WH, Y, box, clamp, cyl, ease, ladder, lampMarker, lerp, lerpAngle, loadKind, marker, pin, rails, rbox, rod, torus, wrapAngle, HEFT, Ram } from './kit.js';
 import { LIM, _v } from './machine.js';
 import { CELL, Region } from '../region.js';
-import { BOOM, FOLDED, LEGS, QUARTERS, addCells, buildBoom, left, newJob, pathOf, pickSetup, reachable, solveBoom } from './pump.js';
+import { BOOM, FOLDED, LEGS, QUARTERS, addCells, buildBoom, clearFresh, left, markFresh, newJob, pathOf, pickSetup, reachable, solveBoom, tickFresh } from './pump.js';
 
 // ------------------------------------------------------------------ cement mixer
 export const MIX_CAP = 120;
@@ -54,6 +54,7 @@ export class MixerTruck extends TruckBase {
   static SPEC = MIXER;
   constructor(o) {
     super(o, MIXER);
+    clearFresh();   // a new day: no pour is setting
     this.drumSpeed = 0;
     this.setPour('cement');
   }
@@ -453,7 +454,7 @@ export class MixerTruck extends TruckBase {
         }
       }
       J.got.set(c, got + amt);
-      if (got + amt >= J.per - 1e-6) { J.done.add(c); A.doneCells([c]); s.i++; }
+      if (got + amt >= J.per - 1e-6) { J.done.add(c); A.doneCells([c]); s.i++; if (!P.water) markFresh(cx, cz); }   // no-drive till it sets
       // the hose sweeps over the cell, the boom after it
       const e = Math.min(1, dt * 9);
       H.x += (x - H.x) * e; H.z += (z - H.z) * e;
@@ -479,6 +480,7 @@ export class MixerTruck extends TruckBase {
   }
   // the stop sign or a drive (making way for a friend) while the boom is out: it folds up first
   update(dt, time) {
+    tickFresh(time);
     if (this.job) this.teamTick(Math.min(dt, 0.05));
     const s = this.steps[0];
     if (s && s.k === 'drive' && !this.folded()) this.foldUp(true);

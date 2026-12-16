@@ -253,3 +253,38 @@ export function pathOf(A, job, cells) {
 
 // where in a cell each quarter of its pour goes (a small square, swept as the hose crosses it)
 export const QUARTERS = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]) => [a * CELL * 0.25, b * CELL * 0.25]);
+
+// Eddie: "fresh pour is no-drive for every machine until it sets". Each poured cell is fresh for SET_TIME seconds of
+// play after its pour; until then no machine should drive onto it. Kept by the CELL grid of region.js, so a lookup
+// is one map read (cheap enough for route planning).
+//   onFresh(x, z, margin = 0)  true while (x, z), or a cell within margin of it, is a pour that has not set yet
+//   freshCells()               [[x, z], ...] the middles of every cell still setting (for routing or a picture)
+// The mixer marks a cell when its pour is done and moves the clock on in its update.
+export const SET_TIME = 45;
+const FRESH = new Map();   // cell key -> time its pour was done
+let NOW = 0, pruneAt = 0;
+const keyOf = (i, j) => (i + 2048) * 4096 + (j + 2048);
+export function markFresh(x, z) { FRESH.set(keyOf(Math.floor(x / CELL), Math.floor(z / CELL)), NOW); }
+export function tickFresh(time) {
+  if (time < NOW - 1) { FRESH.clear(); pruneAt = 0; }   // the clock started again (a new day)
+  NOW = time;
+  if (time < pruneAt || !FRESH.size) return;
+  pruneAt = time + 2;
+  for (const [k, t] of FRESH) if (time - t >= SET_TIME) FRESH.delete(k);
+}
+export function onFresh(x, z, margin = 0) {
+  if (!FRESH.size) return false;
+  const i0 = Math.floor((x - margin) / CELL), i1 = Math.floor((x + margin) / CELL);
+  const j0 = Math.floor((z - margin) / CELL), j1 = Math.floor((z + margin) / CELL);
+  for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
+    const t = FRESH.get(keyOf(i, j));
+    if (t !== undefined && NOW - t < SET_TIME) return true;
+  }
+  return false;
+}
+export function freshCells() {
+  const out = [];
+  for (const [k, t] of FRESH) if (NOW - t < SET_TIME) out.push([(Math.floor(k / 4096) - 2048 + 0.5) * CELL, (k % 4096 - 2048 + 0.5) * CELL]);
+  return out;
+}
+export function clearFresh() { FRESH.clear(); NOW = 0; pruneAt = 0; }
