@@ -25,6 +25,8 @@
 // API: new Destruction({ sand, store, flora, fleet, extras, particles, audio, scene })
 //      update() -> busy (once a frame, from preserve.js)   reset()   props   toys   stats()
 //      fellTree(kind, i, dx, dz)   promote(i) (a standing boulder becomes a prop)   crack(t, kinds)
+//      liftTree(x, z, r) -> a standing tree picked up whole (row 58: the hand), release(t, how) sets it down: planted
+//      upright ('plant', or nothing) or tipped over where it stands ('fall', or { dx, dz }: the way it goes over)
 import * as THREE from 'three';
 import { Kit, material } from './flora.js';
 import { feet, frameNo } from './contact.js';
@@ -138,6 +140,7 @@ const _n = new THREE.Vector3(), UP = new THREE.Vector3(0, 1, 0), _ax = new THREE
 const CIRC = new Float64Array(3 * 12);   // a machine's circles in the world: x, z, r
 const EMPTY = [];
 const DUST_P = { x: 0, y: 0, z: 0 };
+const AWAY = [0, 0];
 
 // one instanced mesh for every thing of a model (logs, stumps, rocks): entries { obj, tint, sig }
 class Pool {
@@ -214,7 +217,9 @@ export class Props {
     return Math.hypot(a.x - x, a.z - z) - a.spec.r * 0.5 <= Math.hypot(b.x - x, b.z - z) - b.spec.r * 0.5 ? a : b;
   }
   hold(t) { if (t.loose) this.fell.hold(t); else if (this.extras) this.extras.hold(t); }
-  release(t) { if (t.loose) this.fell.release(t); else if (this.extras) this.extras.release(t); }
+  // row 58: the hand picks up a standing tree whole (null when none is within r of x, z)
+  liftTree(x, z, r) { return this.fell.liftTree(x, z, r); }
+  release(t, how) { if (t.loose) this.fell.release(t, how); else if (this.extras) this.extras.release(t); }
   crack(t, kinds) { return t.loose ? this.fell.crack(t, kinds) : this.extras ? this.extras.crack(t, kinds) : []; }
   clearance(x, z, out) { return this.extras && this.extras.clearance ? this.extras.clearance(x, z, out) : 1e9; }
 }
@@ -234,7 +239,7 @@ export class Destruction {
     this.obs = new Map();                  // standing trees and boulders as contact.js obstacles, made when first near
     this.near = [];                        // the obstacles handed out this frame
     this.sf = sand.frame; this.time = 0; this.sound = {};
-    this.counts = { felled: 0, cracked: 0, gravel: 0, gravelVol: 0, flattened: 0, stumpsOut: 0 };
+    this.counts = { felled: 0, cracked: 0, gravel: 0, gravelVol: 0, flattened: 0, stumpsOut: 0, lifted: 0 };
     this.mo = { v: 0, mat: 0 };
     this.props = new Props(extras, this);
     fleet.props = this.props; fleet._props = this.props;
@@ -353,6 +358,7 @@ export class Destruction {
       const t = this.toys[k], o = t._ob;
       if (!o || o.pressF !== F || o.doneF === F || t.st !== 'out') continue;
       o.doneF = F;
+      if (t.k === 'tree') { this.toppleFrom(t, o.pressM); continue; }   // a tree set down by the hand: pushed over
       if (o.pressM && DIGGERS.has(o.pressM.kind) && this.pressed(t, F)) this.hit(t, o.pressM.kind === 'bulldozer' ? 2 : 1);
     }
     this.tools(F);
@@ -392,7 +398,13 @@ export class Destruction {
         }
         for (let k = this.toys.length - 1; k >= 0; k--) {
           const t = this.toys[k];
-          if (t.st !== 'out' || !ROCKS.has(t.k)) continue;
+          if (t.st !== 'out') continue;
+          if (t.k === 'tree') {
+            const l = r + t.discs[0][1], dx = t.x - x, dz = t.z - z;
+            if (dx * dx + dz * dz < l * l) this.toppleFrom(t, m, x, z);
+            continue;
+          }
+          if (!ROCKS.has(t.k)) continue;
           const l = r + t.spec.r * 0.7, dx = t.x - x, dz = t.z - z;
           if (dx * dx + dz * dz < l * l && this.toolHit(t, m, F)) this.hit(t, 1);
         }
@@ -426,27 +438,46 @@ export class Destruction {
   // ---------------- trees ----------------
   // pushed over by machine m (touching at x, z): it falls away from the machine, the way it was going
   fellFrom(o, m, cx, cz) {
+    const d = this.awayFrom(o.x, o.z, m, cx, cz);
+    this.fellTree(o.fk, o.i, d[0], d[1]);
+  }
+  // a tree toy (one set down by the hand) pushed over the same way
+  toppleFrom(t, m, cx, cz) {
+    const d = this.awayFrom(t.x, t.z, m, cx, cz);
+    this.topple(t, d[0], d[1]);
+  }
+  // the way a tree at (x, z) goes over when machine m pushes it (touching at cx, cz): away from it, the way it was going
+  awayFrom(x, z, m, cx, cz) {
     let dx = 0, dz = 0;
     if (m && m.root) {
       const p = m.root.position;
-      dx = o.x - (cx ?? p.x); dz = o.z - (cz ?? p.z);
+      dx = x - (cx ?? p.x); dz = z - (cz ?? p.z);
       const l = Math.hypot(dx, dz) || 1;
       dx /= l; dz /= l;
       const fs = Math.sign(m.v || m.lastTry || 1) || 1, fx = Math.sin(m.heading || 0) * fs, fz = Math.cos(m.heading || 0) * fs;
       if (fx * dx + fz * dz > -0.2) { dx = dx * 0.55 + fx * 0.45; dz = dz * 0.55 + fz * 0.45; }
     }
     if (Math.hypot(dx, dz) < 0.1) { const a = Math.random() * TAU; dx = Math.sin(a); dz = Math.cos(a); }
-    this.fellTree(o.fk, o.i, dx, dz);
+    AWAY[0] = dx; AWAY[1] = dz;
+    return AWAY;
   }
 
   // tree i of a kind tips over toward (dx, dz): a stump stays, the tree falls slowly and softly, then lies as a log
   fellTree(kind, i, dx, dz) {
     const T = TREES[kind], F = this.flora, k = F.kinds[kind];
     if (!T || !k || !k.items.alive[i]) return false;
-    const l = Math.hypot(dx, dz) || 1;
-    dx /= l; dz /= l;
     const it = k.items, x = it.x[i], z = it.z[i], y = it.y[i], s = it.s[i], yaw = it.yaw[i];
     F.remove(kind, i);
+    this.fall(kind, x, y, z, s, yaw, k.cols.subarray(i * 3, i * 3 + 3), dx, dz, true);
+    return true;
+  }
+
+  // a tree of a kind standing at (x, y, z) goes over toward (dx, dz): slowly and softly, then it lies as a log. A
+  // stump stays where it broke (stump false: one set down by the hand goes over whole, roots and all)
+  fall(kind, x, y, z, s, yaw, col, dx, dz, stump) {
+    const T = TREES[kind], k = this.flora.kinds[kind];
+    const l = Math.hypot(dx, dz) || 1;
+    dx /= l; dz /= l;
     this.counts.felled++;
     // how far it tips: until its crown rests on the ground where it lands
     const reach = T.top * s * 0.72, g0 = this.ground(x, z), g1 = this.ground(x + dx * reach, z + dz * reach);
@@ -457,22 +488,24 @@ export class Destruction {
       mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(3), 3);
       mesh.frustumCulled = false; mesh.castShadow = false; mesh.receiveShadow = true; mesh.name = 'fell-tree-' + kind;
     }
-    mesh.instanceColor.array.set(k.cols.subarray(i * 3, i * 3 + 3)); mesh.instanceColor.needsUpdate = true;
+    mesh.instanceColor.array[0] = col[0]; mesh.instanceColor.array[1] = col[1]; mesh.instanceColor.array[2] = col[2];
+    mesh.instanceColor.needsUpdate = true;
     mesh.count = 1; mesh.visible = true;
     this.group.add(mesh);
     const f = { kind, x, y: y - SINK * s, z, s, yaw, dx, dz, t: 0, phase: 0, tmax, mesh, theta: 0, axis: new THREE.Vector3(dz, 0, -dx) };
     this.falls.push(f);
     this.poseFall(f);
     // the stump (a cactus leaves none)
-    if (T.log) this.addStump(x, z, y, T.trunk / 0.2 * s * 1.05, yaw);
+    if (T.log && stump) this.addStump(x, z, y, T.trunk / 0.2 * s * 1.05, yaw);
     this.sfx('creak', 0.8 + 0.3 * Math.min(1, s));
     this.sfx('rustle', 0.6);
     this.leaves(f, 0.55, 0.95, 4, 1.2);
-    // where it breaks at the foot: wood chips, bark and a puff of sawdust (a cactus: green bits) (row 69)
-    DUST_P.x = x; DUST_P.y = g0 + 0.3 * s; DUST_P.z = z;
-    if (T.log) this.particles.woodChips(DUST_P, Math.round(5 + 4 * Math.min(1.5, s)), s);
-    else this.particles.worked(DUST_P, 4, 8);
-    return true;
+    // where it breaks at the foot: wood chips, bark and a puff of sawdust (a cactus: green bits) (row 69); one set
+    // down whole: a little soil off its roots
+    DUST_P.x = x; DUST_P.y = g0 + (stump ? 0.3 * s : 0.05); DUST_P.z = z;
+    if (T.log && stump) this.particles.woodChips(DUST_P, Math.round(5 + 4 * Math.min(1.5, s)), s);
+    else this.particles.worked(DUST_P, 4, T.log ? -1 : 8);
+    return f;
   }
 
   poseFall(f) {
@@ -627,6 +660,98 @@ export class Destruction {
     } else if (kind !== 'boulder') this.flora.remove(kind, i);   // gone with the dug ground, or under the pile
   }
 
+  // ---------------- trees picked up whole (row 58: the hand) ----------------
+  // the nearest standing tree within r of (x, z), lifted out of the ground whole: no stump and no fall. It is a toy
+  // held up (st 'held') that whoever holds it moves by its obj, drawn by its kind's own instanced mesh; release(t)
+  // sets it down again. Null when there is none (bushes, reeds and flowers are not lifted).
+  liftTree(x, z, r) {
+    const F = this.flora;
+    let bk = null, bi = -1, bt = null, bd = Infinity;
+    const R = r + 0.6;
+    const cx0 = Math.max(0, Math.floor((x - R - MAP_X0) / CHUNK)), cx1 = Math.min(NCX - 1, Math.floor((x + R - MAP_X0) / CHUNK));
+    const cz0 = Math.max(0, Math.floor((z - R - MAP_Z0) / CHUNK)), cz1 = Math.min(NCZ - 1, Math.floor((z + R - MAP_Z0) / CHUNK));
+    for (const kind in TREES) {
+      const k = F.kinds[kind];
+      if (!k) continue;
+      const it = k.items, tr = TREES[kind].trunk;
+      for (let cz = cz0; cz <= cz1; cz++) for (let cx = cx0; cx <= cx1; cx++) {
+        const ch = cz * NCX + cx;
+        for (let i = k.start[ch]; i < k.start[ch + 1]; i++) {
+          if (!it.alive[i]) continue;
+          const d = Math.hypot(it.x[i] - x, it.z[i] - z) - tr * it.s[i] * 1.25;
+          if (d < r && d < bd) { bd = d; bk = kind; bi = i; }
+        }
+      }
+    }
+    for (const t of this.toys) {   // one set down earlier, standing where it was put
+      if (t.k !== 'tree' || t.st !== 'out') continue;
+      const d = Math.hypot(t.x - x, t.z - z) - TREES[t.kind].trunk * t.s * 1.25;
+      if (d < r && d < bd) { bd = d; bt = t; bk = null; }
+    }
+    let t = bt;
+    if (bk) {
+      const k = F.kinds[bk], it = k.items, s = it.s[bi];
+      F.remove(bk, bi);
+      t = this.addTree(bk, it.x[bi], it.z[bi], it.y[bi], it.yaw[bi], s, k.cols.subarray(bi * 3, bi * 3 + 3));
+    } else if (!t) return null;
+    this.hold(t);
+    // up it comes: soil off its roots, a rustle of leaves
+    const g = this.ground(t.x, t.z);
+    DUST_P.x = t.x; DUST_P.y = g + 0.05; DUST_P.z = t.z;
+    this.particles.worked(DUST_P, 5);
+    this.leaves({ kind: t.kind, x: t.x, y: t.y, z: t.z, s: t.s, dx: 0, dz: 0, theta: 0 }, 0.6, 1, 5, 0.8);
+    this.sfx('rustle', 0.7);
+    this.counts.lifted++;
+    return t;
+  }
+
+  // a tree as a toy: standing at (x, z) on ground y, its kind's own model, size, turn and colour
+  addTree(kind, x, z, y, yaw, s, col) {
+    const T = TREES[kind], k = this.flora.kinds[kind], model = 'tree:' + kind;
+    let pool = this.pools[model];
+    if (!pool) {
+      const geo = k.mesh.geometry;
+      if (!geo.boundingBox) geo.computeBoundingBox();
+      pool = this.pools[model] = new Pool(this.group, model, geo);
+      const b = geo.boundingBox;
+      pool.h = b.max.y; pool.r = Math.max(-b.min.x, b.max.x, -b.min.z, b.max.z);
+    }
+    const obj = new THREE.Object3D();
+    obj.scale.setScalar(s);
+    const trunk = T.trunk * s * 1.25 + 0.08;
+    const spec = { h: pool.h * s, r: pool.r * s, heavy: true, prop: true, floats: false, draft: 0, floatD: 1e9 };
+    const t = { k: 'tree', kind, model, s, spec, obj, x, z, y: y - SINK * s, yaw, st: 'out', vy: 0, hop: 0, float: false, loose: true,
+      tint: [col[0], col[1], col[2]], soft: false, discs: [[0, trunk]], sink: SINK * s, chk: 0, hits: 0, sig: NaN, wob: 0,
+      lastPressF: -9, toolF: -9, hitT: -9, turning: false, crush: 0, plantG: y };
+    this.toys.push(t); this.ver++;
+    pool.add(t);
+    this.place(t, true);
+    return t;
+  }
+
+  // a tree toy goes over toward (dx, dz) from where it stands, roots and all, and lies as a log (a cactus: gone)
+  topple(t, dx, dz) {
+    if (t.k !== 'tree' || t.st === 'gone') return false;
+    if (!(Math.hypot(dx, dz) > 0.05)) { const a = Math.random() * TAU; dx = Math.sin(a); dz = Math.cos(a); }
+    this.removeToy(t);
+    this.fall(t.kind, t.x, this.ground(t.x, t.z), t.z, t.s, t.yaw, t.tint, dx, dz, false);
+    return true;
+  }
+
+  // set down gently: it stands upright where it is, its roots in the ground again
+  plant(t) {
+    t.st = 'out'; t.vy = 0; t.hop = 0; t.float = false;
+    const g = this.ground(t.x, t.z);
+    t.y = g - t.sink; t.plantG = g;
+    this.place(t, true);
+    DUST_P.x = t.x; DUST_P.y = g + 0.05; DUST_P.z = t.z;
+    if (this.water(t.x, t.z) > 0.03) this.particles.splash(DUST_P, 5);
+    else this.particles.worked(DUST_P, 4);
+    this.leaves({ kind: t.kind, x: t.x, y: t.y, z: t.z, s: t.s, dx: 0, dz: 0, theta: 0 }, 0.6, 1, 3, 0.5);
+    this.sfx('rustle', 0.5);
+    this.ver++;
+  }
+
   // ---------------- rocks ----------------
   // a standing boulder becomes a prop (the same model, size, colour and place: nothing shows)
   promote(i) {
@@ -745,8 +870,13 @@ export class Destruction {
     return best;
   }
   hold(t) { t.st = 'held'; t.vy = 0; t.hop = 0; t.float = false; t.on = null; }
-  release(t) {
+  release(t, how) {
     if (t.st !== 'held') return;
+    if (t.k === 'tree') {   // row 58: planted upright, or (thrown, or a hard landing) it goes over where it stands
+      if (how && (how === 'fall' || how.fall || how.dx !== undefined || how.dz !== undefined)) this.topple(t, how.dx || 0, how.dz || 0);
+      else this.plant(t);
+      return;
+    }
     t.st = 'out'; t.vy = 0; t.hop = 0;
     const g = this.ground(t.x, t.z);
     DUST_P.x = t.x; DUST_P.y = g + 0.05; DUST_P.z = t.z;
@@ -765,7 +895,7 @@ export class Destruction {
     const o = t.obj;
     o.position.set(t.x, t.y, t.z);
     let nx = 0, nz = 0;
-    if (!t.float) {
+    if (!t.float && t.k !== 'tree') {   // (a tree stands up straight whatever the slope)
       const d = Math.max(0.3, t.spec.r * 0.6);
       nx = clamp((this.ground(t.x - d, t.z) - this.ground(t.x + d, t.z)) / (2 * d), -0.7, 0.7);
       nz = clamp((this.ground(t.x, t.z - d) - this.ground(t.x, t.z + d)) / (2 * d), -0.7, 0.7);
@@ -797,6 +927,12 @@ export class Destruction {
       }
       if (t.st !== 'out') { busy = true; continue; }
       const g = this.ground(t.x, t.z), wd = t.spec.floats ? this.water(t.x, t.z) : 0, rest = g - t.sink;
+      if (t.k === 'tree' && g < t.plantG - 0.5 * Math.max(0.7, t.s)) {   // its ground dug out from under it: over it goes
+        const d = 0.7, dx = this.ground(t.x - d, t.z) - this.ground(t.x + d, t.z), dz = this.ground(t.x, t.z - d) - this.ground(t.x, t.z + d);
+        this.topple(t, dx, dz);
+        busy = true;
+        continue;
+      }
       t.float = t.spec.floats && wd > t.spec.floatD;
       if (t.float) {
         const want = g + wd - t.spec.draft + Math.sin(this.time * 2 + t.x) * 0.012;
