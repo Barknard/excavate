@@ -90,7 +90,7 @@ export class WebGLRenderer { constructor() { this.shadowMap = {}; this.pr = 1; t
     const walk = (o) => { if (!o.visible) return;
       if ((o.isMesh || o.isLine || o.isPoints || o.isSprite) && o.geometry && (o.frustumCulled === false || o.isInstancedMesh || fr.intersectsObject(o))) {
         const g = o.geometry, n = Array.isArray(o.material) ? Math.max(1, g.groups.length) : 1; calls += n; if (globalThis.__drawGroups) { let q = o; while (q.parent && q.parent !== scene) q = q.parent; const key = q.userData?.kind ? 'machine:' + q.userData.kind : (q.name || q.type); globalThis.__drawGroups[key] = (globalThis.__drawGroups[key] || 0) + n; }
-        if (o.isMesh) { const c = g.index ? g.index.count : (g.attributes.position ? g.attributes.position.count : 0); tris += c / 3 * (o.isInstancedMesh ? o.count : 1); } }
+        if (o.isMesh) { const c = Math.min(g.index ? g.index.count : (g.attributes.position ? g.attributes.position.count : 0), g.drawRange.count); tris += c / 3 * (o.isInstancedMesh ? o.count : 1); } }
       for (const k of o.children) walk(k); };
     walk(scene); this.info.render.calls = calls; this.info.render.triangles = Math.round(tris); } }\n`);
 fs.cpSync(SRC, path.join(RUN, 'src'), { recursive: true });
