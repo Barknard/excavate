@@ -9,7 +9,8 @@
 //              above the steel is the heap, so each ray gives a thickness: a heap map.
 //   its shape  the heap map stretched over its own footprint and divided by its own top: two heaps that are the same
 //              shape blown up or shrunk (one ball scaled, as before row 78) give the same shape.
-//   fill       how full: peak load / capacity for a bucketful, load at tipping for a truck.
+//   fill       how full: the load carried just before the pour / capacity for a bucketful (what spilt on the way
+//              up is gone by then), load at tipping for a truck.
 //   spill      for a bucketful poured over the truck, the share that never got into the bed (3 s for sand in flight).
 //   the pile   where a truck tips, the ground before and 6 s after, in the truck's frame: how much it rose and the
 //              shape of the rise (stretched and divided the same way).
@@ -192,7 +193,9 @@ export class WebGLRenderer { constructor() { this.shadowMap = {}; this.pr = 1; }
   // --- what draws the sand outside the machines: grains, material points and their skin
   const drawn = new Set();
   const look = (o, depth) => { if (!o || depth > 2 || typeof o !== 'object') return; for (const v of Object.values(o)) { if (v && v.isObject3D && (v.isMesh || v.isInstancedMesh)) drawn.add(v); else if (v && typeof v === 'object' && !v.isObject3D && !Array.isArray(v) && !ArrayBuffer.isView(v) && depth < 2 && v !== X) look(v, depth + 1); } };
-  look(X.particles, 0); if (X.particles.grains) look(X.particles.grains, 1);
+  // looked for again at every measure: a drawing may make new meshes as it grows (more points than it had room for)
+  const relook = () => { drawn.clear(); look(X.particles, 0); if (X.particles.grains) look(X.particles.grains, 1); };
+  relook();
   const shown = (o) => { for (let q = o; q; q = q.parent) if (!q.visible) return false; return true; };
   // a holder: the part a load sits in (the parent of its load mesh, else the bucket or bed); its steel is what shows
   // while it is empty
@@ -215,6 +218,7 @@ export class WebGLRenderer { constructor() { this.shadowMap = {}; this.pr = 1; }
   // is the bucket's open side: found once, on the first load, as the side that shows the most heap (a bed's is up)
   const heapMap = (h, steel, mach, B, n, ax = 1, sg = 1) => {
     mach.root.updateMatrixWorld(true);
+    relook();
     for (const d of drawn) d.updateMatrixWorld(true);
     const targets = [h, ...drawn], M = h.matrixWorld;
     const ua = (ax + 1) % 3, va = (ax + 2) % 3, key = ['x', 'y', 'z'], mg = 0.25;
@@ -247,11 +251,12 @@ export class WebGLRenderer { constructor() { this.shadowMap = {}; this.pr = 1; }
   };
   const cap = m.capacity || 46;
   const out = { scoops: [], loads: [], piles: [], nan: false };
-  // bucketfuls: the last level carry before it pours (load near its peak, bucket still holding)
-  let peak = 0, best = null, sinceS = 99, pouring = false;
+  // bucketfuls: the last moment it is carried before it pours (a sample every 20 frames while it holds a load; a
+  // load that spills on the way up is measured as it is carried, not as it was dug)
+  let peak = 0, held = 0, best = null, sinceS = 99, pouring = false;
   // truck loads: the last map while level and loaded; scooped into this load (for spill)
   let tBest = null, wasTip = false, pile = null, tipT = 0, sp = null;   // sp: the bucketful being poured, for its spill
-  const pileGrid = (cx, cz, hd) => { const n = 24, size = 8, c = size / n, g = new Float32Array(n * n), ca = Math.cos(hd), sa = Math.sin(hd);
+  const pileGrid = (cx, cz, hd) => { const n = 36, size = 12, c = size / n, g = new Float32Array(n * n), ca = Math.cos(hd), sa = Math.sin(hd);
     for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) { const u = (i + 0.5) * c - size / 2, v = (j + 0.5) * c - size / 2; g[j * n + i] = SD.heightAt(cx + u * ca + v * sa, cz - u * sa + v * ca); }
     return { n, c, g }; };
   run(SECS, (f) => {
@@ -259,15 +264,15 @@ export class WebGLRenderer { constructor() { this.shadowMap = {}; this.pr = 1; }
     // the digger
     const L = m.load || 0;
     sinceS++;
-    if (pouring) { if (L < 0.12 * cap) { pouring = false; peak = L; if (sp) sp.end = t; } }
+    if (pouring) { if (L < 0.12 * cap) { pouring = false; peak = L; held = 0; if (sp) sp.end = t; } }
     else if (L > peak) peak = L;
-    if (!pouring && L > 0.12 * cap && L >= 0.97 * peak && sinceS >= 20) { sinceS = 0; const H = heapOf(mH, mSteel, m, mBox, 28); if (H) best = { H, load: L }; }
-    if (!pouring && peak > 0.12 * cap && L < 0.5 * peak) {
+    if (!pouring && L > 0.12 * cap && sinceS >= 20) { sinceS = 0; held = L; const H = heapOf(mH, mSteel, m, mBox, 28); if (H) best = { H, load: L }; }
+    if (!pouring && held > 0.12 * cap && L < 0.5 * held) {
       const sh = best && shapeOf(best.H);
       if (process.env.DUMPMAP && best && !globalThis.__dumped) { globalThis.__dumped = 1; const H = best.H; console.error('box', JSON.stringify(mBox), 'n', H.n); for (let j = 0; j < H.n; j++) console.error(Array.from(H.t.slice(j * H.n, j * H.n + H.n), (v) => v > 0.01 ? Math.min(9, Math.round(v * 10)) : '.').join('')); }
-      out.scoops.push({ digger: S.kind, fill: +(peak / cap).toFixed(3), shape: sh ? Array.from(sh.s, (x) => +x.toFixed(3)) : null, top: sh ? +sh.top.toFixed(3) : 0, w: sh ? +sh.w.toFixed(2) : 0, l: sh ? +sh.l.toFixed(2) : 0, t: +(t / 1000).toFixed(1) });
-      sp = { e: out.scoops[out.scoops.length - 1], peak, tl0: T.load || 0, most: T.load || 0, end: null };
-      peak = 0; best = null; pouring = true;
+      out.scoops.push({ digger: S.kind, fill: +(held / cap).toFixed(3), dug: +(peak / cap).toFixed(3), shape: sh ? Array.from(sh.s, (x) => +x.toFixed(3)) : null, top: sh ? +sh.top.toFixed(3) : 0, w: sh ? +sh.w.toFixed(2) : 0, l: sh ? +sh.l.toFixed(2) : 0, t: +(t / 1000).toFixed(1) });
+      sp = { e: out.scoops[out.scoops.length - 1], peak: held, tl0: T.load || 0, most: T.load || 0, end: null };
+      peak = 0; held = 0; best = null; pouring = true;
     }
     // spill: what of a bucketful poured over the truck never got into its bed (grains in flight get 3 s to land)
     if (sp) {
@@ -282,7 +287,7 @@ export class WebGLRenderer { constructor() { this.shadowMap = {}; this.pr = 1; }
       const sh = tBest && shapeOf(tBest.H);
       out.loads.push({ fill: +(tl / T.capacity).toFixed(3), shape: sh ? Array.from(sh.s, (x) => +x.toFixed(3)) : null, top: sh ? +sh.top.toFixed(3) : 0, w: sh ? +sh.w.toFixed(2) : 0, l: sh ? +sh.l.toFixed(2) : 0, t: +(t / 1000).toFixed(1) });
       tBest = null;
-      // the pile: centred 3 m behind the truck, in its frame
+      // the pile: a 12 m square centred 3 m behind the truck, in its frame (wide enough for a pile by the drop flag)
       const hd = T.heading, q = T.root.position, cx = q.x - Math.sin(hd) * 3.2, cz = q.z - Math.cos(hd) * 3.2;
       pile = { cx, cz, hd, before: pileGrid(cx, cz, hd), load: tl }; tipT = 0;
     }
