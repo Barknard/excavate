@@ -169,6 +169,9 @@ export function sagAt(sag, z, A) {
 //   H.sense(sand, x, z)     look at the ground under it (sand.groundFeel when the sand has it, else plain dry sand)
 //   H.traction(dt, climb, v)   speed and grip this frame: H.go (driving), H.turnGo (turning on the spot), H.slip
 //                           (wheels spinning, 0..1), H.stall (too steep for its grip, 0..1: it stops and slides back)
+//   H.state, H.bog          the wet ground state under it (sand.groundFeel's: 'dry', 'damp', 'soupy', 'mud', 'slick',
+//                           ...) and how boggy that is (BOG, 0..1): row 71, wheels slow and spin in mud and soupy sand,
+//                           tracks hold far better, slick clay gives little grip (so slopes stall)
 //   H.rest(dt)              a frame standing still (it loses its way, so the next start pulls away again)
 //   H.sinkAt(r, w)          how far a wheel of radius r sinks here; w: standing water under that wheel
 //   H.rutDepth, H.mark      how deep a rut its tyres cut here (0 on firm ground), how dark its prints are (1 = usual)
@@ -180,6 +183,10 @@ const clampH = (v, a, b) => (v < a ? a : v > b ? b : v);
 const DRY = { firm: 0.4, grip: 0.75 };
 const THR0 = 0.2;   // pulling away starts at this share of full speed
 const SLURRY = 0.6; // how much softer the ground goes under standing water
+// row 71: how boggy each wet ground state is (mud and soupy sand drag and spin wheels; slick clay mostly lacks grip,
+// which its low grip already says; slush clogs a little). Tracks feel about a third of it (TRACK_BOG).
+export const BOG = { mud: 1, soupy: 0.85, slush: 0.6, slick: 0.35, soaked: 0.2, flooded: 1 };
+const WHEEL_BOG = 0.34, TRACK_BOG = 0.1, WHEEL_BOG_SPIN = 0.22, TRACK_BOG_SPIN = 0.05;
 
 export class Heft {
   constructor({ mass = 1, spread = 1, track = false, bounce = 1, lean = 0.1, freq = 2.6, damp = 0.32, slosh = 0, tread = 1 } = {}) {
@@ -189,6 +196,7 @@ export class Heft {
     this.ride = null; this.tuned = false;
     this.feel = { firm: DRY.firm, grip: DRY.grip };
     this.soft0 = 0.875; this.soft = 0.875; this.gripG = DRY.grip; this.puddle = 0;
+    this.state = 'dry'; this.bog = 0; this.bogE = 0;
     this.go = 1; this.base = 1; this.turnGo = 1; this.slip = 0; this.stall = 0;
     this.thr = 1; this.thrDir = 0;
     this.sp = 0; this.acc = 0; this.kap = 0; this.dp = 0; this.dr = 0; this.swaying = false;
@@ -214,10 +222,12 @@ export class Heft {
     const f = this.feel;
     if (sand.groundFeel) {
       const g = sand.groundFeel(x, z, f);
-      if (g && g !== f) { f.firm = g.firm; f.grip = g.grip; }
+      if (g && g !== f) { f.firm = g.firm; f.grip = g.grip; f.state = g.state; }
       if (!Number.isFinite(f.firm)) f.firm = DRY.firm;
       if (!Number.isFinite(f.grip)) f.grip = DRY.grip;
-    } else { f.firm = DRY.firm; f.grip = DRY.grip; }
+    } else { f.firm = DRY.firm; f.grip = DRY.grip; f.state = 'dry'; }
+    this.state = f.state || 'dry';
+    this.bog = BOG[this.state] || 0;
     const w = sand.inside(x, z) ? sand.sample(sand.w, x, z) : 0;
     this.puddle = Math.min(1, w * 8);
     // loose dry sand and wet clay are soft (1), packed soil middling, gravel hard (0); under a puddle it turns to slurry
@@ -244,15 +254,20 @@ export class Heft {
     let g = 1 - up * (T ? 1.1 : 1.6) * (0.75 + 0.25 * hv) + down * 0.3;
     g += (1 - Math.min(1, this.soft)) * 0.1 - this.puddle * (T ? 0.12 : 0.3 / this.tread) * (0.7 + 0.3 * hv)
       - Math.max(0, this.soft - 0.5) * 0.12 * Math.max(0, hv - 1);
+    // row 71: mud and soupy sand drag at wheels (less with mud tyres, more when heavy); tracks ride over most of it
+    const k = Math.min(1, dt * 4);
+    this.bogE += (this.bog - this.bogE) * k;
+    const B = this.bogE, bogDrag = B * (T ? TRACK_BOG : WHEEL_BOG / this.tread) * (0.7 + 0.3 * hv);
     // grip: what the climb, the slurry and pulling away ask of the ground, against what the ground can give
     const avail = this.gripG * (T ? 1.35 : this.tread);
     const needC = up * (1 + 0.35 * hv) + this.puddle * 0.15;
-    const need = needC + this.puddle * 0.2 + (1 - this.thr) * 0.35 * hv * (T ? 0.5 : 1);
-    const k = Math.min(1, dt * 4);
+    const need = needC + this.puddle * 0.2 + (1 - this.thr) * 0.35 * hv * (T ? 0.5 : 1)
+      + B * (T ? TRACK_BOG_SPIN : WHEEL_BOG_SPIN / this.tread);
     this.slip += (clampH((need / avail - 0.4) / 0.6, 0, 1) - this.slip) * k;
     this.stall += (clampH((needC / avail - 1.15) / 0.35, 0, 1) - this.stall) * k;
-    this.turnGo += (clampH(g, 0.45, 1.2) - this.turnGo) * k;
-    this.base += (clampH(g, 0.4, 1.2) * (1 - 0.88 * this.stall) - this.base) * k;
+    // (tracks pivot on the spot as well in mud as on dirt, the mud letting them slide round; wheels feel half the drag)
+    this.turnGo += (clampH(g - (T ? 0 : bogDrag * 0.5), 0.45, 1.2) - this.turnGo) * k;
+    this.base += (clampH(g - bogDrag, 0.4, 1.2) * (1 - 0.88 * this.stall) - this.base) * k;
     this.go = this.base * this.thr;
   }
 
