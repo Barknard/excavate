@@ -13,7 +13,11 @@
 //   8 heavy      frame time (CPU time) with everything at once: every machine on a long painted work area, the crane
 //                carrying props, the player shovelling, dragging, pouring water and tipping the bucket, in a sandbox
 //                booted with fixed dice so the same scene is timed each check; stays inside BUDGET_HEAVY_MS.
-//                --fast skips 6, 7 and 8
+//   9 clip       no machine part (arm, boom, bucket, blade, stabiliser) sinks more than tools/clip.mjs TOL into another
+//                machine's body (src/hull.js: a dump truck's bed is solid up to its rim): watched every other frame of
+//                stage 6's 30 s run, and of a 30 s run with the same dice each check where the excavator, the backhoe,
+//                the wheel loader and the skid steer each dig a painted patch with a dump truck beside them
+//                --fast skips 6, 7, 8 and 9
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
@@ -95,6 +99,7 @@ export class WebGLRenderer { constructor() { this.shadowMap = {}; this.pr = 1; t
     walk(scene); this.info.render.calls = calls; this.info.render.triangles = Math.round(tris); } }\n`);
 fs.cpSync(SRC, path.join(RUN, 'src'), { recursive: true });
 fs.writeFileSync(path.join(RUN, 'package.json'), '{"type":"module"}');
+fs.copyFileSync(path.join(GAME, 'tools/clip.mjs'), path.join(RUN, 'clip.mjs'));
 const mod = (p) => import(pathToFileURL(path.join(RUN, 'src', p)).href);
 
 // 3 materials
@@ -173,24 +178,51 @@ globalThis.location = { protocol: 'http:', hostname: 'x', search: '?newmachines=
 globalThis.__t = 0; Object.defineProperty(globalThis, 'performance', { value: { now: () => globalThis.__t }, configurable: true });
 let raf = null; globalThis.requestAnimationFrame = (f) => { raf = f; };
 // the heavy stage boots its own sandbox with the same dice every time, so the same scene is timed on each check
-const HEAVY = process.argv[2] === 'heavy';
-if (HEAVY) { let seed = +(process.argv[3] || 12345); Math.random = () => { seed = (seed + 0x6d2b79f5) | 0; let r = Math.imul(seed ^ (seed >>> 15), 1 | seed); r = (r + Math.imul(r ^ (r >>> 7), 61 | r)) ^ r; return ((r ^ (r >>> 14)) >>> 0) / 4294967296; }; }
+const HEAVY = process.argv[2] === 'heavy', CLIP = process.argv[2] === 'clip';
+if (HEAVY || CLIP) { let seed = +(process.argv[3] || 12345); Math.random = () => { seed = (seed + 0x6d2b79f5) | 0; let r = Math.imul(seed ^ (seed >>> 15), 1 | seed); r = (r + Math.imul(r ^ (r >>> 7), 61 | r)) ^ r; return ((r ^ (r >>> 14)) >>> 0) / 4294967296; }; }
 await import('./src/main.js');
 const X = globalThis.excavate;
-let t = 0; const run = (sec) => { for (let i = 0; i < sec * 60; i++) { t += 1000 / 60; globalThis.__t = t; raf(t); } };
+let t = 0; const run = (sec, each) => { for (let i = 0; i < sec * 60; i++) { t += 1000 / 60; globalThis.__t = t; raf(t); if (each) each(i); } };
 run(2);
 const out = { kinds: X.fleet.map((m) => m.kind), nan: [] };
 const V = X.excavator.root.position.constructor;
-if (!HEAVY) {
+// the clip watch (tools/clip.mjs), every other frame
+const W = (await import('./clip.mjs')).clipWatch(X, await import('three'), await import('./src/hull.js'));
+const watch = (i) => { if (i % 2 === 0) W.sample(+(t / 1000).toFixed(1)); };
+const clipOut = () => { out.clip = +W.worst.toFixed(3); out.clips = W.report().slice(0, 6); };
+if (CLIP) {
+  // the diggers at work beside their trucks: each digs a patch painted ahead of it, a dump truck parked within reach
+  const { Region } = await import('./src/region.js');
+  const trucks = X.fleet.filter((m) => m.kind === 'dumptruck');
+  ['excavator', 'backhoe', 'loader', 'skidsteer'].forEach((k, i) => {
+    const m = X.fleet.find((q) => q.kind === k), T = trucks[i];
+    if (!m || !T) return;
+    const p = m.root.position, h = m.heading || 0, s = k === 'backhoe' ? -1 : 1, fx = Math.sin(h) * s, fz = Math.cos(h) * s;
+    const reg = new Region(X.sand.size), x0 = p.x + fx * 4, z0 = p.z + fz * 4, x1 = p.x + fx * 8, z1 = p.z + fz * 8;
+    reg.line(x0, z0, x1, z1, 1.5, 0.3);
+    reg.stroke = { x: x0, z: z0, base: X.sand.heightAt(x0, z0), dx: fx, dz: fz };
+    T.root.position.set(p.x - fz * 5 - fx * 2, T.root.position.y, p.z + fx * 5 - fz * 2); T.heading = h;
+    X.select(m); X.input.areaOrder(m, reg);
+  });
+  X.select(null);
+  // (what went into the beds, so it shows the scene really loaded trucks)
+  let into = 0;
+  const G = X.particles.grains, pour = G.pourLoad.bind(G);
+  G.pourLoad = (o, want, x, y, z, vx, vy, vz, jit, to) => { const v = pour(o, want, x, y, z, vx, vy, vz, jit, to); if (to) into += v; return v; };
+  run(30, watch);
+  clipOut();
+  out.into = Math.round(into);
+} else if (!HEAVY) {
 const mass = () => X.sand.totalSand() + X.particles.grains.inFlight() + X.fleet.reduce((s, m) => s + (m.load || 0), 0);
 const m0 = mass();
 const p0 = X.fleet.map((m) => m.root.position.clone());
 for (const m of X.fleet) if (m.command) { X.select(m); m.command(new V(m.root.position.x + 3, 0, m.root.position.z + 3)); }
-let nan = []; for (let i = 0; i < 30; i++) { run(1); for (const m of X.fleet) if (!Number.isFinite(m.root.position.x) || !Number.isFinite(m.heading ?? 0)) nan.push(m.kind); }
+let nan = []; for (let i = 0; i < 30; i++) { run(1, watch); for (const m of X.fleet) if (!Number.isFinite(m.root.position.x) || !Number.isFinite(m.heading ?? 0)) nan.push(m.kind); }
 out.nan = [...new Set(nan)];
 out.still = X.fleet.filter((m, i) => m.command && p0[i].distanceTo(m.root.position) < 0.3).map((m) => m.kind);
 out.massDrift = +(mass() - m0).toFixed(3);
 out.mass = +m0.toFixed(1);
+clipOut();
 for (const m of X.fleet) if (m.command) m.command(new V(m.root.position.x - 3, 0, m.root.position.z + 2));
 run(2); const tb = Date.now(); run(5); out.busyMs = +((Date.now() - tb) / 300).toFixed(2);
 } else {
@@ -275,6 +307,13 @@ process.exit(0);
     if (Math.abs(res.massDrift) > Math.max(1, res.mass * 1e-3)) probs.push(`sand changed by ${res.massDrift} of ${res.mass}`);
     probs.length ? fail('run', probs.join('; ')) : ok('run', `${res.kinds.length} machines worked 30 s, sand drift ${res.massDrift}${res.still.length ? ', stayed put: ' + res.still.join(' ') : ''}`);
     res.busyMs > BUDGET_MS ? fail('speed', `${res.busyMs} ms a frame with everything busy (budget ${BUDGET_MS})`) : ok('speed', `${res.busyMs} ms a frame with everything busy (budget ${BUDGET_MS})`);
+    const cres = go('clip');
+    if (cres.err) fail('clip', 'the sandbox did not boot or run:\n' + cres.err);
+    else {
+      const worst = Math.max(res.clip, cres.clip), list = [...res.clips, ...cres.clips];
+      worst > 0 ? fail('clip', `a machine part went into another machine's body:\n  ${list.join('\n  ')}`)
+        : ok('clip', `no machine part went into another machine (the 30 s run, and the diggers loading their trucks: ${cres.into} poured into beds)`);
+    }
     const reps = [];
     // one at a time: three side by side on this 4-core box read 30-40% slower and swung 4-5 ms
     for (let r = 0; r < HEAVY_REPS; r++) { const rr = []; for (const sd of HEAVY_SEEDS) rr.push(await goAsync('heavy', String(sd))); reps.push(rr); }
