@@ -31,6 +31,7 @@ const DOUBLE_FIELDS = ['ox', 'oz', 'bound', 'roughOff', 'seaLevel', 'seaIn', 'se
 // The kinds of ground and all their numbers live in materials.js (the one material table).
 import { GROUND, feelOf, packEase } from './materials.js';
 import { GroundQuery } from './ground.js';
+import { season } from './season.js';
 export { GROUND };
 export const GROUND_LAYER = 0.004;  // this much of a new kind landed on a cell (all at once or bit by bit) covers it
 const GROUND_SEED = 7;              // the starting patches are the same every fresh fill
@@ -168,6 +169,7 @@ const RIVER_RATE = 0.075;  // the preserve's river, lake and pond refill a trenc
 // line, and fading out over RIVER_FADE into the pond it starts from and the lake it runs into
 const RIVER_Q = 0.9, RIVER_UMAX = 1.8, RIVER_REACH = 3.4, RIVER_FADE = 5, RIVER_BIN = 0.5;
 const POOL_MAX = 1.0;      // the highest the river backs up above its level
+const SEASON_FLOW = season.now === 'spring' ? 1.3 : 1;   // row 55: the river runs a little higher in spring (snowmelt)
 // the preserve's live river (setRiver with live: see stepSprings): where its water comes into the window and where it
 // runs out. SPRING_R: how far round its middle the water comes in (no wider than its channel); OUT_RATE: how fast the
 // water above the river's own level drains away where it runs out (depth per paced second: freely)
@@ -1795,7 +1797,7 @@ export class Sand {
         }
       return Int32Array.from(low.length >= 6 ? low : all);
     };
-    const src = (r.src || []).map((p) => ({ q: p.q, top: p.ws + POOL_MAX, k: cells(p, Math.min(SPRING_R, p.r || SPRING_R), p.ws - 0.02) }));
+    const src = (r.src || []).map((p) => ({ q: p.q * SEASON_FLOW, top: p.ws + POOL_MAX, k: cells(p, Math.min(SPRING_R, p.r || SPRING_R), p.ws - 0.02) }));
     const sink = (r.sink || []).map((p) => ({ ws: p.ws, k: cells(p, (p.r || SPRING_R) + 1.5, p.ws + 0.3) }));
     if (src.length || sink.length) this.springs = { src, sink };
   }
