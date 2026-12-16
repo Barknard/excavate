@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { Beacon } from '../beacon.js';
+import { VehicleLights } from '../lights.js';
 import { routeSearch } from '../nav.js';
 import { areaFeel } from '../travel.js';
 import { settle, settled, takenBy, overlapAt, blocked, traffic, bump, backOff, sideStep, clearOf, askAside, takeGiveWay, passGiveWay, standoff, moved as movedNow } from '../contact.js';
@@ -61,40 +61,16 @@ export class Machine {
 
   part(name) { return this.model.getObjectByName(name); }
 
-  // per-instance things: beacon, lamp lenses and glows, exhaust tip, hit points
+  // per-instance things: the lights (headlights, brake and reverse lights, beacon or light bar: lights.js finds their
+  // markers on the model), exhaust tip, hit points
   addInstanceParts() {
     const s = this.spec;
-    const bm = this.part('beaconAt');
-    // the beacon's pool of light fades where it would fall under the machine's own body (its selection box seen from
-    // above): the cab and the bed are between the lamp and that ground
+    // the beacon's light does not reach under the machine's own body (its selection box seen from above)
     const hs = this.halfSize, bo = this.boxOffset;
-    const shade = hs ? (x, z) => {
-      const [lx, lz] = this.toLocal(x, z);
-      const out = Math.max(Math.abs(lx - bo.x) - hs.x, Math.abs(lz - bo.z) - hs.z);
-      return clamp((out + 0.1) / 0.8, 0, 1);
-    } : null;
-    this.beacon = new Beacon({ dotTexture: this.dotTexture, scale: s.beaconScale || 1, drop: bm ? bm.position.y : 2, ground: (x, z) => this.ground(x, z), shade });
-    (bm || this.body).add(this.beacon.group);
+    const occ = hs ? { obj: this.root, hx: hs.x * 0.92, hz: hs.z * 0.92, cx: bo.x, cz: bo.z } : null;
+    this.vlights = new VehicleLights(this, { model: this.model, mount: this.body, dotTexture: this.dotTexture, beaconScale: s.beaconScale || 1, occ });
+    this.beacon = this.vlights.top;
     this.exhaustTip = this.part('exhaustAt') || this.body;
-    this.lensMat = new THREE.MeshBasicMaterial({ color: 0x6d6a5c });
-    this.glowMats = [];
-    let lk = 0, lm;
-    const lensGeo = new THREE.CircleGeometry(0.045, 12);
-    while ((lm = this.part('lamp' + lk))) {
-      const dir = lm.userData.dir || 1;
-      const lens = new THREE.Mesh(lensGeo, this.lensMat);
-      if (dir < 0) lens.rotation.y = Math.PI;
-      lens.scale.setScalar(lm.userData.s || 1);
-      lm.add(lens);
-      const gm = new THREE.SpriteMaterial({ map: this.dotTexture, color: 0xfff2c0, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending });
-      const sp = new THREE.Sprite(gm);
-      sp.scale.setScalar(0.5);
-      sp.position.z = 0.04 * dir;
-      sp.visible = false;
-      lm.add(sp);
-      this.glowMats.push(sp);
-      lk++;
-    }
     this.hitLocal = (s.hits || [[0, 0.8, 0]]).map(([x, y, z]) => new THREE.Vector3(x, y, z));
     this.hp = this.hitLocal.map(() => new THREE.Vector3());
   }
@@ -338,8 +314,11 @@ export class Machine {
       const p = new THREE.Vector3(x, this.ground(x, z), z);
       p.order = true; p.area = true;
       if (st) { p.base = st.base; if (o.seq !== undefined) p.seq = seq0 + o.seq; }
-      // dug deeper (the mouse wheel's depth, input.js): the level it works to is that much under the stroke's start
-      if (st && st.deep > 0) { p.base = st.base - st.deep; p.deep = st.deep; }
+      // dug deeper (the mouse wheel's depth, input.js, or cells painted again: their level, row 41): the level it works
+      // to is that much under the stroke's start. The depth is the deepest level among this pass's or spot's own cells
+      // (region.js deepOf; the stroke's st.deep where the area has no levels)
+      const deep = part.deepOf ? part.deepOf(o.cells, st) : (st && st.deep > 0 ? st.deep : 0);
+      if (deep > 0) { p.deep = deep; if (st) p.base = st.base - deep; }
       if (o.to) p.to = { x: clamp(o.to.x, -LIM, LIM), z: clamp(o.to.z, -LIM, LIM) };
       if (o.dumpAt) p.dumpAt = { x: clamp(o.dumpAt.x, -LIM, LIM), z: clamp(o.dumpAt.z, -LIM, LIM) };
       if (o.cells) p.cells = o.cells;
@@ -726,6 +705,12 @@ export class Machine {
       line = true;
     } else if (dist < tol) { s.arrived = true; return 0; }
     let lz = gx * fx + gz * fz, lx = gx * rx + gz * rz;
+    // a leg of a ground route is a point to pass, not a spot to park on: once it is beside or behind within a turn's
+    // reach the leg is done (no backing and filling to touch it); the next leg or the trip's own step takes over
+    if (s.leg && dist < R * 2 && (lz < 0.5 || 2 * Math.abs(lx) * R > 0.94 * (lx * lx + lz * lz))) { s.arrived = true; return 0; }
+    // the last metre after a planned route (or with none to be had): a driver stops near enough rather than shuffling
+    // to and fro to touch the spot. Each to-and-fro counts (s.shuffles); after the second, near enough is there.
+    if (!line && !s.must && (s.shuffles || 0) >= 2 && dist < Math.max(1.2, tol * 2.5)) { s.arrived = true; return 0; }
     // a backing leg whose goal is well in front (an earlier leg was cut short): just drive to it
     if (s.rev && lz > 1.0 && Math.abs(lx) < lz) s.rev = false;
     const dir = s.rev ? -1 : 1;
@@ -746,7 +731,9 @@ export class Machine {
       return this.moveBy(v * dir, v * clamp(2 * lx / Math.max(2.5, lx * lx + lz * lz), -0.5 / R, 0.5 / R), s);
     }
     const tight = inCircle || (az < 0 && dist < R * 2.2);
-    if (this.kt <= 0 && tight && dist > tol * 1.5) this.kt = 2.2;
+    // the planned route already driven (the planner did its best) and near: it would take backing and filling to touch it
+    if (this.kt <= 0 && tight && !line && !s.must && s.routeDone && dist < Math.max(2.5, tol * 2)) { s.arrived = true; return 0; }
+    if (this.kt <= 0 && tight && dist > tol * 1.5) { this.kt = 2.2; s.shuffles = (s.shuffles || 0) + 1; }
     if (this.kt > 0) {
       this.kt -= dt;
       if (az > 0.3 && Math.abs(ax) < az * 0.9 && !inCircle) this.kt = 0;
@@ -1167,9 +1154,7 @@ export class Machine {
 
     // lamps and beacon
     const L = this.lights;
-    this.lensMat.color.setRGB(0.42 + 0.58 * L, 0.41 + 0.55 * L, 0.36 + 0.4 * L);
-    for (const sp of this.glowMats) { sp.visible = L > 0.01; sp.material.opacity = 0.5 * L; }
-    const beaconBusy = this.beacon.update(dt, time, running ? L : 0);
+    const beaconBusy = this.vlights.update(dt, time, running ? L : 0);
 
     if (running && this.state !== 'waking' && Math.random() < dt * (0.8 + this.rpm * 5)) this.puff(1, 0.1 + this.rpm * 0.12);
     // the load and the arms set the springs' pose; while the body still squats, dives or sloshes keep riding

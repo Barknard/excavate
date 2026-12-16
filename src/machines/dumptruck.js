@@ -3,7 +3,7 @@ import * as FD from '../fleetdetail.js';
 import { DIGGERS, recruit, greet, helpOrder, letGo, areasOf, sourceSpot, haulAwaySpots } from '../team.js';
 import { dropFor, sandSpots, showAuto, pileAxes, setUnloadSpot, unloadSpotOf } from '../teamup.js';
 import { TRUCK_COMMON, TruckBase, truckChassis, truckWheels } from './truckbase.js';
-import { BL, CB, CH, DK, RD, Ram, ST, TAU, Y, box, clamp, ease, lampMarker, loadLook, marker, mats, pin, HEFT } from './kit.js';
+import { BL, CB, CH, DK, RD, Ram, ST, TAU, Y, box, clamp, ease, lampMarker, tailMarkers, loadLook, marker, mats, pin, HEFT } from './kit.js';
 import { _w } from './machine.js';
 import { partLocal } from '../grains.js';
 
@@ -39,7 +39,7 @@ export class DumpTruck extends TruckBase {
     b.build(root);
     marker(root, 'beaconAt', -0.55, c.roofY, 1.25);
     marker(root, 'exhaustAt', ...c.ex);
-    lampMarker(root, 0, c.l0); lampMarker(root, 1, c.l1);
+    lampMarker(root, 0, c.l0); lampMarker(root, 1, c.l1); tailMarkers(root, c.tail);
     truckWheels(root);
     // the tipper body
     const bed = new THREE.Group(); bed.name = 'bed';
@@ -130,8 +130,11 @@ export class DumpTruck extends TruckBase {
     const j = this.job;
     let z = this.dumpZone && this.dumpZone.length ? this.dumpZone[this.dumpNext++ % this.dumpZone.length] : null;
     if (j) j.tries = (j.tries || 0) + 1;
-    if (!z || (j && j.tries > 4)) {
-      // could not get through to where the loads go after several goes: tip it just behind, here
+    // could not get through to where the loads go after several goes: tip it just behind, here. Far from that spot
+    // (boxed in for a moment, say between the crane's footing and another truck) it keeps trying a while longer first:
+    // a load tipped in the middle of the site is a heap in everyone's way
+    const q0 = this.root.position, far = z && Math.hypot(z.x - q0.x, z.z - q0.z) > 8;
+    if (!z || (j && j.tries > (far ? 12 : 4))) {
       const [fx, fz] = this.fwd(), q = this.root.position;
       const [x, zz] = this.clampXZ(q.x - fx * 3.2, q.z - fz * 3.2, 0.5);
       z = { x, z: zz, cells: null };

@@ -5,7 +5,7 @@
 import { feet, obstacleDiscs } from './contact.js';
 import { moverOf } from './ground.js';
 
-const STEP = 0.7, SUB = 4, CELL = 0.45, NH = 32, MAX_EXP = 7000;
+const STEP = 0.7, SUB = 4, CELL = 0.45, NH = 32, MAX_EXP = 7000, TAKEN_EXP = 1500;
 const TAU = Math.PI * 2;
 const wrap = (a) => { a = (a + Math.PI) % TAU; return a < 0 ? a + Math.PI : a - Math.PI; };
 
@@ -84,6 +84,9 @@ export function planRoute(m, goal, opts = {}) {
   return r.value;
 }
 // the same search, a slice at a time: it yields every few hundred steps, so a long plan spreads over a few frames
+// counts for the driving audit (tools/crewcheck.mjs): searches, how many reached the goal, the partial ones taken
+// instead, and the gear changes and length of what came back
+export const navStats = { n: 0, found: 0, partial: 0, none: 0, flips: 0, flipsPartial: 0, len: 0, lenPartial: 0, gain: 0 };
 export function* routeSearch(m, goal, opts = {}) {
   const S = m.spec, R = S.turnR, pivot = S.pivot || 0, lim = opts.lim;
   const p = m.root.position;
@@ -91,6 +94,9 @@ export function* routeSearch(m, goal, opts = {}) {
   // every other machine's footprint, the crane's footing and the big props as circles (contact.js), a little wider than
   // when driving so routes keep a sensible gap; the machine's own footprint as it is now (a low bucket included)
   const obs = obstacleDiscs(m);
+  // where the other machines' circles end in obs and the props' begin (obstacleDiscs lists the fleet first)
+  let nMach = 0;
+  for (const o of m.fleet || []) if (o !== m && o.root) nMach += feet(o).length * 3;
   const discs = feet(m).map((d) => d.slice());
   // pen is asked about every step tried, and most obstacles are nowhere near: a first pass picks the ones within
   // reach of any of the machine's circles (by the machine's middle), and only those are checked circle by circle.
@@ -160,6 +166,37 @@ export function* routeSearch(m, goal, opts = {}) {
     if (face !== undefined) c += Math.abs(wrap(face - h)) * R * 0.5;
     return c;
   };
+
+  // a goal that another machine stands on (the truck still at the drop spot, the one being loaded): no route can end
+  // there, and the search would try every way in the yard (MAX_EXP, the slowest searches there are) before handing
+  // back the best it found, the long way round to a spot it can't have yet. Such a search is cut short (TAKEN_EXP):
+  // the machine goes as near as it easily can and plans again when the spot comes free
+  let goalTaken = false;
+  if (!rear && !opts.exact) {
+    // only another machine standing there counts: a goal by a pile, a log stack or the crane's foot is where the job
+    // wants the machine (an unload spot), and the search finds its own way in there
+    const onMach = (x, z, h) => {
+      const sh = Math.sin(h), ch = Math.cos(h);
+      for (const [za, ra, xa] of discs) {
+        const ax = x + sh * za + ch * xa, az = z + ch * za - sh * xa;
+        for (let j = 0; j < nMach; j += 3) if (Math.hypot(ax - obs[j], az - obs[j + 1]) < ra + obs[j + 2] + 0.18) return true;
+      }
+      return false;
+    };
+    const byMach = (x, z) => {
+      if (face !== undefined) return onMach(x, z, face);
+      const h0 = Math.atan2(x - p.x, z - p.z);
+      for (let a = 0; a < 8; a++) if (!onMach(x, z, h0 + a * TAU / 8)) return false;
+      return true;
+    };
+    const free = (x, z) => {
+      if (face !== undefined) return pen(x, z, face) <= 1e-3;
+      const h0 = Math.atan2(x - p.x, z - p.z);
+      for (let a = 0; a < 8; a++) if (pen(x, z, h0 + a * TAU / 8) <= 1e-3) return true;
+      return false;
+    };
+    if (!free(gx, gz) && byMach(gx, gz)) goalTaken = true;
+  }
 
   // the table of tried spots covers the sandbox; on the preserve's big map (lim over 34) it covers 34 units round the start
   const L = Math.min(lim, 34), cx = lim > 34 ? Math.round(p.x) : 0, cz = lim > 34 ? Math.round(p.z) : 0;
@@ -244,7 +281,8 @@ export function* routeSearch(m, goal, opts = {}) {
     return { x, z, h, g: n.g + Math.abs(d), dir, k, d, up: n, pen: pp, run };
   };
 
-  while (open.size && exp < (opts.maxExp || MAX_EXP)) {
+  const maxExp = opts.maxExp || (goalTaken ? TAKEN_EXP : MAX_EXP);
+  while (open.size && exp < maxExp) {
     const n = open.pop();
     const nk = n.dir ? key(n.x, n.z, n.h, n.dir) : -1;
     if (nk >= 0) { if (SEEN[nk] === ST) continue; SEEN[nk] = ST; }
@@ -275,7 +313,7 @@ export function* routeSearch(m, goal, opts = {}) {
     }
   }
   const end = found || (opts.partial ? best : null);
-  if (!end || end === start) return null;
+  if (!end || end === start) { navStats.n++; navStats.none++; return null; }
   const moves = [];
   for (let n = end; n && n.up; n = n.up) moves.push({ d: n.d, k: n.k, x: n.x, z: n.z, h: n.h });
   moves.reverse();
@@ -287,6 +325,11 @@ export function* routeSearch(m, goal, opts = {}) {
     else out.push({ ...mv });
   }
   out.found = !!found; out.exp = exp;
+  let fl = 0, len = 0;
+  for (let i = 0; i < out.length; i++) { len += Math.abs(out[i].d); if (i && Math.sign(out[i].d) !== Math.sign(out[i - 1].d)) fl++; }
+  navStats.n++; navStats.flips += fl; navStats.len += len;
+  if (found) navStats.found++;
+  else { navStats.partial++; navStats.flipsPartial += fl; if (goalTaken) navStats.taken = (navStats.taken || 0) + 1; if (exp >= maxExp) navStats.capped = (navStats.capped || 0) + 1; navStats.lenPartial += len; navStats.gain += heur(start.x, start.z, start.h) - bestH; }
   return out;
 }
 
