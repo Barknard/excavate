@@ -7,6 +7,8 @@ import { pileSlots, pileAxes, showAuto } from '../teamup.js';
 import { TRUCK_COMMON, TruckBase, truckChassis, truckWheels } from './truckbase.js';
 import { BK, CB, CH, DK, GR, GRN, GRND, OR, Ram, ST, Y, YD, box, cyl, lampMarker, tailMarkers, marker, pin, poseStep, propsOf, rbox, rod, solve2, sphere, torus, tube, wrapAngle, HEFT } from './kit.js';
 import { AX_X, AX_Y, _fq, _fq2 } from './flatbed.js';
+import { anyNear, liftFor } from '../hull.js';
+import { ringPoints, edgePoints, holdArm } from '../armclip.js';
 
 // ------------------------------------------------------------------ log truck
 // A green truck with a log bunk (two bolsters with tall stakes) and a knuckle-boom crane behind the cab. A tap by
@@ -215,7 +217,18 @@ export class LogTruck extends TruckBase {
     B.set(0, 0.12, -0.16).applyAxisAngle(AX_X, -(s - a1)); B.z += LT.L1;
     this.jibRam.set(A, B);
   }
-  animateMore() { this.applyCrane(); }
+  // the grapple and the outer boom never move further into another machine (row 66: it reached down beside a feller
+  // buncher and into its house): when the new pose would put them deeper in than the last one, the crane holds the last
+  animateMore() {
+    this.applyCrane();
+    const st = this._clipHold || (this._clipHold = { ok: null, d: 0 });
+    if (!this.fleet || !anyNear(this, 9)) { st.ok = null; st.d = 0; return; }
+    const P = this._clipPts || (this._clipPts = [ringPoints(this.kgrab), edgePoints(this.kjib, new Set(), 0.4)]);
+    this.kbase.updateMatrixWorld(true);
+    const q = this.pose, d = Math.max(liftFor(this, this.kgrab, P[0], 0.05), liftFor(this, this.kjib, P[1], 0.05));
+    const keep = holdArm(st, d, [q.slew, q.r, q.y]);
+    if (keep) { q.slew = keep[0]; q.r = keep[1]; q.y = keep[2]; this.applyCrane(); this.kbase.updateMatrixWorld(true); }
+  }
   update(dt, time) {
     const r = super.update(dt, time);
     if (r && (this.held || this.cargo.length)) this.placeCargo();
