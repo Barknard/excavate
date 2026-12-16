@@ -390,7 +390,9 @@ export class Travel {
   plan(r) {
     r.phase = 'plan';
     r.exitDone = false;
-    r.search = this.search(r.m, r.x, r.z, r.learned);
+    // what it learned on the way, and the spots it got itself stuck on lately (foreman.js stuckTick)
+    const ng = r.m._noGo;
+    r.search = this.search(r.m, r.x, r.z, ng && ng.length ? (r.learned || []).concat(ng) : r.learned);
   }
   // what stopped it (standing still, so a new plan has to go round it): its body, kept for this trip's plans
   learn(r) {
@@ -522,6 +524,13 @@ export class Travel {
       if (r.step.exit) { r.fresh = false; m.aim = r.step; return; }
     }
     r.fresh = false;
+    // backed out of a spot it got stuck on (foreman.js stuckTick): plan again round it
+    if (m._replan && r.mode === 'trip') {
+      m._replan = false;
+      if (++r.tries > 8) { this.drop(r, this.near(r, 4)); return; }
+      this.stats.replans++; r.stall = 0; r.best = 0;
+      this.plan(r);
+    }
     // stuck, or pushed well off the path: plan again from here, a few times
     if (r.s > r.best + 0.5) { r.best = r.s; r.stall = 0; } else r.stall += dt;
     if (r.mode === 'trip' && (bd > 6 || r.stall > 16)) {
