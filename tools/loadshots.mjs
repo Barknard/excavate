@@ -122,19 +122,19 @@ try {
         return c.toDataURL('image/png');
       };
       world.visible = false;   // nothing drawn while the clock runs (the pictures draw it)
-      const cap = m.capacity || 46, st = window.__st = { full: null, scoops: [], loads: [], piles: [], peak: 0, best: null, since: 99, pouring: false, tBest: null, tSince: 99, wasTip: false, pile: null, f: 0 };
+      const cap = m.capacity || 46, st = window.__st = { full: null, scoops: [], loads: [], piles: [], held: 0, best: null, since: 99, pouring: false, tBest: null, tSince: 99, wasTip: false, pile: null, f: 0 };
       window.__st = st;
       window.__run = (frames) => {
         for (let i = 0; i < frames; i++) {
           window.__step(); st.f++;
           const L = m.load || 0;
           st.since++; st.tSince++;
-          if (st.pouring) { if (L < 0.12 * cap) { st.pouring = false; st.peak = L; } }
-          else if (L > st.peak) st.peak = L;
-          if (!st.pouring && L > 0.12 * cap && L >= 0.97 * st.peak && st.since >= 20) { st.since = 0; const a = wp(mH); st.best = { img: pic(a, 240, 180, Math.max(2.5, 4 * a.ext)), fill: L / cap }; }
-          if (!st.pouring && st.peak > 0.12 * cap && L < 0.5 * st.peak) {
-            if (st.best) st.scoops.push({ img: st.best.img, fill: st.peak / cap, t: t / 1000 });
-            st.peak = 0; st.best = null; st.pouring = true;
+          // as loadcheck: the last moment it is carried before it pours (a load that spills on the way up as carried)
+          if (st.pouring) { if (L < 0.12 * cap) { st.pouring = false; st.held = 0; } }
+          if (!st.pouring && L > 0.12 * cap && st.since >= 20) { st.since = 0; st.held = L; const a = wp(mH); st.best = { img: pic(a, 240, 180, Math.max(2.5, 4 * a.ext)), fill: L / cap }; }
+          if (!st.pouring && st.held > 0.12 * cap && L < 0.5 * st.held) {
+            if (st.best) st.scoops.push({ img: st.best.img, fill: st.held / cap, t: t / 1000 });
+            st.held = 0; st.best = null; st.pouring = true;
           }
           const tl = T.load || 0, tip = (T.tilt || 0) > 0.05;
           if (!tip && tl > 0.2 * T.capacity && st.tSince >= 60) { st.tSince = 0; const a = wp(tH); st.tBest = { img: pic(a, 400, 300, 2.1 * a.ext), fill: tl / T.capacity }; }
@@ -142,12 +142,17 @@ try {
             if (st.tBest) st.loads.push({ img: st.tBest.img, fill: tl / T.capacity, t: t / 1000 });
             st.tBest = null;
             const hd = T.heading, q = T.root.position;
-            st.pile = { x: q.x - Math.sin(hd) * 3.2, z: q.z - Math.cos(hd) * 3.2, tip: 0, after: 0, fill: tl / T.capacity };
+            const px = q.x - Math.sin(hd) * 3.2, pz = q.z - Math.cos(hd) * 3.2, g = [];
+            for (let j = 0; j < 25; j++) for (let i = 0; i < 25; i++) g.push(SD.heightAt(px + (i - 12) * 0.4, pz + (j - 12) * 0.4));
+            st.pile = { x: px, z: pz, g, tip: 0, after: 0, fill: tl / T.capacity };
           }
           if (st.pile) {
             st.pile.tip += 1 / 60;
             if (!tip && st.pile.tip > 4 && (st.pile.after += 1 / 60) > 6) {
-              const P = st.pile; st.piles.push({ img: pic({ x: P.x, y: SD.heightAt(P.x, P.z), z: P.z }, 600, 450, 9), fill: P.fill, t: t / 1000 }); st.pile = null;
+              // centred on where the ground rose most (the pile lands by the drop flag, not always behind the truck)
+              const P = st.pile; let best = -1, bx = P.x, bz = P.z;
+              for (let j = 0; j < 25; j++) for (let i = 0; i < 25; i++) { const x = P.x + (i - 12) * 0.4, z = P.z + (j - 12) * 0.4, d = SD.heightAt(x, z) - P.g[j * 25 + i]; if (d > best) { best = d; bx = x; bz = z; } }
+              st.piles.push({ img: pic({ x: bx, y: SD.heightAt(bx, bz), z: bz }, 600, 450, 9), fill: P.fill, t: t / 1000 }); st.pile = null;
             }
           }
           st.wasTip = tip;
