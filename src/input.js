@@ -36,6 +36,7 @@ import { GROUND } from './sim.js';
 import { PAINT_R } from './region.js';
 import { DepthGauge, LEVELS } from './depthgauge.js';
 import { assist } from './teamup.js';   // crew hook: right click / long press on another machine = assist (see assistPick)
+import { playlog } from './playlog.js';
 
 // hand tool sizes (world units of radius). The default is L: a big shovel.
 export const BRUSHES = { S: 0.3, M: 0.5, L: 0.8, XL: 1.3 };
@@ -691,7 +692,7 @@ export class Input {
       age: 0, down: false, settle: -1, lastHit: -1, wasGround: 0 };
     this.handAt = null; this.trail.length = 0;
     if (this.audio.whoosh) this.audio.whoosh(Math.min(1, h / TOSS_MAX)); else if (this.audio.bonk) this.audio.bonk(0.08, 2.2);
-    if (this.hooks.log) this.hooks.log('toss', { k: t.k, v: +h.toFixed(2) });
+    playlog.event('toss', { k: t.k, v: +h.toFixed(2) });
     this.hooks.wake();
     return true;
   }
