@@ -171,6 +171,13 @@ export class LoaderBase extends Machine {
     }
     this.work = clamp(0.4 + (got + pushed) / (dt * 60) + 0.4 * k, 0.4, 1);
     if (this.load + (this.incoming || 0) >= this.capacity - 0.5) s.done = true;
+    // row 67: driven on into a heap's face taller than it can cut or push, the bucket is buried (the heap stands well
+    // over it): it goes no further, it curls and backs out with what it has, as a real loader does
+    else if (this.sand) {
+      this.bucket.updateMatrixWorld(true);
+      const pts = this._gPts || (this._gPts = boxPoints(this.bucket, new Set(), 1));
+      if (groundLift(this.sand, this.bucket, pts, 0.3) > 0) s.done = true;
+    }
     return 1;
   }
 
