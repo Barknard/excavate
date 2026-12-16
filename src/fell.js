@@ -229,6 +229,7 @@ export class Destruction {
   constructor({ sand, store, flora, fleet, extras, particles, audio, scene }) {
     this.sand = sand; this.store = store; this.flora = flora; this.fleet = fleet;
     this.particles = particles; this.audio = audio;
+    if (audio && particles && !particles.audio) particles.audio = audio;   // row 69: the sound of what is worked
     this.group = new THREE.Group(); this.group.name = 'destruction';
     if (scene) scene.add(this.group);
     this.pools = {};
@@ -497,7 +498,9 @@ export class Destruction {
     this.poseFall(f);
     // the stump (a cactus leaves none)
     if (T.log && stump) this.addStump(x, z, y, T.trunk / 0.2 * s * 1.05, yaw);
-    this.sfx('creak', 0.8 + 0.3 * Math.min(1, s));
+    // its sound: the whole fall as one (audio.js treefall), or the creak now and a whump when it lands
+    f.loud = this.touch('treefall', x, z, 0.6 + 0.4 * Math.min(1, s));
+    if (!f.loud) this.sfx('creak', 0.8 + 0.3 * Math.min(1, s));
     this.sfx('rustle', 0.6);
     this.leaves(f, 0.55, 0.95, 4, 1.2);
     // where it breaks at the foot: wood chips, bark and a puff of sawdust (a cactus: green bits) (row 69); one set
@@ -555,7 +558,7 @@ export class Destruction {
       this.particles.dust(DUST_P, a === 0.5 ? 3 : 2);
     }
     this.leaves(f, 0.5, 1, 10, 1.6);
-    this.sfx('whump', 0.6 + 0.4 * Math.min(1, f.s));
+    if (!f.loud) this.sfx('whump', 0.6 + 0.4 * Math.min(1, f.s));
   }
 
   // leafy bits flung up between a and b of the tree's height (along where it lies now)
@@ -880,8 +883,10 @@ export class Destruction {
     t.st = 'out'; t.vy = 0; t.hop = 0;
     const g = this.ground(t.x, t.z);
     DUST_P.x = t.x; DUST_P.y = g + 0.05; DUST_P.z = t.z;
-    if (this.water(t.x, t.z) > 0.03) this.particles.splash(DUST_P, 6);
+    const wet = this.water(t.x, t.z) > 0.03;
+    if (wet) this.particles.splash(DUST_P, 6);
     else this.particles.dust(DUST_P, t.spec.heavy ? 3 : 2);
+    this.touch(wet ? 'water' : t.k === 'log' ? 'log' : 'rock', t.x, t.z, t.spec.heavy ? 0.7 : 0.4);
   }
 
   ground(x, z) { return this.sand.heightAt(x, z); }
@@ -946,7 +951,7 @@ export class Destruction {
           if (t.vy < -1.6) {
             DUST_P.x = t.x; DUST_P.y = g + 0.05; DUST_P.z = t.z;
             this.particles.dust(DUST_P, t.spec.heavy ? 2 : 1);
-            this.sfx(t.k === 'log' ? 'thud' : 'tick', Math.min(1, -t.vy / 4));
+            if (!this.touch(t.k === 'log' ? 'log' : 'rock', t.x, t.z, Math.min(1, -t.vy / 4))) this.sfx(t.k === 'log' ? 'thud' : 'tick', Math.min(1, -t.vy / 4));
           }
           t.y = rest; t.vy = 0;
         }
@@ -1004,6 +1009,9 @@ export class Destruction {
   }
 
   // ---------------- sounds: quiet and soft (audio.js's own building blocks) ----------------
+  // audio.js's own sound for a kind of touch (row 69, lane A), true if it sounded
+  touch(kind, x, z, v) { const A = this.audio; return !!(A && A.touch && A.touch(kind, x, z, v)); }
+
   sfx(kind, v = 1) {
     const A = this.audio;
     if (!A || !A.ready || !A.ctx) return;
