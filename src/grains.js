@@ -58,7 +58,7 @@ const GRAV = 10.5;
 // row 67: the machines' bodies the grains bounce off (see bodies): at most this many machines and drums, a body no
 // taller than BODY_TOP above its base (cab and bed; an arm or boom held up high is not a body), and how fast a grain on
 // a roof slides off it
-const MBODY = 32, MDRUM = 128, BODY_TOP = 2.0, ROOF_SLIDE = 1.6;
+const MBODY = 56, MDRUM = 160, BODY_TOP = 2.0, ROOF_SLIDE = 1.6;
 // grain colours per kind of ground: dry, damp, soaked
 const GCOL = GROUND.map((g) => g.gcol.map((h) => new THREE.Color(h)));
 const HIDE = new THREE.Matrix4().makeScale(0, 0, 0);
@@ -200,6 +200,18 @@ export class Grains {
       const mo = this.nM * 4;
       B[mo] = rp.x; B[mo + 1] = rp.z; B[mo + 2] = ext + 0.3; B[mo + 3] = top;
       R[this.nM * 2] = d0; R[this.nM * 2 + 1] = this.nDrum; O[this.nM] = m;
+      this.nM++;
+    }
+    // row 67: and the things lying out on the sand (the crane's rocks, the log, the toys: Extras, crane.props): each a
+    // short drum the grains land on or bounce off, so none pass through a rock
+    const cr = F.find((m) => m && m.kind === 'crane'), toys = cr && cr.props && cr.props.toys;
+    if (toys) for (const t of toys) {
+      if (this.nM >= MBODY || this.nDrum >= MDRUM) break;
+      if (t.st !== 'out' || !t.spec || !(t.spec.h >= 0.15)) continue;
+      const r = t.spec.r * 0.8, o = this.nDrum * 5, mo = this.nM * 4, top = t.y + t.spec.h;
+      D[o] = t.x; D[o + 1] = t.z; D[o + 2] = r; D[o + 3] = t.y - 0.2; D[o + 4] = top;
+      B[mo] = t.x; B[mo + 1] = t.z; B[mo + 2] = r + 0.3; B[mo + 3] = top;
+      R[this.nM * 2] = this.nDrum; R[this.nM * 2 + 1] = ++this.nDrum; O[this.nM] = t;
       this.nM++;
     }
   }
