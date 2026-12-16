@@ -145,8 +145,10 @@ const PACK_MID = 128;      // a fresh sandbox is half packed (pack[] is 0 loose 
 const PACK_HOLD = 0.7;
 const packHold = (p) => (p > PACK_MID ? 1 - PACK_HOLD * (p - PACK_MID) / (255 - PACK_MID) : 1);
 const ROCK_CUT = 0.22;     // the preserve's rock: a bite into it takes this share of what it would take of loose ground
-const TOP_TO_SIDE = 1.0;   // an overfull blade (bladePush): this share of what it sheds goes off its ends, the rest over the top
-// (row 83: dozerpath.mjs, a 0.33 m cut: with 0.85 the lane went down 0.12 m a pass, with all of it off the ends 0.30 m)
+// an overfull blade (bladePush): what it sheds goes off its ends; once the heap stands over TOP_FILL times the blade's
+// height, TOP_SHARE of it rolls over the top (row 83, dozerpath.mjs, a 0.33 m cut: with 15% over the top the lane went
+// down 0.12 m a pass, with 5% 0.25 m; p_dozer wants some over the top)
+const TOP_FILL = 1.0, TOP_SHARE = 0.05;
 // the beach (see makeBeach): the sea strip holds its water level, topped up gently when water runs off along a trench
 const SEA_TOL = 0.003;     // the sea is topped up only when it has dropped more than this (so it can sleep)
 const SEA_RATE = 0.06;     // how fast a low sea cell is topped up (depth per paced second): calm, not a flood
@@ -901,10 +903,11 @@ export class Sand {
     let side = Math.min(got * 0.6, vol * adv * (0.04 + 0.3 * Math.max(0, fill - 0.5)));
     let top = fill > 1 ? Math.min(got * 0.6 - side, Math.max(0, vol - room) * 0.12 + vol * adv * (fill - 1)) : 0;
     if (top < 0) top = 0;
-    // (row 83: an overfull blade sheds what it can't hold off its ends into the ridges (TOP_TO_SIDE), not over the top.
+    // (row 83: an overfull blade sheds what it can't hold off its ends into the ridges, and only a heap standing well
+    // over it rolls a little over the top.
     // Spilt over the top it fell back on the cut it came from, and the next frame cut it again: the lane went up and
     // down under the blade and hardly got any lower, pass after pass)
-    if (sw[1] || sw[2]) { side += top * TOP_TO_SIDE; top *= 1 - TOP_TO_SIDE; }
+    if (sw[1] || sw[2]) { const k = fill > TOP_FILL ? TOP_SHARE : 0; side += top * (1 - k); top *= k; }
     if (!sw[3]) top = 0;
     if (!sw[1] && !sw[2]) side = 0;
     const fwd = got - side - top;
