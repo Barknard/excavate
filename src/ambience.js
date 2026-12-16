@@ -8,6 +8,9 @@
 // It costs nothing until the sound is unlocked, and its few nodes are made once. The day's end fades it with the
 // rest (audio.fadeAll), so the evening goes quiet.
 
+import { season } from './season.js';
+
+const SEASON = season.now;
 const LOOK = 0.5;          // seconds between looks round the view
 const R = 10;              // world units round the view's middle that count for water
 const TC = 1.2;            // seconds the levels take to follow (slow, so nothing jumps)
@@ -128,6 +131,11 @@ export class Ambience {
     }
     const dusk = this.daylight ? this.daylight.mix || 0 : 0;
     birds *= Math.max(0, 1 - dusk * 1.6);
+    // row 55: the season (season.js): few birds and a little more wind in winter (the jungle keeps its birds: it has
+    // no winter), the most birdsong in spring
+    if (SEASON === 'winter') { birds *= this.world ? 0.15 + 0.85 * (this.world.weights(f.x, f.z)[2] || 0) : 0.15; wind += 0.06; }
+    else if (SEASON === 'spring') birds = birds * 1.3 + 0.03;
+    else if (SEASON === 'autumn') birds *= 0.7;
     return { wind: Math.min(1, wind), brook: brookOut, sea: seaOut, birds: Math.min(1, birds) };
   }
 

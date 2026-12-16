@@ -12,6 +12,77 @@
 import * as THREE from 'three';
 import { toon, PartBuilder, woodTexture, grassTexture, hazardTexture } from './toon.js';
 import { BED } from './sim.js';
+import { season } from './season.js';
+
+// Row 55 (Eddie: "All four, follow the calendar"): the ground round the sandbox follows the season, picked once when the
+// game loads (season.js). Summer is the look it always had. Winter: the grass ring lies under snow, the colour of the
+// preserve's snow skin, with a low bank of shovelled snow along the bare earth path round the box, so the sand and its
+// frame stay clear to dig; the trees are bare with snow along their branches, the bushes snow-capped, no flowers, a few
+// dry grass tufts poking through. Autumn: a golden, faded grass with fallen leaves, orange and red trees. Spring: fresh
+// grass, many more flowers, blossom on the trees. Nothing here moves with the season during play.
+const SEASON = season.now;
+const SNOW = 0xf3f7fb;   // as the preserve's snow ('#f3f7fb', materials.js)
+
+function seasonTex(draw) {
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  draw(c.getContext('2d'), 256, 256);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(14, 14);
+  return t;
+}
+// snow: smooth white with soft blue hollows and a few sparkles
+function snowTexture() {
+  return seasonTex((g, w, h) => {
+    g.fillStyle = '#f3f7fb'; g.fillRect(0, 0, w, h);
+    let s = 5;
+    const rnd = () => (s = (s * 16807) % 2147483647) / 2147483647;
+    for (let k = 0; k < 40; k++) {
+      const x = rnd() * w, y = rnd() * h, r = 10 + rnd() * 26;
+      const gr = g.createRadialGradient(x, y, 0, x, y, r);
+      gr.addColorStop(0, 'rgba(196,214,236,0.35)'); gr.addColorStop(1, 'rgba(196,214,236,0)');
+      g.fillStyle = gr; g.fillRect(x - r, y - r, 2 * r, 2 * r);
+    }
+    g.fillStyle = 'rgba(255,255,255,0.95)';
+    for (let k = 0; k < 70; k++) g.fillRect(rnd() * w, rnd() * h, 1.5, 1.5);
+  });
+}
+// autumn grass: faded gold-green blades with leaves lying in it
+function autumnGrassTexture() {
+  return seasonTex((g, w, h) => {
+    g.fillStyle = '#a9b65e'; g.fillRect(0, 0, w, h);
+    let s = 7;
+    const rnd = () => (s = (s * 16807) % 2147483647) / 2147483647;
+    for (let k = 0; k < 240; k++) {
+      const x = rnd() * w, y = rnd() * h;
+      g.strokeStyle = rnd() < 0.5 ? 'rgba(120,128,52,0.55)' : 'rgba(214,198,110,0.6)';
+      g.lineWidth = 2;
+      g.beginPath(); g.moveTo(x, y); g.lineTo(x - 3, y - 8); g.moveTo(x, y); g.lineTo(x + 3, y - 7); g.stroke();
+    }
+    const leaf = ['#e0782c', '#c9452c', '#e8b23a', '#b8662e'];
+    for (let k = 0; k < 26; k++) {
+      g.save(); g.translate(rnd() * w, rnd() * h); g.rotate(rnd() * 6.3);
+      g.fillStyle = leaf[Math.floor(rnd() * leaf.length)];
+      g.beginPath(); g.ellipse(0, 0, 5, 2.6, 0, 0, 6.3); g.fill();
+      g.restore();
+    }
+  });
+}
+// spring grass: a brighter, fresher green
+function springGrassTexture() {
+  return seasonTex((g, w, h) => {
+    g.fillStyle = '#93d167'; g.fillRect(0, 0, w, h);
+    let s = 3;
+    const rnd = () => (s = (s * 16807) % 2147483647) / 2147483647;
+    for (let k = 0; k < 260; k++) {
+      const x = rnd() * w, y = rnd() * h;
+      g.strokeStyle = rnd() < 0.5 ? 'rgba(78,148,62,0.5)' : 'rgba(184,228,128,0.65)';
+      g.lineWidth = 2;
+      g.beginPath(); g.moveTo(x, y); g.lineTo(x - 3, y - 8); g.moveTo(x, y); g.lineTo(x + 3, y - 7); g.stroke();
+    }
+  });
+}
 
 // A big flat ground plane with a square hole where the sand box sits (so it never shows inside a deep hole),
 // built from four strips whose texture coordinates match one plane of side `full`, so textures tile as before.
@@ -137,7 +208,7 @@ export class Scenery {
     const postMat = toon(0xb57a42);
 
     // grass
-    const grassMat = toon(0xffffff, { map: grassTexture() });
+    const grassMat = toon(0xffffff, { map: SEASON === 'winter' ? snowTexture() : SEASON === 'autumn' ? autumnGrassTexture() : SEASON === 'spring' ? springGrassTexture() : grassTexture() });
     const grass = new THREE.Mesh(ringPlane(Math.max(120, size * 4), S + 0.5), grassMat);
     grass.rotation.x = -Math.PI / 2;
     grass.position.y = -0.1;
@@ -280,7 +351,7 @@ export class Scenery {
     const pb = new PartBuilder();
     pb.add(new THREE.BoxGeometry(2.0, 1.6, 1.5), toon(0x4f87b8), 0, 0.8, 0);
     const roof = new THREE.CylinderGeometry(0.01, 1.35, 0.6, 4, 1).rotateY(Math.PI / 4).scale(1.1, 1, 0.85);
-    pb.add(roof, toon(0x9b3d2e), 0, 1.9, 0);
+    pb.add(roof, toon(SEASON === 'winter' ? SNOW : 0x9b3d2e), 0, 1.9, 0);
     pb.add(new THREE.BoxGeometry(0.6, 1.1, 0.04), toon(0x2f5f8a), 0.4, 0.55, 0.77);
     pb.add(new THREE.BoxGeometry(0.5, 0.4, 0.04), toon(0xbfe4f2), -0.5, 1.0, 0.77);
     this.add(pb, x, z, -0.3, 1, 0.035, 1.4);
@@ -288,19 +359,56 @@ export class Scenery {
 
   bush(x, z, s = 1) {
     const pb = new PartBuilder();
-    const m = toon(0x5e9e48), m2 = toon(0x76b85a);
+    // row 55: an evergreen-ish bush keeps its shape all year; its colours and what lies on it follow the season
+    const [c1, c2] = SEASON === 'autumn' ? [0xb8662e, 0xd9893a] : SEASON === 'winter' ? [0x4e7a48, 0x5e8a52] : SEASON === 'spring' ? [0x62a84a, 0x82c460] : [0x5e9e48, 0x76b85a];
+    const m = toon(c1), m2 = toon(c2);
     pb.add(new THREE.SphereGeometry(0.6, 14, 10), m, 0, 0.45, 0);
     pb.add(new THREE.SphereGeometry(0.45, 14, 10), m2, 0.5, 0.35, 0.2);
     pb.add(new THREE.SphereGeometry(0.42, 14, 10), m2, -0.45, 0.32, -0.15);
+    if (SEASON === 'winter') {   // snow lying on top of each ball
+      const w = toon(SNOW);
+      pb.add(new THREE.SphereGeometry(0.5, 14, 8).scale(1, 0.42, 1), w, 0, 0.86, 0, 0, 0, 0, false);
+      pb.add(new THREE.SphereGeometry(0.36, 12, 8).scale(1, 0.42, 1), w, 0.5, 0.64, 0.2, 0, 0, 0, false);
+      pb.add(new THREE.SphereGeometry(0.34, 12, 8).scale(1, 0.42, 1), w, -0.45, 0.6, -0.15, 0, 0, 0, false);
+    } else if (SEASON === 'spring') {   // little pink and white flowers dotted over it
+      const pk = toon(0xff9cc2), wt = toon(0xffffff);
+      for (let k = 0; k < 9; k++) {
+        const a = k * 2.4, y = 0.45 + Math.cos(k * 1.3) * 0.3, r = Math.sqrt(Math.max(0, 0.36 - (y - 0.45) ** 2)) + 0.02;
+        pb.add(new THREE.SphereGeometry(0.07, 6, 4), k % 2 ? pk : wt, Math.cos(a) * r, y, Math.sin(a) * r, 0, 0, 0, false);
+      }
+    }
     this.add(pb, x, z, Math.random() * 3, s, 0.035, 1.0 * s);
   }
 
   tree(x, z, s = 1) {
     const pb = new PartBuilder();
     pb.add(new THREE.CylinderGeometry(0.14, 0.2, 1.6, 10), toon(0x8b5a2b), 0, 0.8, 0);
-    pb.add(new THREE.SphereGeometry(0.95, 16, 12), toon(0x4f9a42), 0, 2.2, 0);
-    pb.add(new THREE.SphereGeometry(0.7, 16, 12), toon(0x67b350), 0.55, 1.85, 0.3);
-    pb.add(new THREE.SphereGeometry(0.65, 16, 12), toon(0x67b350), -0.5, 1.9, -0.25);
+    if (SEASON === 'winter') {
+      // row 55: bare in winter: the trunk carries on up and forks into branches, each with a line of snow on top
+      const bark = toon(0x7a5232), w = toon(SNOW);
+      pb.add(new THREE.CylinderGeometry(0.09, 0.14, 1.0, 8), bark, 0, 2.05, 0);
+      for (let k = 0; k < 6; k++) {
+        const a = k * 2.2 + 0.4, up = 0.5 + (k % 3) * 0.18, L = 0.9 - (k % 3) * 0.15, y = 1.45 + (k % 3) * 0.32;
+        const tilt = Math.PI / 2 - up, cx = Math.cos(a) * Math.sin(tilt) * L / 2, cz = Math.sin(a) * Math.sin(tilt) * L / 2, cy = y + Math.cos(tilt) * L / 2;
+        const br = new THREE.CylinderGeometry(0.035, 0.07, L, 6).rotateZ(-tilt).rotateY(-a);
+        pb.add(br, bark, cx, cy, cz);
+        const sn = new THREE.CylinderGeometry(0.045, 0.06, L * 0.75, 6).rotateZ(-tilt).rotateY(-a);
+        pb.add(sn, w, cx * 1.1, cy + 0.06, cz * 1.1, 0, 0, 0, false);
+      }
+      pb.add(new THREE.SphereGeometry(0.12, 8, 6).scale(1, 0.5, 1), w, 0, 2.56, 0, 0, 0, 0, false);
+    } else {
+      const [c1, c2] = SEASON === 'autumn' ? [[0xe07a2c, 0xd04a2c, 0xe9b23c][Math.floor(Math.random() * 3)], 0xe89a3a] : SEASON === 'spring' ? [0x5fae4a, 0x7cc45c] : [0x4f9a42, 0x67b350];
+      pb.add(new THREE.SphereGeometry(0.95, 16, 12), toon(c1), 0, 2.2, 0);
+      pb.add(new THREE.SphereGeometry(0.7, 16, 12), toon(c2), 0.55, 1.85, 0.3);
+      pb.add(new THREE.SphereGeometry(0.65, 16, 12), toon(c2), -0.5, 1.9, -0.25);
+      if (SEASON === 'spring') {   // blossom
+        const pk = toon(0xffb3cf), wt = toon(0xfff4f8);
+        for (let k = 0; k < 16; k++) {
+          const a = k * 2.4, v = Math.cos(k * 0.9) * 0.8, r = Math.sqrt(1 - v * v) * 0.96;
+          pb.add(new THREE.SphereGeometry(0.09, 6, 4), k % 3 ? pk : wt, Math.cos(a) * r, 2.2 + v * 0.96, Math.sin(a) * r, 0, 0, 0, false);
+        }
+      }
+    }
     this.add(pb, x, z, Math.random() * 3, s, 0.04, 0.5 * s);
   }
 
@@ -468,14 +576,17 @@ export class Scenery {
       blades.push({ geo, matrix: mat4(Math.cos(a) * 0.03, 0, Math.sin(a) * 0.03, Math.sin(a) * tilt, 0, -Math.cos(a) * tilt), color: new THREE.Color(1, 1, 1) });
     }
     const tuftGeo = mergeColored(blades);
-    const root = new THREE.Color(0x4f8f3c), tip = new THREE.Color(0xa6d872), tc = new THREE.Color();
+    // row 55: dry straw tufts poking through the snow in winter, faded gold ones in autumn
+    const [r0, t0] = SEASON === 'winter' ? [0x8c7a4e, 0xd9c894] : SEASON === 'autumn' ? [0x7c8a3c, 0xd2be6a] : [0x4f8f3c, 0xa6d872];
+    const root = new THREE.Color(r0), tip = new THREE.Color(t0), tc = new THREE.Color();
     const tp = tuftGeo.attributes.position, tcol = tuftGeo.attributes.color;
     for (let i = 0; i < tp.count; i++) {
       tc.copy(root).lerp(tip, Math.min(1, Math.max(0, tp.getY(i) / 0.3)));
       tcol.setXYZ(i, tc.r, tc.g, tc.b);
     }
     const tufts = [];
-    for (let tries = 0; tufts.length < 340 && tries < 6000; tries++) {
+    const TUFTS = SEASON === 'winter' ? 70 : 340;
+    for (let tries = 0; tufts.length < TUFTS && tries < 6000; tries++) {
       const x = (rnd() * 2 - 1) * R, z = (rnd() * 2 - 1) * R, e = edge(x, z);
       if (e < H + 1.45) continue;
       if (rnd() > 1.15 - (e - H) / (R - H)) continue;      // thicker near the sandbox, sparser far out
@@ -500,7 +611,8 @@ export class Scenery {
     const headGeo = mergeColored(petals);
     const palette = [0xffffff, 0xff9cc2, 0xffd23f, 0xc7a4ff, 0x8fd3ff, 0xff8a65].map((c) => new THREE.Color(c));
     const flowers = [];
-    for (let tries = 0, patches = 0; patches < 18 && tries < 400; tries++) {
+    const PATCHES = SEASON === 'winter' ? 0 : SEASON === 'autumn' ? 5 : SEASON === 'spring' ? 34 : 18;
+    for (let tries = 0, patches = 0; patches < PATCHES && tries < 800; tries++) {
       const cx = (rnd() * 2 - 1) * (H + 8), cz = (rnd() * 2 - 1) * (H + 8), e = edge(cx, cz);
       if (e < H + 1.9 || !clear(cx, cz, 0.5)) continue;
       patches++;
@@ -513,8 +625,45 @@ export class Scenery {
         flowers.push({ x, y: -0.1, z, rx: (rnd() - 0.5) * 0.3, ry: rnd() * 6.3, rz: (rnd() - 0.5) * 0.3, sx: s, sy: s * (0.85 + rnd() * 0.3), sz: s, color: col });
       }
     }
-    this.instanced(stemGeo, toon(0xffffff, { vertexColors: true }), flowers, false);
-    this.instanced(headGeo, toon(0xffffff), flowers, true);
+    if (flowers.length) {
+      this.instanced(stemGeo, toon(0xffffff, { vertexColors: true }), flowers, false);
+      this.instanced(headGeo, toon(0xffffff), flowers, true);
+    }
+
+    // row 55 autumn: fallen leaves on the grass, thickest under the trees and along the earth path
+    if (SEASON === 'autumn') {
+      const leafCol = [0xe0782c, 0xc9452c, 0xe8b23a, 0xb8662e, 0xd4612a].map((c) => new THREE.Color(c));
+      const leaves = [];
+      const trees = this.spots.filter((p) => p[2] >= 0.5);
+      for (let tries = 0; leaves.length < 420 && tries < 8000; tries++) {
+        let x, z;
+        if (rnd() < 0.55 && trees.length) {   // under a tree or a bush
+          const [tx, tz, tr] = trees[Math.floor(rnd() * trees.length)], a = rnd() * 6.3, d = Math.sqrt(rnd()) * (tr + 1.8);
+          x = tx + Math.cos(a) * d; z = tz + Math.sin(a) * d;
+        } else { x = (rnd() * 2 - 1) * (H + 9); z = (rnd() * 2 - 1) * (H + 9); }
+        if (edge(x, z) < H + 0.6) continue;
+        const s = 0.8 + rnd() * 0.6;
+        leaves.push({ x, y: -0.085 + rnd() * 0.01, z, rx: (rnd() - 0.5) * 0.4, ry: rnd() * 6.3, rz: (rnd() - 0.5) * 0.4, sx: s, sy: s, sz: s, color: leafCol[Math.floor(rnd() * leafCol.length)] });
+      }
+      const leafGeo = new THREE.CircleGeometry(0.11, 7).rotateX(-Math.PI / 2).scale(1, 1, 0.55);
+      this.instanced(leafGeo, toon(0xffffff, { side: THREE.DoubleSide }), leaves, true);
+    }
+
+    // row 55 winter: a low bank of shovelled snow along the outside of the bare earth path round the box (the path and
+    // the sand stay clear), lumpy and broken where a prop stands
+    if (SEASON === 'winter') {
+      const lumps = [];
+      const Hb = H + 1.42;
+      for (let k = 0, n = 150; k < n; k++) {
+        const u = (k + rnd() * 0.6) / n * 4, side = Math.floor(u), f = (u - side) * 2 - 1;
+        const along = f * (Hb + 0.3), out = Hb + rnd() * 0.35;
+        const [x, z] = side === 0 ? [along, -out] : side === 1 ? [out, along] : side === 2 ? [-along, out] : [-out, -along];
+        if (!clear(x, z, 0.25)) continue;
+        const s = 0.55 + rnd() * 0.55;
+        lumps.push({ x, y: -0.12, z, ry: rnd() * 6.3, sx: s * (1.2 + rnd() * 0.6), sy: s * (0.32 + rnd() * 0.18), sz: s, color: new THREE.Color(SNOW) });
+      }
+      this.instanced(new THREE.SphereGeometry(0.42, 10, 6), toon(SNOW), lumps, false);
+    }
 
     // pebbles on the bare earth ring
     const pebbles = [];
