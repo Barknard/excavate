@@ -339,6 +339,15 @@ if (!FAST && !failed && !process.env.NOROLL && fs.existsSync(path.join(GAME, 'to
   if (r.status === 0) ok('roll', `${n} roller checks passed (lanes forward and back, no loops)`);
   else fail('roll', (bad.length ? bad.join('; ') : 'the roll check did not run:\n' + String(r.stderr || out).slice(-2000)));
 }
+// 13 ycycle: the wheel loader and skid steer load a truck with the site Y and no spinning loops (Lane U's meter, tools/ycyclecheck.mjs, fixed dice)
+if (!FAST && !failed && !process.env.NOYCYCLE && fs.existsSync(path.join(GAME, 'tools/ycyclecheck.mjs'))) {
+  const r = spawnSync(process.execPath, [path.join(GAME, 'tools/ycyclecheck.mjs')], { cwd: GAME, encoding: 'utf8', timeout: 3 * 60 * 1000 });
+  const out = String(r.stdout || '');
+  const bad = out.split('\n').filter((l) => l.startsWith('FAIL'));
+  const n = out.split('\n').filter((l) => l.startsWith('ok')).length;
+  if (r.status === 0) ok('ycycle', `${n} Y-cycle checks passed (wheel loader and skid steer at the truck)`);
+  else fail('ycycle', (bad.length ? bad.join('; ') : 'the ycycle check did not run:\n' + String(r.stderr || out).slice(-2000)));
+}
 fs.rmSync(RUN, { recursive: true, force: true });
 console.log(failed ? `\n${failed} stage(s) failed: do not push` : '\nall checks passed');
 process.exit(failed ? 1 : 0);

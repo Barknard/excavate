@@ -3,12 +3,13 @@
 
 import { playlog } from './playlog.js';
 import * as weatherMod from './weather.js';   // row 54: WEATHER_MODES (Lane N), read only if it is there
+import { season, SEASONS } from './season.js';   // row 55: the season pick (Lane W reads it once at load)
 
 const KEY = 'excavate.v1';
 
 export class Store {
   constructor() {
-    this.data = { minutes: 10, volume: 0.55, view: 'close', brush: 'L', contours: true, weather: 'sunny', sand: null };
+    this.data = { minutes: 10, volume: 0.55, view: 'close', brush: 'L', contours: true, weather: 'sunny', season: 'calendar', sand: null };
     try {
       const raw = localStorage.getItem(KEY);
       if (raw) Object.assign(this.data, JSON.parse(raw));
@@ -57,6 +58,9 @@ export class ParentPanel {
         <button data-v="true">On</button><button data-v="false">Off</button></div></div>
       <div class="row" data-weather><div class="lbl">Weather</div><div class="seg" data-k="weather">
         <button data-v="sunny">Sunny</button><button data-v="random">Changes through the day</button><button data-v="cloudy">Cloudy</button><button data-v="rain">Rain</button></div></div>
+      <div class="row" data-season><div class="lbl">Season</div><div class="seg" data-k="season">
+        <button data-v="calendar">Follow the calendar</button><button data-v="spring">Spring</button><button data-v="summer">Summer</button><button data-v="autumn">Autumn</button><button data-v="winter">Winter</button></div>
+        <p class="log" data-season-note></p></div>
       <div class="row"><div class="lbl">Sound</div><div class="seg" data-k="volume">
         <button data-v="0">Off</button><button data-v="0.3">Quiet</button><button data-v="0.55">Normal</button></div></div>
       <div class="row"><div class="lbl">Play log</div>
@@ -76,7 +80,7 @@ export class ParentPanel {
       const b = e.target.closest('button'); if (!b) return;
       const k = seg.dataset.k; let v = b.dataset.v;
       if (k === 'contours') v = v === 'true';
-      else if (k !== 'view' && k !== 'brush' && k !== 'weather') v = Number(v);
+      else if (k !== 'view' && k !== 'brush' && k !== 'weather' && k !== 'season') v = Number(v);
       if (k === 'weather' && !this.setWeather(v)) return;
       this.store.data[k] = v; this.store.save();
       this.actions.setting(k, v);
@@ -100,7 +104,7 @@ export class ParentPanel {
     });
     const s = this.el.querySelector('[data-a="smooth"]');
     delete s.dataset.sure; s.textContent = 'Smooth all the sand flat again';
-    this.logLine(); this.logReset(); this.weatherRow();
+    this.logLine(); this.logReset(); this.weatherRow(); this.seasonNote();
   }
 
   // Row 54: the weather mode (weather.js, Lane N: weather.setMode(mode), weather.mode, WEATHER_MODES). The row shows only
@@ -119,6 +123,15 @@ export class ParentPanel {
     if (!w) return;
     const modes = weatherMod.WEATHER_MODES || (w.constructor && w.constructor.MODES) || ['sunny', 'random'];
     row.querySelectorAll('button').forEach((b) => { b.style.display = modes.includes(b.dataset.v) ? '' : 'none'; });
+  }
+
+  // Row 55: the season (season.js, Lane W) is set once when the game opens, so nothing changes under the twins mid-play:
+  // a new pick shows the next time the game is opened
+  seasonNote() {
+    const n = this.el.querySelector('[data-season-note]');
+    if (!n) return;
+    const pick = SEASONS.includes(this.store.data.season) ? this.store.data.season : 'calendar';
+    n.textContent = pick === season.pick ? 'Now: ' + season.now + '.' : 'Now: ' + season.now + '. Your pick shows the next time the game is opened.';
   }
 
   // Row 64: the play log kept on this device (src/playlog.js). Save shares it as one .json file

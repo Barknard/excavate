@@ -27,7 +27,7 @@ const KEEP_OUT = 0.08, LAG = 0.06;   // row 67: the most an end or a corner of t
 const TOUCH = 0.06;
 
 export class Ride {
-  constructor(halfL, halfW, { samples = 5, freq = 2.4, damp = 0.38 } = {}) {
+  constructor(halfL, halfW, { samples = 5, freq = 2.4, damp = 0.38, pts = null } = {}) {
     this.halfL = halfL; this.halfW = halfW;
     this.ls = [];
     for (let i = 0; i < samples; i++) this.ls.push(samples === 1 ? 0 : -halfL + (2 * halfL * i) / (samples - 1));
@@ -41,6 +41,10 @@ export class Ride {
     this.gp = 0; this.gr = 0;
     this.g = new Float32Array(samples * 2);
     this.under = null; this.ug = null; this.uNeed = 0;
+    // where the wheels meet the ground [l, side, give, ...]: not part of the fitted plane, but the body is lifted so none
+    // goes further into the ground than its springs give (a crest between the axles, a pile under the last one)
+    this.pts = pts && pts.length ? Float32Array.from(pts) : null;
+    this.gpt = this.pts ? new Float32Array(this.pts.length / 3) : null;
   }
 
   aim(ground, x, z, heading) {
@@ -62,6 +66,11 @@ export class Ride {
     if (cr !== gr) c = Math.tan(cr);
     let lift = 0; k = 0;
     for (const side of [halfW, -halfW]) for (const l of ls) { lift = Math.max(lift, g[k++] - (a + b * l + c * side)); }
+    const P = this.pts;
+    if (P) for (let i = 0, j = 0; i < P.length; i += 3, j++) {
+      const l = P[i], sd = P[i + 1], v = this.gpt[j] = ground(x + fx * l + rx * sd, z + fz * l + rz * sd);
+      lift = Math.max(lift, v - (a + b * l + c * sd) - P[i + 2]);
+    }
     this.ty = a + lift + this.oy;
     const tp = cp + this.op, tr = cr * (1 + this.lean) + this.or;
     this.tp = tp > this.maxP ? this.maxP : tp < -this.maxP ? -this.maxP : tp;
@@ -157,7 +166,7 @@ export class Ride {
     // never sink into the sand by more than a whisker on the way down
     if (this.y < this.ty - 0.06) { this.y = this.ty - 0.06; if (this.vy < 0) this.vy *= -0.3; }
     // row 67: nor rock or pitch so far on the springs (a knock, a bucketful dropped in the bed) that an end or a corner
-    // of the body goes into the ground it last aimed over: the body rides up over it instead
+    // of the body goes into the ground it last aimed over: the body rides up over it instead (the feet and wheels: below)
     if (this.under) {
       // (the springs may lag the ground's own tilt only a little: on a steep climb a lagging nose drives the blade or
       // bucket into the slope ahead)
@@ -170,14 +179,16 @@ export class Ride {
         const d = G[i] - (this.y + U[k + 2] * cr * cp + U[k + 1] * sr * cp - U[k] * sp);
         if (d > w) w = d;
       }
-      const ls = this.ls, g = this.g, n = ls.length;
-      for (let i = 0; i < n; i++) {
-        const l = ls[i], a = this.y - l * sp, b = this.halfW * sr * cp;
-        const d0 = g[i] - (a + b), d1 = g[n + i] - (a - b);
-        if (d0 > w) w = d0; if (d1 > w) w = d1;
-      }
       if (w > KEEP_OUT) { this.y += w - KEEP_OUT; if (this.vy < 0) this.vy = 0; }
     }
+    // nor tip a corner into it while the body swings to a new tilt (it stopped on a slope, sand piled under one end):
+    // the body rides up over the high corner and keeps swinging from there
+    const tb = -Math.tan(this.pitch), tc = Math.tan(this.roll), { ls, halfW, g } = this;
+    let lift = 0, k = 0;
+    for (const side of [halfW, -halfW]) for (const l of ls) lift = Math.max(lift, g[k++] + this.oy - (this.y + tb * l + tc * side) - 0.06);
+    const P = this.pts;
+    if (P) for (let i = 0, j = 0; i < P.length; i += 3, j++) lift = Math.max(lift, this.gpt[j] + this.oy - (this.y + tb * P[i] + tc * P[i + 1]) - P[i + 2] - 0.06);
+    if (lift > 0) { this.y += lift; if (this.vy < 0) this.vy *= -0.3; }
     return !this.settled();
   }
 

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { VehicleLights } from '../lights.js';
-import { routeSearch } from '../nav.js';
+import { legsFor, routeSearch } from '../nav.js';
 import { areaFeel } from '../travel.js';
 import { settle, settled, takenBy, overlapAt, blocked, traffic, bump, backOff, sideStep, clearOf, askAside, takeGiveWay, passGiveWay, standoff, moved as movedNow } from '../contact.js';
 import { Ride, Heft, rut, wade } from '../ride.js';
@@ -117,7 +117,16 @@ export class Machine {
     const ps = this.root.position, f = this.spec.foot, H = this.heft, dt = this.dt || 1 / 60;
     if (!this.ride) {
       const track = this.spec.steer === 'track';
-      this.ride = new Ride(f.l, f.w, { samples: track ? 5 : 3, freq: H.freq, damp: H.damp });
+      // the samples reach out to where the tyres meet the sand (a little past the outer axles), never short of the
+      // foot, so a pile under the last axle lifts the body instead of swallowing the wheel (tracks: the foot is the run)
+      let hl = f.l;
+      for (const c of this.contacts || []) hl = Math.max(hl, Math.abs(c.pz + c.hub[2]) + c.r * 0.45);
+      const pts = [];
+      for (const c of this.contacts || []) for (const e of c.xs || ZERO_END) for (const dl of [-0.35, 0, 0.35]) {
+        // off its bottom the tyre's curve clears a little more ground; past that the wheel tucks up 0.12 (feelGround)
+        pts.push(c.pz + c.hub[2] + dl * c.r, c.px + e + c.hub[0], 0.12 + c.r - Math.sqrt(c.r * c.r * (1 - dl * dl)));
+      }
+      this.ride = new Ride(hl, f.w, { samples: track ? 5 : 3, freq: H.freq, damp: H.damp, pts });
       H.ride = this.ride;
       this.groundFn = (x, z) => this.ground(x, z);
     }
@@ -284,6 +293,7 @@ export class Machine {
     const [x, z] = this.clampXZ(world.x, world.z, 0.5);
     const p = new THREE.Vector3(x, this.ground(x, z), z);
     p.order = true; p.go = true;
+    if (world.straight) p.straight = true;   // a move that keeps its straight line, no ground route (the grip check's test lane)
     for (let i = this.orders.length - 1; i >= 0; i--) if (this.orders[i].go) this.orders.splice(i, 1);
     this.idle = 0; this.napAfter = null;
     if (this.state === 'asleep' || this.state === 'sleeping') { this.orders.push(p); this.wake(); return true; }
@@ -302,7 +312,7 @@ export class Machine {
     return true;
   }
   // the steps of a move: drive to the spot (the tools stay as they are; every job ends with them tucked in)
-  goPlan(p) { return [{ k: 'drive', x: p.x, z: p.z, tol: 0.5 }]; }
+  goPlan(p) { return [{ k: 'drive', x: p.x, z: p.z, tol: 0.5, ...(p.straight ? { straight: true } : {}) }]; }
 
   // a painted Region (or an old outline polygon): plan the machine's job over exactly the painted cells.
   // Paint added while it is still working there joins the area, and only the new (or already worked) part is planned.
@@ -585,6 +595,9 @@ export class Machine {
     s.t = (s.t || 0) + dt;
     let load = 0.35;
     if (s.k === 'drive') {
+      // a long drive across the site: the ground route's legs go in front of it, planned from here (nav.js legsFor;
+      // a work pass, a lane backed up or a nudge keeps its own line)
+      if (!s.legsDone && !s.straight && !s.work && !s.lane && !s.pass && !s.rev && !s.touch && !s.giveWay && !s.hold) { const L = legsFor(this, s); if (L) { this.steps.unshift(...L); return 0.35; } }
       this.drive = s;
       if ((s.must || s.goalT) && !s.detour) {
         // getting no nearer the work (boxed in by machines standing round it): after a while stop trying, calmly
