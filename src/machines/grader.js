@@ -20,7 +20,7 @@ const GRADER = {
 };
 export class MotorGrader extends Machine {
   static SPEC = GRADER;
-  constructor(o) { super(o, GRADER); this.bladeT = 1; }
+  constructor(o) { super(o, GRADER); this.bladeT = 1; this.bladeYaw = GR_A; }
 
   static buildTemplate() {
     const root = new THREE.Group();
@@ -113,15 +113,60 @@ export class MotorGrader extends Machine {
       else { ux /= d; uz /= d; end = { x: p.x, z: p.z }; if (d > 12) start = { x: p.x - ux * 10, z: p.z - uz * 10 }; }
     }
     const steps = [this.bladeTo(1, 0.4)];
+    const work = { k: 'drive', x: end.x, z: end.z, work: true, tool: this.gradeTool, speed: 1.15, tol: 0.35 };
     if (start) {
       let dx = end.x - start.x, dz = end.z - start.z; const d = Math.hypot(dx, dz) || 1; dx /= d; dz /= d;
-      // come onto the start of the pass already lined up with it
-      steps.push({ k: 'drive', x: start.x, z: start.z, face: Math.atan2(dx, dz), tol: 0.5 });
+      const face = Math.atan2(dx, dz);
+      // the next pass the same way, starting back where this one began: back down the strip just graded to it
+      const back = this.backAlong(start, face, 0.5);
+      if (back) steps.push(back);
+      // come onto the start of the pass already lined up with it (boxed in there, it gives up lining up after a
+      // while and starts from where it got to: the pass itself steers back onto its line)
+      steps.push({ k: 'drive', x: start.x, z: start.z, face, tol: 0.5, goalT: { x: start.x, z: start.z } });
+      work.lane = { x: start.x, z: start.z, ux: dx, uz: dz, L: d };
     }
+    // swing the moldboard on its circle so the windrow it leaves goes out of the strip (a painted pass)
+    if (p.to) steps.push(this.swingTo(this.windrowSide(p, end), 0.7));
     steps.push(this.bladeTo(0, 0.6));
-    steps.push({ k: 'drive', x: end.x, z: end.z, work: true, tool: this.gradeTool, speed: 1.15, tol: 0.35 });
+    steps.push(work);
     steps.push(this.bladeTo(1, 0.5));
     return steps;
+  }
+
+  // which side of the pass the windrow goes (+1: the machine's local +x): the side with less paint beside the pass
+  // (so it lands outside the strip, or on a lane still to be graded, which carries it on outward); else away from
+  // the painted patch's middle
+  windrowSide(p, end) {
+    const A = this.area;
+    if (!A || !A.contains) return 1;
+    let ux = end.x - p.x, uz = end.z - p.z; const L = Math.hypot(ux, uz) || 1; ux /= L; uz /= L;
+    const rx = uz, rz = -ux, off = GR_HW * Math.cos(GR_A) + 0.35;
+    let score = 0;
+    for (let k = 0.15; k < 0.9; k += 0.15) {
+      const x = p.x + ux * L * k, z = p.z + uz * L * k;
+      if (A.contains(x + rx * off, z + rz * off)) score--;
+      if (A.contains(x - rx * off, z - rz * off)) score++;
+    }
+    if (score) return Math.sign(score);
+    const I = A.info(), b = ((p.x + end.x) / 2 - I.cx) * rx + ((p.z + end.z) / 2 - I.cz) * rz;
+    return b < -0.2 ? -1 : 1;
+  }
+  swingTo(sd, dur) {
+    return { k: 'anim', dur, fn(k, dt, s) {
+      if (s.from === undefined) { s.from = this.bladeYaw; if (Math.abs(sd * GR_A - s.from) < 1e-3) s.t = s.dur; }
+      this.bladeYaw = lerp(s.from, sd * GR_A, ease(k));
+      return 0.45;
+    } };
+  }
+  // on a pass along a lane: steer for a point a little way ahead on the lane's line, not straight at its far end, so
+  // it grades the strip it was meant to even when it started off the line or got nudged
+  followLane(s) {
+    const L = s.lane;
+    if (!L) return;
+    const pos = this.root.position;
+    const a = (pos.x - L.x) * L.ux + (pos.z - L.z) * L.uz;
+    const t = Math.min(L.L, Math.max(0, a) + 3);
+    s.x = L.x + L.ux * t; s.z = L.z + L.uz * t;
   }
 
   planArea(poly) { return this.planPasses(poly, GR_HW * 2 * Math.cos(GR_A) * 0.85, { ext0: 0.8, ext1: 0.8 }); }
@@ -132,13 +177,14 @@ export class MotorGrader extends Machine {
   // level all along it), otherwise toward its running average height. Low spots get some of what it cuts and the
   // rest rolls off the trailing end of the angled blade into a windrow beside the pass.
   gradeTool(dt, v, s) {
+    this.followLane(s);
     if (v <= 1e-4) return 0.6;
-    const n = 7, ca = Math.cos(GR_A), sa = Math.sin(GR_A);
+    const n = 7, ca = Math.cos(GR_A), sa = Math.sin(GR_A), sd = this.bladeYaw < 0 ? -1 : 1;
     const xs = this._gx || (this._gx = new Float32Array(n)), zs = this._gz || (this._gz = new Float32Array(n)), hs = this._gh || (this._gh = new Float32Array(n));
     let mean = 0;
     for (let i = 0; i < n; i++) {
       const sl = -GR_HW + 0.18 + i * (2 * GR_HW - 0.36) / (n - 1);
-      const P = this.local(sl * ca, GR_Z + 0.12 - sl * sa);
+      const P = this.local(sd * sl * ca, GR_Z + 0.12 - sl * sa);
       xs[i] = P.x; zs[i] = P.z; hs[i] = this.ground(P.x, P.z);
       mean += hs[i];
     }
@@ -167,12 +213,12 @@ export class MotorGrader extends Machine {
       }
     }
     if (avail > 0) {
-      const W = this.local(GR_HW * ca + 0.35, GR_Z - GR_HW * sa - 0.15);
+      const W = this.local(sd * (GR_HW * ca + 0.35), GR_Z - GR_HW * sa - 0.15);
       this.sand.addMound(clamp(W.x, -LIM - 1, LIM + 1), clamp(W.z, -LIM - 1, LIM + 1), 0.32, avail, moist, km);
       if (Math.random() < 0.3) { _w.set(W.x, this.ground(W.x, W.z) + 0.25, W.z); this.particles.trickle(_w, 1, km); }
       // grains rolling off the blade's trailing end onto the windrow
       const G = this.particles.grains;
-      if (G && Math.random() < Math.min(0.6, avail * 0.08)) { const [fx, fz] = this.fwd(); G.roll(W.x, W.z, fz * 0.6 + fx * 0.2, -fx * 0.6 + fz * 0.2, moist, km); }
+      if (G && Math.random() < Math.min(0.6, avail * 0.08)) { const [fx, fz] = this.fwd(); G.roll(W.x, W.z, sd * fz * 0.6 + fx * 0.2, -sd * fx * 0.6 + fz * 0.2, moist, km); }
     }
     this.work = clamp(0.3 + got / 12, 0.3, 1);
     return 0.7 + 0.3 * clamp(got / 20, 0, 1);
@@ -180,6 +226,7 @@ export class MotorGrader extends Machine {
 
   animate(dt) {
     this.blade.position.y = 0.02 + this.bladeT * 0.25;
+    this.blade.rotation.y = this.bladeYaw;
     const st = clamp(Math.atan(2.9 * this.kappa), -0.5, 0.5);
     this.steerVis += (st - this.steerVis) * Math.min(1, dt * 5);
     this.wFL.rotation.y = this.wFR.rotation.y = this.steerVis;

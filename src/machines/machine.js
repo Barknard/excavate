@@ -5,9 +5,6 @@ import { areaFeel } from '../travel.js';
 import { settle, settled, takenBy, overlapAt, blocked, traffic, bump, backOff, sideStep, clearOf, askAside, takeGiveWay, passGiveWay, standoff, moved as movedNow } from '../contact.js';
 import { Ride, Heft, rut, wade } from '../ride.js';
 import { Region, strokeOf, alongStroke } from '../region.js';
-// rows 16/17 switch: true = the grader takes the brush's way and the stroke's start height
-export const GRADE_BY_STROKE = false;
-const STROKE_GRADERS = ['grader'];
 import { DIGGERS, recruit, letGo, freshPart } from '../team.js';
 import { HEFT, MAX_TAPS, NAP_AFTER, SLEEP_AFTER, ZERO_END, _fg, clamp, clipLine, gatherContacts, gridInside, polyInfo, template, wrapAngle } from './kit.js';
 
@@ -331,9 +328,7 @@ export class Machine {
     // how the brush went (region.js stroke): passes go the way it went, from where it began, and grading machines
     // work to the ground height where it began (p.base). The newest stroke sets them for the part it adds.
     if (part !== reg && !part.stroke) part.stroke = reg.stroke;
-    // Rows 16/17 (brush way and grading to the stroke's start height) are switched off for the grader
-    // until their combined test passes (Dec 16): they plan their passes the old way (the patch's long axis, no level).
-    const st = this.planStroke = (GRADE_BY_STROKE || !STROKE_GRADERS.includes(this.kind)) ? strokeOf(part) : null;
+    const st = this.planStroke = strokeOf(part);
     let list;
     try { list = part.count ? this.planArea(part) : []; } finally { this.planStroke = null; }
     if (list.length && !list.every((o) => o.cells)) part.assign(list);
@@ -400,6 +395,15 @@ export class Machine {
     if (T.seq !== undefined) p.seq = T.seq - 0.5;
     this.orders.unshift(p);
     return true;
+  }
+  // the next pass of a painted job goes the same way as the one just done and starts behind the machine (the next
+  // lane, or the same one again): back straight down the strip just worked to it, `over` short of its start, rather
+  // than turning round at the far end where the pile (and whatever stands there) is. null when that does not fit.
+  backAlong(start, face, over = 0) {
+    const [lx, lz] = this.toLocal(start.x, start.z);
+    if (lz > -2 || Math.abs(lx) > -lz * 0.35 || Math.abs(wrapAngle(face - this.heading)) > 0.45) return null;
+    const [x, z] = this.clampXZ(start.x - Math.sin(face) * over, start.z - Math.cos(face) * over);
+    return { k: 'drive', x, z, rev: true, tol: 0.3 };
   }
   // A spot of a painted Dig that was set deeper than usual (T.deep, the mouse wheel's depth, input.js) is dug again,
   // right away, while the ground round it still stands over `floor`: up to a few more times, more the deeper it was

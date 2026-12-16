@@ -238,7 +238,14 @@ export class Bulldozer extends Machine {
       }
     }
     const steps = [this.bladeTo(1, 0.4)];
-    if (start) steps.push({ k: 'drive', x: start.x, z: start.z, face: Math.atan2(end.x - start.x, end.z - start.z), tol: 0.15 });
+    if (start) {
+      const face = Math.atan2(end.x - start.x, end.z - start.z);
+      // the next push the same way, starting back where this one began: back down the cut just made to it, as a
+      // dozer does, rather than turning round at the pile
+      const back = this.backAlong(start, face, 0.2);
+      if (back) steps.push(back);
+      steps.push({ k: 'drive', x: start.x, z: start.z, face, tol: 0.15 });
+    }
     steps.push(this.bladeTo(0, 0.6));
     steps.push({ k: 'drive', x: end.x, z: end.z, work: true, tool: this.pushTool, speed: 1.1, tol: 0.15 });
     steps.push(this.bladeTo(1, 0.6));
