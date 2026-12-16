@@ -76,7 +76,7 @@ const setLane = (lane, g, wet) => { for (const k of lane.cells) { S.mat[k] = g; 
 const drive = (M, lane, g, wet, fwd) => {
   const [ax, az, bx, bz] = fwd ? [lane.x0, lane.z0, lane.x1, lane.z1] : [lane.x1, lane.z1, lane.x0, lane.z0];
   setLane(lane, g, wet);
-  M.goTo({ x: bx, z: bz });
+  M.goTo({ x: bx, z: bz, straight: true });   // the same straight lane each time (no ground route round the mud)
   let tin = null, tout = null, tt = 0, slip = 0, ns = 0, off = 0, gsum = 0;
   for (; tt < 90; tt += 0.1) {
     run(0.1); setLane(lane, g, wet);
