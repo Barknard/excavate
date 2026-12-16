@@ -186,7 +186,11 @@ export function pickSetup(m, A, job) {
   const sand = m.sand, done = [...job.done];
   // the boulders, logs and other machines' bodies: the truck parks with room round it (it got wedged on a boulder once
   // and could not get off it)
-  const discs = obstacleDiscs(m, []);
+  const all = obstacleDiscs(m, []), discs = [];
+  for (let k = 0; k < all.length; k += 3) {
+    const r = all[k + 2] + 4.5;   // only what stands near the spots tried
+    if (all[k] > x0 - r && all[k] < x1 + r && all[k + 1] > z0 - r && all[k + 1] < z1 + r) discs.push(all[k], all[k + 1], all[k + 2]);
+  }
   const clear = (x, z, s, c) => {
     for (const [bz, br] of BODY) {
       const px = x + s * bz, pz = z + c * bz;

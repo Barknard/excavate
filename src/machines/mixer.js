@@ -428,9 +428,11 @@ export class MixerTruck extends TruckBase {
       // Eddie: "one continuous boom pour": the drum mixes more from the sand round the truck (never from the shape)
       // while the hose keeps pouring, so the pour only stops if the drum runs dry before it can catch up
       if (!P.water) {
-        if (this.load < MIX_CAP * 0.5 || s.mixing) {
-          const g = this.selfLoad(MIX_CAP * 0.7 * dt / 3, 3.4, A);
-          s.dry = g > 1e-4 ? 0 : s.dry + dt;
+        // (a few times a second, not every frame: a scoop round the truck touches a lot of ground)
+        if ((this.load < MIX_CAP * 0.5 || s.mixing) && (s.mixDt = (s.mixDt || 0) + dt) >= 0.2) {
+          const g = this.selfLoad(MIX_CAP * 0.7 * s.mixDt / 3, 3.4, A);
+          s.dry = g > 1e-4 ? 0 : s.dry + s.mixDt;
+          s.mixDt = 0;
           if (s.dry > 3 && this.load < amt) { for (const q of path) if (!J.done.has(q)) J.skip.add(q); }   // nothing left round here to mix
         }
         if (s.mixing || this.load < amt) {
@@ -454,7 +456,7 @@ export class MixerTruck extends TruckBase {
           // the layer settles as it lands (a pour sets, it is not a loose heap), so its edges keep the brushed shape
           this.sand.packAt(x, z, 0.26, POUR_SET, 1);
           // and levels out over its cell as it comes (concrete finds its own level), so no peak is left to slide off
-          this.sand.flattenRect(cx, cz, 1, 0, CELL * 0.5, CELL * 0.5, SCREED * Math.min(1, dt * 10));
+          if ((s.flatDt = (s.flatDt || 0) + dt) >= 0.1) { this.sand.flattenRect(cx, cz, 1, 0, CELL * 0.5, CELL * 0.5, SCREED * Math.min(1, s.flatDt * 10)); s.flatDt = 0; }
           this.load = Math.max(0, this.load - amt);
         }
       }
