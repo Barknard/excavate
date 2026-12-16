@@ -251,7 +251,7 @@ export class WebGLRenderer { constructor() { this.shadowMap = {}; this.pr = 1; }
   let peak = 0, best = null, sinceS = 99, pouring = false;
   // truck loads: the last map while level and loaded; scooped into this load (for spill)
   let tBest = null, wasTip = false, pile = null, tipT = 0, sp = null;   // sp: the bucketful being poured, for its spill
-  const pileGrid = (cx, cz, hd) => { const n = 24, size = 8, c = size / n, g = new Float32Array(n * n), ca = Math.cos(hd), sa = Math.sin(hd);
+  const pileGrid = (cx, cz, hd) => { const n = 36, size = 12, c = size / n, g = new Float32Array(n * n), ca = Math.cos(hd), sa = Math.sin(hd);
     for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) { const u = (i + 0.5) * c - size / 2, v = (j + 0.5) * c - size / 2; g[j * n + i] = SD.heightAt(cx + u * ca + v * sa, cz - u * sa + v * ca); }
     return { n, c, g }; };
   run(SECS, (f) => {
@@ -282,7 +282,7 @@ export class WebGLRenderer { constructor() { this.shadowMap = {}; this.pr = 1; }
       const sh = tBest && shapeOf(tBest.H);
       out.loads.push({ fill: +(tl / T.capacity).toFixed(3), shape: sh ? Array.from(sh.s, (x) => +x.toFixed(3)) : null, top: sh ? +sh.top.toFixed(3) : 0, w: sh ? +sh.w.toFixed(2) : 0, l: sh ? +sh.l.toFixed(2) : 0, t: +(t / 1000).toFixed(1) });
       tBest = null;
-      // the pile: centred 3 m behind the truck, in its frame
+      // the pile: a 12 m square centred 3 m behind the truck, in its frame (wide enough for a pile by the drop flag)
       const hd = T.heading, q = T.root.position, cx = q.x - Math.sin(hd) * 3.2, cz = q.z - Math.cos(hd) * 3.2;
       pile = { cx, cz, hd, before: pileGrid(cx, cz, hd), load: tl }; tipT = 0;
     }

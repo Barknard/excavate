@@ -142,12 +142,17 @@ try {
             if (st.tBest) st.loads.push({ img: st.tBest.img, fill: tl / T.capacity, t: t / 1000 });
             st.tBest = null;
             const hd = T.heading, q = T.root.position;
-            st.pile = { x: q.x - Math.sin(hd) * 3.2, z: q.z - Math.cos(hd) * 3.2, tip: 0, after: 0, fill: tl / T.capacity };
+            const px = q.x - Math.sin(hd) * 3.2, pz = q.z - Math.cos(hd) * 3.2, g = [];
+            for (let j = 0; j < 25; j++) for (let i = 0; i < 25; i++) g.push(SD.heightAt(px + (i - 12) * 0.4, pz + (j - 12) * 0.4));
+            st.pile = { x: px, z: pz, g, tip: 0, after: 0, fill: tl / T.capacity };
           }
           if (st.pile) {
             st.pile.tip += 1 / 60;
             if (!tip && st.pile.tip > 4 && (st.pile.after += 1 / 60) > 6) {
-              const P = st.pile; st.piles.push({ img: pic({ x: P.x, y: SD.heightAt(P.x, P.z), z: P.z }, 600, 450, 9), fill: P.fill, t: t / 1000 }); st.pile = null;
+              // centred on where the ground rose most (the pile lands by the drop flag, not always behind the truck)
+              const P = st.pile; let best = -1, bx = P.x, bz = P.z;
+              for (let j = 0; j < 25; j++) for (let i = 0; i < 25; i++) { const x = P.x + (i - 12) * 0.4, z = P.z + (j - 12) * 0.4, d = SD.heightAt(x, z) - P.g[j * 25 + i]; if (d > best) { best = d; bx = x; bz = z; } }
+              st.piles.push({ img: pic({ x: bx, y: SD.heightAt(bx, bz), z: bz }, 600, 450, 9), fill: P.fill, t: t / 1000 }); st.pile = null;
             }
           }
           st.wasTip = tip;
