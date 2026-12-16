@@ -1405,6 +1405,13 @@ export class Excavator {
         }
         break;
     }
+    // row 67: outside the bite (which rides up on its own above), no move takes the bucket deeper into the ground than a
+    // cut: dropping in, lifting clear or swinging over a heap, it rides up over what is in the way
+    if (this.phase !== 2 && this.sand) {
+      this.applyPose(false); this.bucket.updateMatrixWorld(true);
+      const lift = groundLift(this.sand, this.bucket, this._gPts || (this._gPts = boxPoints(this.bucket, new Set(), 1)), 0.3);
+      if (lift > 0.005) p.y += lift;
+    }
     if (this.t >= d) {
       // lifted clear with a full bucket and no truck beside it yet, but one on its way: hold the load up and wait for
       // it (no tipping it on the ground beside the dig while a truck is coming)

@@ -260,6 +260,13 @@ export class Backhoe extends Machine {
       if (t.r !== undefined) p.r = lerp(f.r, t.r, e);
       if (t.y !== undefined) p.y = lerp(f.y, t.y, e);
       if (t.th !== undefined) p.th = lerp(f.th, t.th, e);
+      // row 67: no arm move (reaching out, dropping in, lifting clear, swinging over a heap) takes the bucket deeper
+      // into the ground than a cut: it rides up over what is in the way
+      if (this.sand) {
+        this.applyArm(); this.root.updateMatrixWorld(true);
+        const lift = groundLift(this.sand, this.hbucket, this._gPts || (this._gPts = boxPoints(this.hbucket, new Set(), 1)), 0.3);
+        if (lift > 0.005) p.y += lift;
+      }
       this.work = 0.7;
       return (during && during.call(this, k, dt, s)) || 0.6;
     } };
