@@ -28,6 +28,11 @@
 // API: new Weather({ scene, sand, extras, daylight, terrain, preserve, zoom, drawing, playing })
 //   update(dt) -> busy   set(state, now)  (test hook: 'clear' | 'cloudy' | 'rain' | 'sunny'; now: skip the easing)
 //   .state  .cover (0..1 clouds)  .sun (0..1 sunny spell)  .rain (0..1, extras' shower level)  .stats
+//   setMode(mode) -> bool   .mode   WEATHER_MODES (row 54, the grown-ups' weather pick; lane U shows it in the parent
+//                           controls and keeps the pick): 'sunny' (the default: clear sky all day, no clouds, no rain),
+//                           'random' (the day's own cycle of clear, cloudy, a shower and a sunny spell, as before),
+//                           'cloudy' (clouds come and stay, no rain), 'rain' (showers with short cloudy breaks; the
+//                           golden hour still stays dry). A change eases in over tens of seconds, never a jump.
 import * as THREE from 'three';
 import { BLOCK, GROUND, WATER_PACE } from './sim.js';
 import { MAP_X0, MAP_X1, MAP_Z0, MAP_Z1 } from './chunks.js';
@@ -44,6 +49,9 @@ const STATES = {
   rain:   { cover: 1,    sun: 0, rain: 1, dur: [45, 70],  next: [['sunny', 0.65], ['cloudy', 0.35]] },
   sunny:  { cover: 0,    sun: 1, rain: 0, dur: [70, 120], next: [['clear', 0.7], ['cloudy', 0.3]] },
 };
+// row 54: the weather picks a grown-up can make (lane U's parent controls call setMode); 'sunny' is the default
+export const WEATHER_MODES = ['sunny', 'random', 'cloudy', 'rain'];
+const RAIN_BREAK = [25, 40];   // the 'rain' pick: a short cloudy break between showers
 const FIRST = [60, 110];       // the first clear spell: the first shower comes a few minutes into play (like extras' did)
 const NO_RAIN_END = 100;       // no shower starts this close to the end of the play time (the golden hour stays dry)
 const COVER_EASE = 22;         // seconds for the clouds to gather or clear (roughly)
@@ -88,6 +96,7 @@ export class Weather {
     this.zoom = zoom || (() => 16);
     this.drawing = drawing || (() => true);
     this.playing = playing || (() => true);
+    this.mode = 'sunny';   // row 54: sunny by default; the parent controls may pick another (setMode)
     this.state = 'clear'; this.left = rnd(FIRST[0], FIRST[1]);
     this.cover = 0; this.sun = 0; this.rain = 0; this.litC = 0; this.litS = 0;
     this.forced = false;
@@ -136,13 +145,32 @@ export class Weather {
     return true;
   }
 
+  // row 54: the grown-ups' weather pick. The sky moves to it at its own slow pace (the clouds gather or clear over
+  // tens of seconds), so a change is never sudden for the twins.
+  setMode(mode) {
+    if (!WEATHER_MODES.includes(mode)) return false;
+    if (mode === this.mode) return true;
+    this.mode = mode; this.forced = false;
+    if (mode === 'random') this.left = Math.min(this.left, rnd(20, 40));   // the cycle carries on from the sky as it is
+    else this.pick();
+    return true;
+  }
+
   pick() {
-    let next = STATES[this.state].next, r = Math.random(), to = next[0][0];
-    for (const [s, p] of next) { if ((r -= p) <= 0) { to = s; break; } to = s; }
     const day = this.daylight;
     const late = day && day.sessionLength - day.elapsed < NO_RAIN_END;
-    if (late && to === 'rain') to = 'clear';
-    this.state = to; this.left = rnd(...STATES[to].dur); this.forced = false;
+    let to;
+    if (this.mode === 'sunny') to = 'clear';
+    else if (this.mode === 'cloudy') to = 'cloudy';
+    else if (this.mode === 'rain') to = this.state === 'rain' || late ? 'cloudy' : 'rain';
+    else {
+      const next = STATES[this.state].next;
+      let r = Math.random(); to = next[0][0];
+      for (const [s, p] of next) { if ((r -= p) <= 0) { to = s; break; } to = s; }
+      if (late && to === 'rain') to = 'clear';
+    }
+    this.state = to; this.forced = false;
+    this.left = this.mode === 'rain' && to === 'cloudy' && !late ? rnd(...RAIN_BREAK) : rnd(...STATES[to].dur);
   }
 
   update(dt) {

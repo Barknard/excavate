@@ -41,6 +41,38 @@ class Heap {
 
 let seen = null, seenSize = 0, stamp = 1;
 
+// ground no machine gets through, short moves included (row 70, Eddie: "machines are getting stuck on cliff or rock"):
+// a boulder, or a face steeper than any sand pile stands (CLIFF_*: a loader still drives into a pile, a truck onto a
+// heap), from the world lane's terrain query; and the spots this machine got itself stuck on lately (noGo, marked by
+// the foreman's stuck watch). hardGround(m) -> (x, z) => true where it may not go, or null with nothing to ask.
+export const CLIFF_W = 0.9, CLIFF_T = 1.15;
+export function noGoAt(m, x, z) {
+  const L = m._noGo;
+  if (!L || !L.length) return false;
+  for (const o of L) if ((x - o.x) * (x - o.x) + (z - o.z) * (z - o.z) < o.r * o.r) return true;
+  return false;
+}
+export function hardGround(m) {
+  const s = m.sand, G = s && s.ground;
+  const ask = G && typeof G.at === 'function';
+  if (!ask && !(m._noGo && m._noGo.length)) return null;
+  const mv = ask ? moverOf(m) : null, cliff = mv && mv.tracked ? CLIFF_T : CLIFF_W;
+  const g = {}, memo = new Map();
+  return (x, z) => {
+    if (noGoAt(m, x, z)) return true;
+    if (!ask) return false;
+    // half-metre squares, asked once a plan (the ground does not change in the few frames a plan takes)
+    const i = Math.floor(x * 2) + 32768, j = Math.floor(z * 2) + 32768, key = i * 65536 + j;
+    let v = memo.get(key);
+    if (v === undefined) {
+      G.at((i - 32768) / 2 + 0.25, (j - 32768) / 2 + 0.25, g);
+      v = g.on !== false && (g.obstacle === 2 || g.slope > cliff);
+      memo.set(key, v);
+    }
+    return v;
+  };
+}
+
 // m: the machine; goal: { x, z } plus one of
 //   rear: { x, z, reach }  the point `reach` behind the centre must land on (x, z), arriving in reverse
 //   face: heading to arrive at (within 0.25), arriving forward
@@ -66,7 +98,18 @@ export function* routeSearch(m, goal, opts = {}) {
   let reachD = 0, reachR = 0;
   for (const [za, ra, xa] of discs) { reachD = Math.max(reachD, Math.hypot(za, xa)); reachR = Math.max(reachR, ra); }
   const near = new Int32Array(obs.length / 3);
-  const pen = (x, z, h) => {
+  // cliffs and boulders count as something in the way, at the middle and at both ends of the body: never further
+  // in than it is (a machine already on bad ground may still back out of it)
+  const hard = hardGround(m), mvh = hard && m.sand && m.sand.ground ? moverOf(m) : null;
+  const hl = mvh ? mvh.halfL * 0.9 : Math.max(0.8, (m.radius || 1.6) * 0.8), hw = mvh ? mvh.halfW * 0.9 : 0;
+  const penHard = (x, z, h) => {
+    const sh = Math.sin(h), ch = Math.cos(h);
+    let n = (hard(x, z) ? 1 : 0) + (hard(x + sh * hl, z + ch * hl) ? 1 : 0) + (hard(x - sh * hl, z - ch * hl) ? 1 : 0);
+    if (hw) n += (hard(x + sh * hl * 0.6 + ch * hw, z + ch * hl * 0.6 - sh * hw) ? 1 : 0) + (hard(x + sh * hl * 0.6 - ch * hw, z + ch * hl * 0.6 + sh * hw) ? 1 : 0);
+    return n;
+  };
+  const pen = (x, z, h) => (hard ? penObs(x, z, h) + penHard(x, z, h) * 3 : penObs(x, z, h));
+  const penObs = (x, z, h) => {
     let s = 0, nn = 0;
     for (let j = 0; j < obs.length; j += 3) {
       const l = reachD + reachR + obs[j + 2] + 0.19;
@@ -340,6 +383,7 @@ function searchGround(m, gx, gz, opt) {
         v = stillCost(v, x, z);
       }
     }
+    if (v < Infinity && noGoAt(m, x, z)) v = Infinity;
     cost[c] = v;
     return v;
   };
