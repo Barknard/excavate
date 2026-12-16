@@ -68,7 +68,7 @@ export class Machine {
     this.heft = new Heft(this.heftSpec);
     this.rutAt = null; this.rutAcc = 0;
     this.addInstanceParts();
-    this.voice = audio && typeof audio.machineVoice === 'function' ? audio.machineVoice({ id: spec.kind, ...(spec.voice || {}) }) : null;
+    this.voice = audio && typeof audio.machineVoice === 'function' ? audio.machineVoice({ ...(spec.voice || {}), id: spec.kind, at: this.root.position }) : null;
     this.placeOnGround(1);
     this.root.updateMatrixWorld(true);
   }
