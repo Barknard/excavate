@@ -756,9 +756,13 @@ export class Excavator {
     if (part !== reg && !part.stroke) part.stroke = reg.stroke;
     const st = strokeOf(part);
     if (st) { alongStroke(spots, st, 1.0); const s0 = this.seqN = (this.seqN || 0) + 1000; for (const s of spots) s.seq += s0; }
-    // dug deeper (the mouse wheel's depth, input.js): each spot is dug again until it is that much deeper than one scoop
-    // takes it from the ground it has now (digAgain)
-    if (st && st.deep > 0) for (const s of spots) { s.deep = st.deep; s.floor = this.ground(s.x, s.z) - EX_VISIT - st.deep; }
+    // dug deeper (the mouse wheel's depth, input.js, or cells painted again: their level, row 41): each spot is dug
+    // again until it is that much deeper than one scoop takes it from the ground it has now (digAgain). The depth is the
+    // deepest level among the spot's own cells (region.js deepOf; the stroke's st.deep where the area has no levels)
+    for (const s of spots) {
+      const d = part.deepOf ? part.deepOf(s.cells, st) : (st && st.deep > 0 ? st.deep : 0);
+      if (d > 0) { s.deep = d; s.floor = this.ground(s.x, s.z) - EX_VISIT - d; }
+    }
     this.digArea(spots, this.area);
     if (!this.haulMate && this.fleet) {
       const I = this.area.info();
