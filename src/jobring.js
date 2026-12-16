@@ -28,7 +28,7 @@ import { Region, PAINT_R } from './region.js';
 import { DIGGERS, recruit, letGo, sourceSpot, areasOf } from './team.js';
 import { machineCursorId } from './cursors.js';
 import { POUR_JOBS, POUR_SLOT, POUR_LABEL, POUR_TIP, POUR_COLORS, POUR_PICS } from './pourpick.js';
-import { setDrop, sandSpots, assist, unassist, autoTeam, partnersFor, SUITS } from './teamup.js';   // Drop spot: the team's unload flag; Team: the wizard's pairings (teamup.js)
+import { setDrop, sandSpots, unloadSpotOf, assist, unassist, autoTeam, partnersFor, SUITS } from './teamup.js';   // Drop spot: the team's unload flag; Team: the wizard's pairings (teamup.js)
 import { TRAY } from './tbicons.js';
 
 // the jobs each kind of machine shows, its natural job first (that one is lit until another is picked)
@@ -86,8 +86,9 @@ export function areaJob(m, job, reg, ctx) {
   if (m.kind === 'dumptruck' && m.job && m.job.kind === 'away' && m.setUnloadSpot) {
     // carrying a digger's sand: the patch is that task's unload spot from now on (the flag shows it, not the paint)
     const I = reg.info();
-    if (P) P.drop(reg);
-    return !!m.setUnloadSpot(I.cx, I.cz);
+    const ok = !!m.setUnloadSpot(I.cx, I.cz);
+    if (P) { if (ok) markDump(m, reg, P); else P.drop(reg); }
+    return ok;
   }
   if (!jobs.length || !jobs.includes(job) || job === jobs[0] || job === 'load' || m.setPour) {
     if (!m.workArea(reg)) return false;
@@ -189,6 +190,28 @@ function fillHere(m, drops, ctx, area, trips) {
 }
 
 // Dump (dump truck): drive here and tip the bed, whatever is in it (a plain order: no friend is called to fill it)
+// (play test, Dec 16) the patch painted for a dump truck that is hauling for a digger stays on show until the truck has
+// tipped a load there: it used to fade at once, and with the truck still on its way back from the digger a child saw the
+// paint go and nothing happen for a minute or more. paint.js shows m.dumpMark while live() says so, then lets it fade.
+// It goes when: a load was tipped there (fades as the bed comes down), the task's spot moved away from it (another patch
+// or the flag moved), the truck stopped hauling for that digger, or after MARK_MAX seconds.
+const MARK_MAX = 240, MARK_NEAR = 7;
+function markDump(m, reg, P) {
+  if (m.dumpMark) P.drop(m.dumpMark.reg);
+  const I = reg.info(), mate = m.job && m.job.mate;
+  const mk = { reg, x: I.cx, z: I.cz, age: 0, tipped: false };
+  mk.live = (t, dt) => {
+    mk.age += dt;
+    if (mk.age > MARK_MAX || !t.job || t.job.kind !== 'away' || t.job.mate !== mate) return false;
+    const U = unloadSpotOf(t);
+    if (!U || Math.hypot(U.x - mk.x, U.z - mk.z) > MARK_NEAR) return false;
+    const p = t.root.position, near = Math.hypot(p.x - mk.x, p.z - mk.z) < MARK_NEAR;
+    if ((t.tilt || 0) > 0.3 && near) mk.tipped = true;
+    return !(mk.tipped && (t.tilt || 0) < 0.05);
+  };
+  m.dumpMark = mk;
+}
+
 function dumpHere(m, x, z) {
   if (m.parked) return false;
   if (m.job && m.endJob) m.endJob();

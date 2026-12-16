@@ -212,6 +212,12 @@ export class PaintLayer {
     want.clear();
     if (this.stroke) want.add(this.stroke.region);
     if (fleet) for (const m of fleet) { if (m.area) want.add(m.area); if (m.pendingArea) want.add(m.pendingArea); }   // pendingArea: on its way there (preserve.js)
+    // a truck's painted unload patch (jobring.js markDump): on show until a load is tipped there, then it fades
+    if (fleet) for (const m of fleet) {
+      const mk = m.dumpMark;
+      if (!mk) continue;
+      if (mk.live(m, dt)) want.add(mk.reg); else { m.dumpMark = null; this.drop(mk.reg); }
+    }
     for (const r of this.loose) { if (r.gone) this.loose.delete(r); else want.add(r); }
     for (const r of this.shown.keys()) if (!want.has(r) && !r.gone) { r.finishAll(); this.loose.add(r); want.add(r); }
     const sandMoved = this.sand.busy();
