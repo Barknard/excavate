@@ -246,7 +246,13 @@ export function tickAreas(fleet) {
 // the cells of a new stroke that still need work: not painted yet, or painted and already worked
 export function freshPart(stroke, area) {
   const r = new Region(stroke.size, stroke.ox, stroke.oz);
-  for (const c of stroke.list) { const k = area.mapCell(stroke, c); if (k < 0 || !area.on[k] || area.want[k] < 0.5) r.add(c); }
+  // (row 41) cells painted again over cells still waiting, to a higher level (deeper or higher), are planned again at
+  // the new level; with no levels (region.js without row 41) every cell is level 1 and this is the old rule
+  const lv = typeof stroke.level === 'function' && typeof r.setLevel === 'function';
+  for (const c of stroke.list) {
+    const k = area.mapCell(stroke, c);
+    if (k < 0 || !area.on[k] || area.want[k] < 0.5 || (lv && stroke.level(c) > area.level(k))) { r.add(c); if (lv) r.setLevel(c, stroke.level(c)); }
+  }
   r.version++;
   return r;
 }
