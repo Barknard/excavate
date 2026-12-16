@@ -122,19 +122,19 @@ try {
         return c.toDataURL('image/png');
       };
       world.visible = false;   // nothing drawn while the clock runs (the pictures draw it)
-      const cap = m.capacity || 46, st = window.__st = { full: null, scoops: [], loads: [], piles: [], peak: 0, best: null, since: 99, pouring: false, tBest: null, tSince: 99, wasTip: false, pile: null, f: 0 };
+      const cap = m.capacity || 46, st = window.__st = { full: null, scoops: [], loads: [], piles: [], held: 0, best: null, since: 99, pouring: false, tBest: null, tSince: 99, wasTip: false, pile: null, f: 0 };
       window.__st = st;
       window.__run = (frames) => {
         for (let i = 0; i < frames; i++) {
           window.__step(); st.f++;
           const L = m.load || 0;
           st.since++; st.tSince++;
-          if (st.pouring) { if (L < 0.12 * cap) { st.pouring = false; st.peak = L; } }
-          else if (L > st.peak) st.peak = L;
-          if (!st.pouring && L > 0.12 * cap && L >= 0.97 * st.peak && st.since >= 20) { st.since = 0; const a = wp(mH); st.best = { img: pic(a, 240, 180, Math.max(2.5, 4 * a.ext)), fill: L / cap }; }
-          if (!st.pouring && st.peak > 0.12 * cap && L < 0.5 * st.peak) {
-            if (st.best) st.scoops.push({ img: st.best.img, fill: st.peak / cap, t: t / 1000 });
-            st.peak = 0; st.best = null; st.pouring = true;
+          // as loadcheck: the last moment it is carried before it pours (a load that spills on the way up as carried)
+          if (st.pouring) { if (L < 0.12 * cap) { st.pouring = false; st.held = 0; } }
+          if (!st.pouring && L > 0.12 * cap && st.since >= 20) { st.since = 0; st.held = L; const a = wp(mH); st.best = { img: pic(a, 240, 180, Math.max(2.5, 4 * a.ext)), fill: L / cap }; }
+          if (!st.pouring && st.held > 0.12 * cap && L < 0.5 * st.held) {
+            if (st.best) st.scoops.push({ img: st.best.img, fill: st.held / cap, t: t / 1000 });
+            st.held = 0; st.best = null; st.pouring = true;
           }
           const tl = T.load || 0, tip = (T.tilt || 0) > 0.05;
           if (!tip && tl > 0.2 * T.capacity && st.tSince >= 60) { st.tSince = 0; const a = wp(tH); st.tBest = { img: pic(a, 400, 300, 2.1 * a.ext), fill: tl / T.capacity }; }
