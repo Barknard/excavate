@@ -15,6 +15,12 @@
 //                                 buncher: trees, the rock breaker: rock) says yes or no for each cell as it is painted;
 //                                 bad[c] = 1 where it said no (paint.js draws those cells grey)
 //   splitBad()                    takes the no cells out into a region of their own (to fade), or null if none
+//   level(c), setLevel(c, L), topLevel()   how deep a cell digs or how high it builds, 1..LEVELS (row 41): the mouse
+//                                 wheel's level, and one more for each extra painted pass over cells that already had
+//                                 a dig (or build) order on them (input.js againLevel). lvl stays null while every cell
+//                                 is at 1. Merging keeps the higher level; paint.js draws each level a little darker.
+//   deepOf(cells, st)             how much deeper than usual those cells dig (world units): their highest level's
+//                                 depth, or the stroke's own st.deep for a region with no levels (machines' workArea)
 // Region.from(polygonOrRegion, size) turns an old outline polygon [{x, z}] into a Region.
 //   stroke                        how the brush went (paint.js fills it in), or null: { x, z } where the stroke began,
 //                                 base (the ground height there as the stroke began: the level a grading machine works
@@ -23,6 +29,9 @@
 // strokeOf(reg) the stroke of a region with a usable direction (the long axis when the brush barely moved), or null.
 // alongStroke(items, st)        sorts work items (spots or passes) to start at the stroke's start and go its way.
 export const CELL = 0.5;
+// each level past the first digs this much deeper than a painted job always did (the mouse wheel, input.js; input.js
+// still has its own DEEP_STEP of the same size until it imports this one)
+export const DEEP_STEP = 0.3;
 
 // The grid's middle in the world. In the sandbox it is (0, 0). In the Nature Preserve the sim window slides over the map
 // (simwindow.js), so a new Region is laid over the window as it is when the region is made (track(sand) points here at
@@ -52,6 +61,24 @@ export class Region {
     this.bad = null;                    // Uint8Array, 1 where the judge said no (made when first needed)
     this.nBad = 0;
     this.stroke = null;                 // how the brush went (see the notes at the top)
+    this.lvl = null;                    // Uint8Array of levels (row 41), null while every cell is at level 1
+  }
+
+  // ---- levels (row 41): how deep a cell digs or how high it builds, 1..5 ----
+  level(c) { return this.lvl && this.lvl[c] > 1 ? this.lvl[c] : 1; }
+  setLevel(c, L) {
+    if (L <= 1 && !this.lvl) return false;
+    if (!this.lvl) this.lvl = new Uint8Array(this.n * this.n);
+    if (this.lvl[c] === L) return false;
+    this.lvl[c] = L;
+    return true;
+  }
+  topLevel() { let t = 1; if (this.lvl) for (const c of this.list) if (this.lvl[c] > t) t = this.lvl[c]; return t; }
+  deepOf(cells, st) {
+    if (!this.lvl) return st && st.deep > 0 ? st.deep : 0;
+    let t = 1;
+    for (const c of cells || this.list) if (this.lvl[c] > t) t = this.lvl[c];
+    return (t - 1) * DEEP_STEP;
   }
 
   get count() { return this.list.length; }
@@ -123,23 +150,26 @@ export class Region {
   // every cell of another region (same grid) joins this one
   merge(o) {
     let added = 0;
+    let lv = false;
     for (const oc of o.list) {
       const c = this.mapCell(o, oc);
       if (c < 0) continue;
       const fresh = !this.on[c];
       if (this.add(c, o.on[oc] ? Math.max(o.want[oc], 0.001) : 1)) added++;
       if (fresh && o.cur[oc] > this.cur[c]) this.cur[c] = o.cur[oc];   // already showing: no blink
+      const L = o.level(oc);
+      if (L > this.level(c) && this.setLevel(c, L)) lv = true;   // painted again: the higher level (row 41)
     }
     this.finished = false;
     if (o.stroke) this.stroke = o.stroke;   // the newest stroke sets the passes
-    if (added) this.version++;
+    if (added || lv) this.version++;
     return added;
   }
   // this region laid over o's grid (itself when they already share one)
   inFrameOf(o) {
     if (this.same(o)) return this;
     const r = new Region(o.size, o.ox, o.oz);
-    for (const c of this.list) { const k = r.mapCell(this, c); if (k >= 0) { r.add(k, this.want[c]); r.cur[k] = this.cur[c]; } }
+    for (const c of this.list) { const k = r.mapCell(this, c); if (k >= 0) { r.add(k, this.want[c]); r.cur[k] = this.cur[c]; r.setLevel(k, this.level(c)); } }
     r.stroke = this.stroke;
     r.version++;
     return r;
@@ -147,7 +177,7 @@ export class Region {
   // the cells of this region that are not in `o`, as a new region
   minus(o) {
     const r = new Region(this.size, this.ox, this.oz);
-    for (const c of this.list) { const k = o.mapCell(this, c); if (k < 0 || !o.on[k]) r.add(c, this.want[c]); }
+    for (const c of this.list) { const k = o.mapCell(this, c); if (k < 0 || !o.on[k]) { r.add(c, this.want[c]); r.setLevel(c, this.level(c)); } }
     r.stroke = this.stroke;
     r.version++;
     return r;
@@ -285,11 +315,11 @@ export class Region {
     }
     out.version++;
     // this region again, with only the cells it keeps
-    const want = keep.map((c) => this.want[c]), cur = keep.map((c) => this.cur[c]);
+    const want = keep.map((c) => this.want[c]), cur = keep.map((c) => this.cur[c]), lvl = keep.map((c) => this.level(c));
     for (const c of this.list) { this.on[c] = 0; this.want[c] = 0; this.cur[c] = 0; }
     this.list = []; this.i0 = this.n; this.i1 = -1; this.j0 = this.n; this.j1 = -1;
-    this.judge = null; this.bad = null; this.nBad = 0;
-    keep.forEach((c, k) => { this.add(c, want[k]); this.cur[c] = cur[k]; });
+    this.judge = null; this.bad = null; this.nBad = 0; this.lvl = null;
+    keep.forEach((c, k) => { this.add(c, want[k]); this.cur[c] = cur[k]; this.setLevel(c, lvl[k]); });
     this.version++;
     return out;
   }
