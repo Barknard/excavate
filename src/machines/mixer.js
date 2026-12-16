@@ -425,16 +425,21 @@ export class MixerTruck extends TruckBase {
       }
       this.hoseOn = true;
       let amt = Math.min(J.per * dt / J.dwell, J.per - got);
-      if (!P.water && (s.mixing || this.load < amt)) {
-        // mix more: about two thirds of a drum, or what the rest of this set-up needs if that is less
-        let need = 0;
-        for (let q = s.i; q < path.length; q++) if (!J.done.has(path[q])) need += J.per - (J.got.get(path[q]) || 0);
-        const g = this.selfLoad(MIX_CAP * 0.7 * dt / 3, 3.4, A);
-        this.drumSpeed = 3; this.hoseOn = false;
-        s.dry = g > 1e-4 ? 0 : s.dry + dt;
-        if (s.dry > 3) { for (const q of path) if (!J.done.has(q)) J.skip.add(q); }   // nothing left round here to mix
-        if (this.load < Math.min(MIX_CAP * 0.7, need)) { s.mixing = true; return 0.85; }
-        s.mixing = false;
+      // Eddie: "one continuous boom pour": the drum mixes more from the sand round the truck (never from the shape)
+      // while the hose keeps pouring, so the pour only stops if the drum runs dry before it can catch up
+      if (!P.water) {
+        if (this.load < MIX_CAP * 0.5 || s.mixing) {
+          const g = this.selfLoad(MIX_CAP * 0.7 * dt / 3, 3.4, A);
+          s.dry = g > 1e-4 ? 0 : s.dry + dt;
+          if (s.dry > 3 && this.load < amt) { for (const q of path) if (!J.done.has(q)) J.skip.add(q); }   // nothing left round here to mix
+        }
+        if (s.mixing || this.load < amt) {
+          // run dry: wait for a cell's worth (or what the rest of this set-up needs, if less), then pour on
+          let need = 0;
+          for (let q = s.i; q < path.length; q++) if (!J.done.has(path[q])) need += J.per - (J.got.get(path[q]) || 0);
+          if (this.load < Math.min(J.per * 1.5, need)) { s.mixing = true; this.drumSpeed = 3; this.hoseOn = false; return 0.85; }
+          s.mixing = false;
+        }
         amt = Math.min(amt, this.load);
       }
       // the quarter of the cell this part goes on
