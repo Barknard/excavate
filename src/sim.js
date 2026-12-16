@@ -331,6 +331,23 @@ export class Sand {
     return (arr[k] * (1 - a) + arr[k + i1] * a) * (1 - b) + (arr[k + j1] * (1 - a) + arr[k + j1 + i1] * a) * b;
   }
 
+  // the ground (water: and the water on it) at world x, z as the window mesh draws it: the cell quad's two triangles
+  // (a b / c d split along b-c, terrain.js and windowterrain.js), not the bilinear sample. Grains, specks and anything
+  // sitting on the ground use it so they rest on what is drawn, not a little in it (row 67). Outside the box: the far
+  // ground, as sample.
+  drawnAt(x, z, water = false) {
+    const n = this.n, h = this.h, w = this.w;
+    if (this.far !== null && !this.inside(x, z)) return this.far.sample(h, x, z) + (water ? this.far.sample(w, x, z) : 0);
+    const hs = this.size / 2;
+    let fi = (x - this.ox + hs) / this.dx - 0.5, fj = (z - this.oz + hs) / this.dx - 0.5;
+    fi = fi < 0 ? 0 : fi > n - 1.001 ? n - 1.001 : fi;
+    fj = fj < 0 ? 0 : fj > n - 1.001 ? n - 1.001 : fj;
+    const i = fi | 0, j = fj | 0, fx = fi - i, fz = fj - j, a = j * n + i, b = a + 1, c = a + n, d = c + 1;
+    let ha = h[a], hb = h[b], hc = h[c], hd = h[d];
+    if (water) { if (w[a] > 0.004) ha += w[a]; if (w[b] > 0.004) hb += w[b]; if (w[c] > 0.004) hc += w[c]; if (w[d] > 0.004) hd += w[d]; }
+    return fx + fz <= 1 ? ha + (hb - ha) * fx + (hc - ha) * fz : hd + (hc - hd) * (1 - fx) + (hb - hd) * (1 - fz);
+  }
+
   // flat: a reset's fresh sand, raked nearly level (just a few soft ripples) instead of the first day's dunes
   fill(depth, seed = 1, flat = false) {
     // gentle, natural-looking surface: a few soft lumps, nothing that reads as a level

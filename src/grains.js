@@ -323,7 +323,7 @@ export class Grains {
             }
           }
         }
-        const g = caught ? -Infinity : s.heightAt(x, z);
+        const g = caught ? -Infinity : s.drawnAt(x, z);   // (row 67: the ground as drawn, so it lands on it, not in it)
         if (y - this.r[i] * 0.6 < g) {
           if (!this.bounced[i] && V[i3 + 1] < -2.4 && s.sample(s.w, x, z) < 0.02) {
             // one hop: it skips off the sand and loses most of its speed
@@ -345,7 +345,8 @@ export class Grains {
         const f = Math.max(0, 1 - 2.6 * dt);
         V[i3] *= f; V[i3 + 2] *= f;
         x = Math.max(-lim, Math.min(lim, x + V[i3] * dt)); z = Math.max(-lim, Math.min(lim, z + V[i3 + 2] * dt));
-        y = s.heightAt(x, z) + this.r[i] * 0.7;
+        // on the ground as drawn, lifted more on a slope so the lump sits on it rather than half in it (row 67)
+        y = s.drawnAt(x, z) + this.r[i] * 0.7 * Math.min(1.6, Math.sqrt(1 + gx * gx + gz * gz));
         const sp = Math.hypot(V[i3], V[i3 + 2]);
         this.ang[i] += sp / this.r[i] * dt;
         // rolling into water: it sinks
