@@ -3,9 +3,12 @@ import * as FD from '../fleetdetail.js';
 import { DIGGERS, recruit, greet, helpOrder, letGo, areasOf, sourceSpot, haulAwaySpots } from '../team.js';
 import { dropFor, sandSpots, showAuto, pileAxes, setUnloadSpot, unloadSpotOf } from '../teamup.js';
 import { TRUCK_COMMON, TruckBase, truckChassis, truckWheels } from './truckbase.js';
-import { BL, CB, CH, DK, RD, Ram, ST, TAU, Y, box, clamp, ease, lampMarker, tailMarkers, loadLook, marker, mats, pin, HEFT } from './kit.js';
+import { BL, CB, CH, DK, RD, Ram, ST, TAU, Y, box, clamp, ease, lampMarker, tailMarkers, marker, mats, pin, HEFT } from './kit.js';
 import { _w } from './machine.js';
 import { partLocal } from '../grains.js';
+import { LoadHeap } from '../loadheap.js';
+
+const _hp = { x: 0, h: 0 };
 
 // still free and waiting beside (or driving over to) the digger it picked
 const waiting = (t) => !t.parked && !t.job && !t.target && !t.orders.length && (t.state === 'ready' || t.state === 'driving');
@@ -267,9 +270,17 @@ export class DumpTruck extends TruckBase {
   }
 
   rigMore() {
-    this.bed = this.part('bed'); this.gate = this.part('gate'); this.loadMesh = this.part('loadMesh');
+    this.bed = this.part('bed'); this.gate = this.part('gate');
+    // row 78: the load is a heap of the sand that went in (loadheap.js), laid where each grain landed, so no two loads
+    // look alike; it stands in for the model's old mound (same name, so hulls and paint still pass it by)
+    const old = this.part('loadMesh');
+    this.heap = new LoadHeap({ w: 1.84, l: 2.48, nx: 16, nz: 20, cap: this.capacity, fullH: 0.42, wallH: 0.56, lip: 'z0' });
+    this.loadMesh = this.heap.mesh; this.loadMesh.name = 'loadMesh';
+    this.loadMesh.position.set(0, 0.08, 0.06);
+    old.parent.add(this.loadMesh); old.removeFromParent();
     this.bedRam = new Ram(this.model, 0.1, 0.5, CH);
     this._a = new THREE.Vector3(0, 0.5, 0.5); this._b = new THREE.Vector3();
+    this.spd0 = 0; this.ax = 0; this.az = 0;
     this.applyBed();
   }
   applyBed() {
@@ -279,24 +290,25 @@ export class DumpTruck extends TruckBase {
     const y0 = -0.02, z0 = 2.3;
     this._b.set(0, P[1] + y0 * Math.cos(th) - z0 * Math.sin(th), P[2] + y0 * Math.sin(th) + z0 * Math.cos(th));
     this.bedRam.set(this._a, this._b);
-    const f = this.load / this.capacity;
-    this.loadMesh.visible = f > 0.004;
-    // the heap in the bed: a low mound where the first grains land, spreading to the walls and rising as more come
-    if (this.loadMesh.visible) {
-      const sp = Math.min(1, Math.sqrt(f * 2.2));
-      this.loadMesh.scale.set(0.3 + 0.6 * sp, 0.05 + 0.78 * Math.pow(f, 0.8), 1.25 * (0.3 + 0.7 * sp));
-      this.loadMesh.material = loadLook(this.loadMat);
-    }
   }
-  // the heap in the bed stays roughly level as the truck tips over bumps, and wobbles a moment after a jolt
+  // the heap follows the load: what came in lies where it landed, what left went from the tailgate end; a hard stop, a
+  // quick start or a sharp turn leans it, and a full heap slops over the side as real grains
   sloshLoad(dt) {
-    const sl = this.sl || (this.sl = { x: 0, vx: 0, z: 0, vz: 0 });
-    const flat = this.tilt < 0.02 ? 1 : 0;
-    const tx = flat * clamp(-this.pitch * 0.45, -0.18, 0.18), tz = flat * clamp(-this.roll * 0.45, -0.18, 0.18);
-    const w2 = 120, c = 9;
-    sl.vx += (w2 * (tx - sl.x) - c * sl.vx) * dt; sl.x += sl.vx * dt;
-    sl.vz += (w2 * (tz - sl.z) - c * sl.vz) * dt; sl.z += sl.vz * dt;
-    this.loadMesh.rotation.x = sl.x; this.loadMesh.rotation.z = sl.z;
+    const H = this.heap;
+    if (dt > 0) {
+      const spd = this.v / dt, a = (spd - this.spd0) / dt, lat = spd * this.turn / dt;
+      this.spd0 = spd;
+      this.az += (clamp(a, -20, 20) - this.az) * 0.3; this.ax += (clamp(-lat, -12, 12) - this.ax) * 0.3;
+      const v = this.tilt < 0.02 ? H.slosh(this.ax, this.az) : 0;
+      if (v > 0) {
+        _w.set(H.sx, 0.08 + H.wallH, H.sz + 0.06); this.bed.localToWorld(_w);
+        const h = this.heading, fx = Math.sin(h), fz = Math.cos(h), out = H.sx > 0.8 ? 1 : H.sx < -0.8 ? -1 : 0;
+        const got = this.particles.grains.pourLoad(this, v, _w.x, _w.y, _w.z, fx * spd + fz * out * 0.6, 0.2, fz * spd - fx * out * 0.6, 0.12, null);
+        H.poured(got);
+      }
+    }
+    H.sync(this.load, this.loadMoist || 0, this.loadMat | 0, this.tilt);
+    H.draw();
   }
 
   // Tipping: the bed rises, the load slides out over the tailgate as a stream of real grains for as long as it takes
@@ -318,7 +330,10 @@ export class DumpTruck extends TruckBase {
     if (this.load <= 0 || this.tilt < 0.3 && boost < 2) return;
     const want = this.capacity * dt / 3.6 * boost * clamp((this.tilt - 0.25) / 0.5, 0.25, 1.3);
     const G = this.particles.grains, h = this.heading, fx = Math.sin(h), fz = Math.cos(h);
-    const lx = (Math.random() - 0.5) * 1.5, ly = 1.02 + Math.random() * 0.3 * Math.min(1, this.load / (this.capacity * 0.4));
+    // from the heap's tailgate end: where the sand still lies across it, as high as it stands (so each dump runs out its
+    // own way and lays its own heap on the ground)
+    const got = this.heap.pick(_hp);
+    const lx = got ? clamp(_hp.x, -0.8, 0.8) : (Math.random() - 0.5) * 1.5, ly = 1.02 + (got ? Math.min(0.4, _hp.h) : Math.random() * 0.3 * Math.min(1, this.load / (this.capacity * 0.4)));
     const T = this.local(lx, -2.12), sp = 0.7 + 0.9 * clamp(this.tilt, 0, 1);
     const out = G.pourLoad(this, want, T.x, this.root.position.y + ly, T.z, -fx * sp, -0.3, -fz * sp, 0.22, null);
     if (!out) return;
@@ -333,9 +348,10 @@ export class DumpTruck extends TruckBase {
     if (this.tilt > 0.05 || this.parked) return false;
     const v = partLocal(this, this.bed, x, y, z, frame);
     if (v.x < -0.92 || v.x > 0.92 || v.z < 0.06 || v.z > 2.54 || v.y > 1.2) return false;
-    const S = this.loadMesh.scale, on = this.loadMesh.visible;
-    const ex = on ? v.x / S.x : 9, ez = on ? (v.z - 1.3) / S.z : 9, q = 1 - ex * ex - ez * ez;
-    return v.y < 0.1 + (q > 0 ? S.y * Math.sqrt(q) : 0);
+    const top = this.heap.surfaceAt(v.x, v.z - 0.06);
+    if (v.y >= 0.1 + Math.max(0, top)) return false;
+    this.heap.hit(v.x, v.z - 0.06);   // (its sand lies where it landed)
+    return true;
   }
   takeGrain(vol, moist, mat) { return this.receive(vol, moist, mat >= 0 ? mat : this.loadMat); }
   dropLoad() { /* the load stays in the bed */ }

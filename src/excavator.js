@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { VehicleLights, lampAt } from './lights.js';
 import { tailMarkers } from './machines/kit.js';
+import { LoadHeap, shellFloor, stepBucket } from './loadheap.js';
 import { Ride, Heft, wade, trackSag, sagAt, SAG_N } from './ride.js';
 import { toon, addOutlineNormals, outlineMaterial, hazardTexture, grilleTexture, glassTexture } from './toon.js';
 import * as D from './detail.js';
@@ -53,6 +54,8 @@ const lerp = (a, b, t) => a + (b - a) * t;
 const wrapAngle = (a) => { while (a > Math.PI) a -= Math.PI * 2; while (a < -Math.PI) a += Math.PI * 2; return a; };
 const lerpAngle = (a, b, t) => a + wrapAngle(b - a) * t;
 const _m4 = new THREE.Matrix4();
+// the bucket's inside, as the heap sees it (row 78): the shell's inner face, bucket frame (z along, y up the back)
+const bkInY = shellFloor([[-0.08, 0.06], [0.03, 0.3], [0.25, 0.48], [0.52, 0.48], [0.74, 0.32], [0.86, 0.06], [0.9, -0.04]].map(([z, y]) => [0.42 + (z - 0.42) * 0.9, 0.18 + (y - 0.18) * 0.88]));
 const q0r = (m) => m.pose.r;
 
 // ---------- geometry helpers ----------
@@ -406,11 +409,12 @@ export class Excavator {
     bk.add(pin(0.045, 0.42), m.steel, 0, 0.32, -0.05);
     FD.excBucket(bk);
     bk.build(this.bucket);
-    // sand carried in the bucket
-    this.loadMesh = new THREE.Mesh(new THREE.SphereGeometry(0.34, 14, 10), m.sand);
-    this.loadMesh.position.set(0, 0.02, 0.42);
-    this.loadMesh.visible = false;
-    this.loadMesh.castShadow = true;
+    // sand carried in the bucket (row 78): a heap of what went in (loadheap.js), lying in the shell with its open side
+    // up (the heap's frame is the bucket's turned over: heap up = toward the bucket's mouth), sliding the way the bucket
+    // tips, so no two scoops look alike
+    this.heap = new LoadHeap({ w: 0.7, l: 0.88, nx: 10, nz: 12, cap: CAPACITY, fullH: 0.36, wallH: 0.06, lip: 'z1', floor: (x, z) => -bkInY(z - 0.03) });
+    this.loadMesh = this.heap.mesh; this.loadMesh.name = 'loadMesh';
+    this.loadMesh.rotation.z = Math.PI; this.loadMesh.position.set(0, 0, -0.03);
     this.bucket.add(this.loadMesh);
 
     // ----- hydraulic rams -----
@@ -992,9 +996,8 @@ export class Excavator {
     // light exhaust while working
     if (running && this.state !== 'waking' && Math.random() < dt * (1 + this.rpm * 5)) this.puff(1, 0.12 + this.rpm * 0.1);
 
-    // the load in the bucket grows from a small lump as the bite comes in (no jump to a full bucket)
-    this.loadMesh.visible = this.load > 0.15;
-    if (this.loadMesh.visible) { const s = Math.min(1, 0.15 + 0.88 * Math.sqrt(this.load / CAPACITY)); this.loadMesh.scale.set(s * 1.05, s * 0.55, s * 1.1); this.loadMesh.material = this.mats.looks[this.loadMat] || this.mats.sand; }
+    // the load in the bucket: the heap of what came in, where it came in, settling the way the bucket hangs
+    this.heapStep(dt);
     const busy = this.state !== 'asleep' || this.shake > 0 || (this.ride && !this.ride.settled());
     this.restful = !busy && this.lights <= 0 && !lit;
     return busy || lit;
@@ -1545,8 +1548,13 @@ export class Excavator {
   catchGrain(x, y, z, frame) {
     if (this.state !== 'digging' || this.phase > 4) return false;
     const v = partLocal(this, this.bucket, x, y, z, frame);
-    return Math.hypot(v.x * 0.75, v.y - LOAD_C.y, v.z - LOAD_C.z) < 0.45;
+    if (Math.hypot(v.x * 0.75, v.y - LOAD_C.y, v.z - LOAD_C.z) >= 0.45) return false;
+    this.heap.hit(-v.x, v.z + 0.03);   // (its sand lies where it came in)
+    return true;
   }
+  // the heap in the bucket (row 78): follows the load, slides the way the bucket hangs, and a quick swing or a jolt
+  // slops some over the edge as real grains
+  heapStep(dt) { stepBucket(this, this.heap, dt); }
   takeGrain(vol, moist, mat) {
     const a = Math.max(0, Math.min(vol, CAPACITY - this.load));
     if (a <= 0) return 0;
