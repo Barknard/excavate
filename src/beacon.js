@@ -36,6 +36,17 @@ import { addLamp, watchScene, LAMPS } from './lights.js';
 // 0.8 turns a second: each soft swell toward the viewer lasts half as long again as it did at 1.2 (Eddie: "make that
 // effect longer by 50%")
 const SPIN_HZ = 0.8;
+// row 84 (Eddie: "all the beacon lights for all the vehicles are in perfect unison ... i do not want that"): each
+// beacon's motor runs a little fast or slow (up to 6% either way, so 0.75 to 0.85 turns a second, still smooth and
+// slow) and starts at its own angle, like real beacons from different makers: they drift in and out of step. Its own
+// dice (not Math.random: the game's seeded dice stay as they were)
+let beaconSeed = 0x9e3779b9;
+function beaconDie() {
+  beaconSeed = (beaconSeed + 0x6d2b79f5) | 0;
+  let t = beaconSeed;
+  t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
 const TAU = Math.PI * 2;
 const BULB_Y = 0.118;
 // horizontal direction from the scene toward the camera; starts at the game's corner view (+x, +z) and follows the real
@@ -252,7 +263,8 @@ export class Beacon {
     // the game's fixed-dice tests see the same world)
     const tick = (Math.random() * 3) | 0;
     this.level = 0;
-    this.angle = Math.random() * TAU;
+    this.angle = (Math.random() + beaconDie()) % 1 * TAU;
+    this.spinHz = SPIN_HZ * (0.94 + 0.12 * beaconDie());   // (row 84: each its own speed)
     this.lit = true; // force the first update to settle the off look
     const g = this.group = new THREE.Group();
     g.scale.setScalar(scale);
@@ -325,7 +337,7 @@ export class Beacon {
     const seen = this.probe.look(dt);
     // the motor spins up and down with the power
     const spin = Math.min(1, L * 1.4);
-    this.angle = (this.angle + dt * TAU * SPIN_HZ * spin) % TAU;
+    this.angle = (this.angle + dt * TAU * this.spinHz * spin) % TAU;
     this.rotor.rotation.y = this.angle;
     const lx = Math.sin(this.angle), lz = Math.cos(this.angle);
     const ct = Math.cos(BEAM_TILT);
