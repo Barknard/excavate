@@ -27,7 +27,7 @@
 //     occ         optional footprint its light does not reach under: { obj, hx, hz, cx, cz } (lights.js addLamp)
 //   b.group                 Object3D to parent on a roof; origin at the base of the light
 //   b.update(dt, time, on)  on 0..1; returns true while the beacon is lit or fading
-//   new Probe(group, y)     the visibility probe alone: probe.look(dt) -> 0..1 how much is seen; probe.off()
+//   new Probe(group, y, tick) the visibility probe alone: probe.look(dt) -> 0..1 how much is seen; probe.off()
 // Also exported: mergeColored(list) (merge pieces carrying a per-piece colour into one vertex-coloured geometry).
 import * as THREE from 'three';
 import { toon, addOutlineNormals, outlineMaterial } from './toon.js';
@@ -195,12 +195,12 @@ void main() {
 
 // ---------- the visibility probe (see the top of this file) ----------
 export class Probe {
-  constructor(group, y) {
+  constructor(group, y, tick) {
     const s = shared();
     this.seen = 1;      // 0..1, eased: how much of the lamp the camera sees
     this.seenWant = 1;  // the latest answer from the GPU
     this.query = null; this.asking = false; this.waiting = false;
-    this.tick = (Math.random() * 3) | 0;   // its own frame count (a random start spreads the probes over frames)
+    this.tick = tick ?? ((Math.random() * 3) | 0);   // its own frame count (a random start spreads the probes over frames)
     this.mesh = new THREE.Mesh(s.probeGeo, s.probeMat);
     this.mesh.position.y = y;
     this.mesh.frustumCulled = false;
@@ -248,6 +248,9 @@ export class Beacon {
     const s = shared();
     this.drop = drop;
     this.scale = scale;
+    // (the probe's start is drawn before the reflector's angle, the order the dice were drawn in before lights.js, so
+    // the game's fixed-dice tests see the same world)
+    const tick = (Math.random() * 3) | 0;
     this.level = 0;
     this.angle = Math.random() * TAU;
     this.lit = true; // force the first update to settle the off look
@@ -288,7 +291,7 @@ export class Beacon {
     this.glow.renderOrder = 4;
     g.add(this.glow);
 
-    this.probe = new Probe(g, BULB_Y);
+    this.probe = new Probe(g, BULB_Y, tick);
 
     // the light it casts (lights.js): from the bulb, along the turning reflector, out to about twice its height
     this.lamp = addLamp({ obj: g, at: [0, BULB_Y, 0], dir: [0, 0, 1], color: 0xff8f2a, power: 1.6, kind: 'beacon',
@@ -371,6 +374,7 @@ export class LightBar {
   constructor({ dotTexture, width = 1.4, n = 8, occ = null } = {}) {
     const bs = barShared();
     this.n = n; this.width = width;
+    const tick = (Math.random() * 3) | 0;   // (drawn first, as a beacon's: see Beacon)
     this.level = 0; this.phase = Math.random(); this.lit = true;
     const g = this.group = new THREE.Group();
     const sw = width / n;
@@ -399,7 +403,7 @@ export class LightBar {
       g.add(sp);
       return sp;
     });
-    this.probe = new Probe(g, 0.06);   // the visibility probe, as the beacon's
+    this.probe = new Probe(g, 0.06, tick);   // the visibility probe, as the beacon's
     // the light it casts (lights.js): amber all round from the middle of the bar
     this.lamp = addLamp({ obj: g, at: [0, 0.06, 0], color: 0xff8f2a, power: 1.1, kind: 'bar', reach: 6.5, spill: 1, occ });
   }
