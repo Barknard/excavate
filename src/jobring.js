@@ -165,7 +165,7 @@ function fillHere(m, drops, ctx, area, trips) {
   if (area) avoid.push(area);
   const used = [], made = [];
   for (const d of drops) for (let k = 0; k < trips; k++) {
-    const s = sourceSpot(sand, fleet, d.x, d.z, { r0: 3.2, r1: 8, step: 0.75, avoid, keep: [m], shun: used });
+    const s = sourceSpot(sand, fleet, d.x, d.z, { r0: 3.2, r1: 8, step: 0.75, avoid, keep: [m], shun: used, reach: 26 });
     if (!s) continue;
     used.push(s);
     const [x, z] = m.clampXZ(s.x, s.z, 0.5);
