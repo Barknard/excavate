@@ -322,3 +322,10 @@ export function stepBucket(m, H, dt) {
   H.sync(m.load, m.loadMoist || 0, m.loadMat | 0);
   H.draw();
 }
+
+// a machine's own dice (row 78: each bite its own depth, reach, drag and fill), so the game's dice stay as they were
+export function dice(o) {
+  let s = o._dice || (Math.imul(++SEEDS, 0x2545f491) | 1);
+  s ^= s << 13; s ^= s >>> 17; s ^= s << 5; o._dice = s;
+  return (s >>> 0) / 4294967296;
+}
