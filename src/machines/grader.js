@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import * as FD from '../fleetdetail.js';
 import { LIM, Machine, _w } from './machine.js';
+import { backToLane, laneStep, sweepLanes } from '../lanework.js';
 import { BK, CB, DK, LR, ST, TAU, Y, YD, axle, box, cab, clamp, cyl, ease, lamp, lampMarker, tailLamps, lerp, marker, mats, precleaner, profile, rbox, stack, steerWheel, torus, tube, HEFT } from './kit.js';
 
 // ======================================================================================================================
@@ -119,13 +120,12 @@ export class MotorGrader extends Machine {
     if (start) {
       let dx = end.x - start.x, dz = end.z - start.z; const d = Math.hypot(dx, dz) || 1; dx /= d; dz /= d;
       const face = Math.atan2(dx, dz);
-      // the next pass the same way, starting back where this one began: back down the strip just graded to it
-      const back = this.backAlong(start, face, 0.5);
-      if (back) steps.push(back);
-      // come onto the start of the pass already lined up with it (boxed in there, it gives up lining up after a
-      // while and starts from where it got to: the pass itself steers back onto its line)
-      steps.push({ k: 'drive', x: start.x, z: start.z, face, tol: 0.5, goalT: { x: start.x, z: start.z } });
-      work.lane = { x: start.x, z: start.z, ux: dx, uz: dz, L: d };
+      // the next pass the same way, starting back where this one began: on a short pad a grader backs up the strip
+      // with the blade raised and shifts over to the next lane as it backs, rather than turning round (row 49,
+      // lanework.js laneBack). Otherwise it comes onto the start of the pass already lined up with it (boxed in there,
+      // it gives up lining up after a while and starts from where it got to: the pass steers back onto its line).
+      steps.push({ k: 'drive', x: start.x, z: start.z, face, tol: 0.5, goalT: { x: start.x, z: start.z }, lane: backToLane(this, start.x, start.z, face) });
+      work.pass = { x: start.x, z: start.z, ux: dx, uz: dz, L: d };
     }
     // swing the moldboard on its circle so the windrow it leaves goes out of the strip (a painted pass)
     if (p.to) steps.push(this.swingTo(this.windrowSide(p, end), 0.7));
@@ -163,7 +163,7 @@ export class MotorGrader extends Machine {
   // on a pass along a lane: steer for a point a little way ahead on the lane's line, not straight at its far end, so
   // it grades the strip it was meant to even when it started off the line or got nudged
   followLane(s) {
-    const L = s.lane;
+    const L = s.pass;
     if (!L) return;
     const pos = this.root.position;
     const a = (pos.x - L.x) * L.ux + (pos.z - L.z) * L.uz;
@@ -171,7 +171,10 @@ export class MotorGrader extends Machine {
     s.x = L.x + L.ux * t; s.z = L.z + L.uz * t;
   }
 
-  planArea(poly) { return this.planPasses(poly, GR_HW * 2 * Math.cos(GR_A) * 0.85, { ext0: 0.8, ext1: 0.8 }); }
+  // every pass the same way, backing up between them; a painted stroke's lanes one beside the next (lanework.js sweepLanes)
+  planArea(poly) { return sweepLanes(this.planPasses(poly, GR_HW * 2 * Math.cos(GR_A) * 0.85, { ext0: 0.8, ext1: 0.8, oneWay: true }), this.planStroke); }
+  // backing up the pad between passes (lanework.js laneStep); every other drive as usual
+  driveStep(dt, s) { return laneStep(this, dt, s, (d, q) => super.driveStep(d, q)); }
   // a painted stroke's pass that still stands above its level is graded again
   orderDone(T) { this.passAgain(T, GR_Z, 2, 0.2, 0.04); }
 
