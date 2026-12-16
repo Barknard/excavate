@@ -86,6 +86,7 @@ export class Mpm {
     // drawing: one chunky lump per point, one draw call
     const geo = new THREE.IcosahedronGeometry(1, 0);
     const mtl = new THREE.MeshToonMaterial({ color: 0xffffff, gradientMap: toonGradient() });
+    this.pushCap = PUSH_CAP; this.pv = PVOL / (sand.dx * sand.dx);
     this.mesh = new THREE.InstancedMesh(geo, mtl, N);
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.mesh.frustumCulled = false; this.mesh.castShadow = false; this.mesh.receiveShadow = false;
@@ -185,6 +186,18 @@ export class Mpm {
     return false;
   }
 
+  // (X, Y, Z) inside one of the driven machine's tools (its bucket's box, a point's width round it)
+  inTool(X, Y, Z) {
+    for (const t of this.tools) {
+      const w = t.w;
+      if (X < w[0] || X > w[3] || Y < w[1] || Y > w[4] || Z < w[2] || Z > w[5]) continue;
+      const I = t.I, b = t.b, e = DX;
+      const lx = I[0] * X + I[4] * Y + I[8] * Z + I[12], ly = I[1] * X + I[5] * Y + I[9] * Z + I[13], lz = I[2] * X + I[6] * Y + I[10] * Z + I[14];
+      if (lx > b[0] - e && lx < b[3] + e && ly > b[1] - e && ly < b[4] + e && lz > b[2] - e && lz < b[5] + e) return true;
+    }
+    return false;
+  }
+
   // the steel's speed at world point (X, Y, Z) into out, if the point is inside a tool's box (true); else false
   toolAt(X, Y, Z, out) {
     for (const t of this.tools) {
@@ -213,6 +226,7 @@ export class Mpm {
     if (!near) return -1;
     const s = this.sand, PV = PVOL / (s.dx * s.dx), rx = fz, rz = -fx;
     const sp = Math.min(4, adv / this.fdt), vx = fx * sp, vz = fz * sp;
+    const to = this.drv && this.drv.takeGrain ? this.drv : null;   // (a bucket takes what it pushes into it)
     this.owe += got; this.oweAge = 0;
     const o = this.oweP; o[0] = cx; o[1] = cz; o[2] = moist; o[3] = mat;
     while (this.owe >= PV && this.n < Math.min(PUSH_CAP + 40, this.cap)) {
@@ -220,7 +234,7 @@ export class Mpm {
       const x = cx + fx * a + rx * l, z = cz + fz * a + rz * l;
       if (!s.inside(x, z, 0.1)) break;
       const y = Math.max(cutY, s.heightAt(x, z)) + DX * (0.5 + Math.random() * 0.8);
-      this.add(x, y, z, vx, 0, vz, PV, moist, mat, null, 0);
+      this.add(x, y, z, vx, 0, vz, PV, moist, mat, to, 0);
       this.owe -= PV; this.pushed++;
     }
     // the heap: the highest point in the strip just ahead of the blade
@@ -479,7 +493,7 @@ export class Mpm {
       const ri = this.rc[p];
       if (ri >= 0) {
         const to = this.recv[ri];
-        if (to && this.age[p] > 0.08 && to.catchGrain && to.catchGrain(px, py, pz, this.frame)) {
+        if (to && this.age[p] > 0.08 && ((to.catchGrain && to.catchGrain(px, py, pz, this.frame)) || (to === this.drv && this.inTool(px, py, pz)))) {   // (the driven machine's bucket: its steel carries what it was thrown, so reaching the steel is caught)
           const took = to.takeGrain ? to.takeGrain(this.vol[p], this.moist[p], this.mat[p]) : 0;
           to.incoming = Math.max(0, (to.incoming || 0) - this.vol[p]);
           this.vol[p] -= took; this.rc[p] = -1;

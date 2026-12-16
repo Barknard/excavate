@@ -400,6 +400,26 @@ export class Grains {
     return v;
   }
 
+  // row 67, method 7 (?grains=mpm), the machine the child drives:
+  // share: how much of its bucket's bite is thrown up into the bucket as sand points (all of it, while there's room;
+  // otherwise `base`, as before). The points fly in, the bucket's steel carries them, and it takes them as its load.
+  share(to, base) { const M = this.mpm; return M && to && to.selected && M.n < M.pushCap ? 1 : base; }
+  // spill: what rolls off its blade's end (a grader's or plow's windrow) as points, moving (vx, vz) off the blade;
+  // returns the sand taken (0: not ours or no room, the caller lays it down as before)
+  spill(by, x, z, vol, moist, mat, vx, vz) {
+    const M = this.mpm, s = this.sand;
+    if (!M || !by || !by.selected || M.n >= M.pushCap || !(vol > 0) || !s.inside(x, z, 0.2)) {
+      if (by && by._spill && by._spill.v > 0 && s.inside(x, z)) { s.addMound(x, z, 0.3, by._spill.v, moist, mat); by._spill.v = 0; }   // (what it still held)
+      return 0;
+    }
+    const PV = M.pv, o = by._spill || (by._spill = { v: 0 });
+    (this.spillers || (this.spillers = new Set())).add(by);
+    o.v += vol;
+    while (o.v >= PV && M.n < M.pushCap + 20) { M.add(x + this.rnd(0.15), s.heightAt(x, z) + 0.12 + Math.random() * 0.1, z + this.rnd(0.15), vx + this.rnd(0.2), 0.4, vz + this.rnd(0.2), PV, moist, mat, null, 0); o.v -= PV; }
+    if (o.v > PV * 3) { s.addMound(x, z, 0.3, o.v - PV, moist, mat); o.v = PV; }   // (no room: the rest lies down)
+    return vol;
+  }
+
   chips(x, y, z, n, moist = 0.2, speed = 1.6, mat = -1) { this.fling(x, y, z, 0, moist, n, speed, 2.6, 0, 0, mat); }
 
   roll(x, z, dirx, dirz, moist = 0.2, mat = -1) {
@@ -411,6 +431,7 @@ export class Grains {
 
   clear() {
     if (this.mpm) this.mpm.clear();
+    if (this.spillers) { for (const o of this.spillers) o._spill.v = 0; this.spillers.clear(); }
     for (let i = 0; i <= this.hi; i++) if (this.st[i]) { this.release(i); this.vol[i] = 0; this.kill(i); }
     this.hi = -1; this.mesh.count = 0; this.sand.slideN = 0;
     this.mesh.instanceMatrix.needsUpdate = true;
@@ -418,6 +439,7 @@ export class Grains {
 
   inFlight() {
     let v = this.mpm ? this.mpm.inFlight() : 0;
+    if (this.spillers) for (const o of this.spillers) v += o._spill.v;
     for (let i = 0; i <= this.hi; i++) if (this.st[i] === FLY || this.st[i] === PILE) v += this.vol[i];
     return v;
   }
