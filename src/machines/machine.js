@@ -726,6 +726,12 @@ export class Machine {
       line = true;
     } else if (dist < tol) { s.arrived = true; return 0; }
     let lz = gx * fx + gz * fz, lx = gx * rx + gz * rz;
+    // a leg of a ground route is a point to pass, not a spot to park on: once it is beside or behind within a turn's
+    // reach the leg is done (no backing and filling to touch it); the next leg or the trip's own step takes over
+    if (s.leg && dist < R * 2 && (lz < 0.5 || 2 * Math.abs(lx) * R > 0.94 * (lx * lx + lz * lz))) { s.arrived = true; return 0; }
+    // the last metre after a planned route (or with none to be had): a driver stops near enough rather than shuffling
+    // to and fro to touch the spot. Each to-and-fro counts (s.shuffles); after the second, near enough is there.
+    if (!line && !s.must && (s.shuffles || 0) >= 2 && dist < Math.max(1.2, tol * 2.5)) { s.arrived = true; return 0; }
     // a backing leg whose goal is well in front (an earlier leg was cut short): just drive to it
     if (s.rev && lz > 1.0 && Math.abs(lx) < lz) s.rev = false;
     const dir = s.rev ? -1 : 1;
@@ -746,7 +752,9 @@ export class Machine {
       return this.moveBy(v * dir, v * clamp(2 * lx / Math.max(2.5, lx * lx + lz * lz), -0.5 / R, 0.5 / R), s);
     }
     const tight = inCircle || (az < 0 && dist < R * 2.2);
-    if (this.kt <= 0 && tight && dist > tol * 1.5) this.kt = 2.2;
+    // the planned route already driven (the planner did its best) and near: it would take backing and filling to touch it
+    if (this.kt <= 0 && tight && !line && !s.must && s.routeDone && dist < Math.max(2.5, tol * 2)) { s.arrived = true; return 0; }
+    if (this.kt <= 0 && tight && dist > tol * 1.5) { this.kt = 2.2; s.shuffles = (s.shuffles || 0) + 1; }
     if (this.kt > 0) {
       this.kt -= dt;
       if (az > 0.3 && Math.abs(ax) < az * 0.9 && !inCircle) this.kt = 0;
