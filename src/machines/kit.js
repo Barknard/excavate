@@ -348,7 +348,7 @@ export function tailMarkers(root, { x, y, z, w = 0.1, h = 0.07, rx = x, ry = y, 
   });
 }
 // the site pickup's full-width amber light bar (lights.js LightBar): its middle, on top of the rail it sits on
-export function lightBarMarker(root, [x, y, z], w = 1.4, n = 8) {
+export function lightBarMarker(root, [x, y, z], w = 1.4, n = 6) {
   const m = marker(root, 'lightBar', x, y, z);
   m.userData.w = w; m.userData.n = n;
   return m;
