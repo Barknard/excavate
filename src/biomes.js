@@ -83,7 +83,7 @@ const VALLEY = 2.6;   // the water's valleys reach up this far above the water, 
 // The river (makeRiver): its spring at the mountain's foot pours SPRING_Q (in the sim's own measure: cells x depth a
 // paced second; the sim pours this into the window, see sim.js stepSprings) into a little pool, and the water finds its
 // own way down from there.
-export const SPRING_Q = 50;   // (40 until Dec 15: Eddie asked for about 25% more flow)
+export const SPRING_Q = 100;   // (40 until Dec 15, then 50: Eddie asked for about 25% more flow; doubled Dec 16 so a dam fills in a minute or two)
 const SPRING = { r: 3.2, depth: 0.45, up: [1.3, 2.3] };   // the pool, and how high above the yard the spring may rise
 const RIVER_HW = [1.6, 2.3];  // the river's half width: narrow where it runs steep, wider where it is slow
 const RIVER_D = [0.18, 0.28];  // its depth in the middle: shallow where steep, deeper where slow
