@@ -27,6 +27,22 @@ const LOGT = {
   bed: [0, 1.1, -0.85],
 };
 export const _lp = new THREE.Vector3();
+// how far the crane's booms (slew, main boom angle a1, outer boom angle s) reach into the truck's own cab, in the
+// truck's frame: the cab is x 0.875 each way, y 0.57 to 1.93, z 1.025 to 2.075 (truckChassis), widened by a boom's half
+// thickness and its mirrors
+const CAB = { x: 1.0, y0: 0.5, y1: 2.04, z0: 0.92, z1: 2.18 };
+function cabCut(slew, a1, s) {
+  const sx = Math.sin(slew), cz = Math.cos(slew), y0 = LT.COLY + LT.PIVY;
+  let worst = 0;
+  for (let k = 1; k <= 16; k++) {
+    const t = k <= 8 ? k / 8 : (k - 8) / 8;
+    const h = k <= 8 ? LT.L1 * t * Math.cos(a1) : LT.L1 * Math.cos(a1) + LT.L2 * t * Math.cos(s);
+    const y = y0 + (k <= 8 ? LT.L1 * t * Math.sin(a1) : LT.L1 * Math.sin(a1) + LT.L2 * t * Math.sin(s));
+    const x = h * sx, z = LT.COLZ + h * cz;
+    if (Math.abs(x) < CAB.x && y > CAB.y0 && y < CAB.y1 && z > CAB.z0 && z < CAB.z1) worst = Math.max(worst, Math.min(CAB.y1 - y, CAB.x - Math.abs(x), z - CAB.z0));
+  }
+  return worst;
+}
 export class LogTruck extends TruckBase {
   static SPEC = LOGT;
   constructor(o) {
@@ -175,7 +191,15 @@ export class LogTruck extends TruckBase {
     const p = this.pose;
     if (!p || !this.kslew) return;
     this.kslew.rotation.y = p.slew;
-    const [a1, s] = solve2(p.r, p.y, LT.L1, LT.L2);
+    let [a1, s] = solve2(p.r, p.y, LT.L1, LT.L2);
+    // reaching low in front, the booms would cut through the truck's own cab (whose roof stands higher than the boom's
+    // foot): the main boom comes up until both booms clear the cab, and the outer boom aims down at the spot from there
+    if (Math.cos(p.slew) > -0.2 && cabCut(p.slew, a1, s) > 0) {
+      for (let b = a1 + 0.04; b < 1.45; b += 0.04) {
+        const s2 = Math.atan2(p.y - LT.L1 * Math.sin(b), p.r - LT.L1 * Math.cos(b));
+        if (cabCut(p.slew, b, s2) <= 0) { a1 = b; s = s2; break; }
+      }
+    }
     this.kboom.rotation.x = -a1;
     this.kjib.rotation.x = -(s - a1);
     this.kgrab.position.set(0, LT.PIVY + LT.L1 * Math.sin(a1) + LT.L2 * Math.sin(s), LT.L1 * Math.cos(a1) + LT.L2 * Math.cos(s));
@@ -210,7 +234,11 @@ export class LogTruck extends TruckBase {
   }
   reaches(x, y, z) {
     const p = this.polarOf(x, y, z);
-    return p.r > 1.0 && Math.hypot(p.r, p.y) < LT.L1 + LT.L2 - 0.08;
+    if (!(p.r > 1.0 && Math.hypot(p.r, p.y) < LT.L1 + LT.L2 - 0.08)) return false;
+    // a spot low in front that the booms could only reach through the cab counts as out of reach: it parks beside it
+    if (Math.cos(p.slew) <= -0.2) return true;
+    const [a1, s] = solve2(p.r, p.y, LT.L1, LT.L2);
+    return cabCut(p.slew, a1, s) <= 0;
   }
   // how high a thing's middle sits over its base
   midOf(t) { return Math.max(0.05, t.spec.h * 0.5); }
