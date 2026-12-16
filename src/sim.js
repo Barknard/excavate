@@ -28,7 +28,7 @@
 export const BLOCK = 16;
 
 // The kinds of ground and all their numbers live in materials.js (the one material table).
-import { GROUND, feelOf } from './materials.js';
+import { GROUND, feelOf, packEase } from './materials.js';
 import { GroundQuery } from './ground.js';
 export { GROUND };
 export const GROUND_LAYER = 0.004;  // this much of a new kind landed on a cell (all at once or bit by bit) covers it
@@ -45,6 +45,7 @@ const G_MP = Float32Array.from(GROUND, (g) => g.mPeak);
 const G_IMP = Float32Array.from(GROUND, (g) => 1 / g.mPeak);
 const G_IMQ = Float32Array.from(GROUND, (g) => 1 / (1 - g.mPeak));
 const G_SOAK = Float32Array.from(GROUND, (g) => g.soak);
+const G_MMAX = Float32Array.from(GROUND, (g) => g.mMax);   // row 71: the most water a kind takes in (clay stops short)
 const G_HOLD = Float32Array.from(GROUND, (g) => g.hold);
 const G_DRAIN = Float32Array.from(GROUND, (g) => g.drain);
 const G_DRY = Float32Array.from(GROUND, (g) => g.dryRate);
@@ -903,7 +904,7 @@ export class Sand {
       this.h[k] += d;
       if (d > 0) this.cover(k, this.mat[k], d); else if (d < 0) this.lose(k, -d);
       const p = pk[k];
-      if (p < tgt) pk[k] = p + (tgt - p) * rate + 0.5;
+      if (p < tgt) pk[k] = p + (tgt - p) * Math.min(1, rate * packEase(this.mat[k], this.m[k])) + 0.5;   // (row 71: damp packs best)
     }
     this.wakeCells(i0, j0, i1, j1);
   }
@@ -918,7 +919,8 @@ export class Sand {
     for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
       if ((i - ci) * (i - ci) + (j - cj) * (j - cj) > rc2) continue;
       const k = j * n + i, p = pk[k];
-      if (p < tgt) pk[k] = p + (tgt - p) * rate + 0.5;
+      // (row 71: damp sand and soil pack best under a wheel, dry sand hardly, soupy ground not at all)
+      if (p < tgt) pk[k] = p + (tgt - p) * Math.min(1, rate * packEase(this.mat[k], this.m[k])) + 0.5;
     }
     this.markDirtyCells(i0, j0, i1, j1);
   }
@@ -1455,11 +1457,12 @@ export class Sand {
           const mk = m[k], gk = mat[k];
           if (h[k] > 0.01) {
             const pf = 1 - pack[k] * packK;
-            if (mk < 1) {
-              const ps = G_PSI[gk], soak = Math.min(wk, dt * G_SOAK[gk] * pf * (1 - mk) * (1 - ps + ps * GA_K / (mk + GA_K)) * GA_N);
+            const mx = G_MMAX[gk];   // (row 71: clay drinks only to its limit; the rest stands on it, and it goes slick)
+            if (mk < mx) {
+              const ps = G_PSI[gk], soak = Math.min(wk, dt * G_SOAK[gk] * pf * (mx - mk) * (1 - ps + ps * GA_K / (mk + GA_K)) * GA_N);
               wk -= soak;
               this.soaked += soak;
-              m[k] = Math.min(1, mk + soak / G_HOLD[gk]);
+              m[k] = Math.min(mx, mk + soak / G_HOLD[gk]);
               soaked = true; soakSum += soak;
             }
             const dr = G_DRAIN[gk];
@@ -1882,12 +1885,12 @@ export class Sand {
         const g = mat[k], st = v * G_MST[g];
         const d = dry * G_DRY[g] * (st >= 1 ? 1 : st * st > DRY2_MIN ? st * st : DRY2_MIN);
         let nv = v > d ? v - d : 0;
-        if (sh) { const f = sh === 255 ? 1 : sh * SW; if (nv < f) nv = f; }
+        if (sh) { let f = sh === 255 ? 1 : sh * SW; if (f > G_MMAX[g]) f = G_MMAX[g]; if (nv < f) nv = f; }
         m[k] = nv;
       }
       // under a puddle it doesn't dry; it gets wet by drinking the puddle (stepWater), so clay under a pool stays
       // thirsty and the pool stays. The sea's bed is soaked through.
-      else if (sh === 255) m[k] = 1;
+      else if (sh === 255) m[k] = G_MMAX[mat[k]];
       total += m[k];
     }
     if (total > 0) {
@@ -1945,12 +1948,12 @@ export class Sand {
         if (wk <= 0) continue;
         wet++;
         const mk = m[k];
-        if (mk >= 1 || shore[k] === 255 || h[k] <= 0.01) continue;
-        const g = mat[k];
+        const g = mat[k], mx = G_MMAX[g];
+        if (mk >= mx || shore[k] === 255 || h[k] <= 0.01) continue;
         const ps = G_PSI[g];
-        let a = pdt * G_SOAK[g] * (1 - pack[k] * packK) * (1 - mk) * (1 - ps + ps * GA_K / (mk + GA_K)) * GA_N, nw = wk - a;
+        let a = pdt * G_SOAK[g] * (1 - pack[k] * packK) * (mx - mk) * (1 - ps + ps * GA_K / (mk + GA_K)) * GA_N, nw = wk - a;
         if (nw < 1e-4) { a = wk; nw = 0; wet--; }
-        w[k] = nw; m[k] = Math.min(1, mk + a / G_HOLD[g]); took += a;
+        w[k] = nw; m[k] = Math.min(mx, mk + a / G_HOLD[g]); took += a;
         if (nw <= 0.004 && wk > 0.004) edge = true;
       }
       if (took <= 0) continue;

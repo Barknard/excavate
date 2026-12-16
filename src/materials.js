@@ -3,6 +3,12 @@
 // all read their numbers from here. check.mjs makes sure every kind has every field before each push.
 //
 // The four kinds of ground. firm/grip are for the machines (see groundFeel); wetFirm/wetGrip when soaked.
+// Row 71, wet ground states (Eddie: soil turns to mud, sand gets dense when damp and soupy when soaked, clay soaks
+// slowly to a limit then turns slick): firmK and gripK are firm and grip dry, at its dampest (mPeak) and soaked
+// (feelOf runs between them); mMax: the most water it takes in (clay stops at its limit, so the rest stands on top
+// and it turns slick); wetName: what it is called soaked; packWet: how readily it packs under a wheel or roller, dry,
+// damp and soaked (damp sand and soil pack best, like the compaction test's best moisture; soupy ground won't pack).
+// wetFirm and wetGrip are the soaked ends of those, for older readers.
 // Angles are resting angles in degrees: dry, at the dampest (mPeak moisture), fully soaked, and under standing water.
 // Those are for packed, undisturbed ground (trench walls, rolled roads, sandcastles), which holds steep faces.
 // loose: [dry, dampest, soaked] for freshly dumped or poured stuff, the real angle of repose of a heap: dry sand
@@ -28,25 +34,29 @@
 //          more slowly (sand dries fast on top and stays damp under, clay stays tacky a long time)
 // grain: size of its loose grains; col: terrain colours dry, damp, soaked; gcol: the same for loose grains and loads.
 export const GROUND = [
-  { name: 'sand', firm: 0.35, grip: 0.7, wetFirm: 0.45, wetGrip: 0.75,
+  { name: 'sand', firm: 0.35, grip: 0.7, wetFirm: 0.22, wetGrip: 0.5,
+    firmK: [0.35, 0.6, 0.22], gripK: [0.7, 0.82, 0.5], mMax: 1, wetName: 'soupy', packWet: [0.35, 1.6, 0.2],
     angDry: 38, angDamp: 68, mPeak: 0.55, angSoaked: 68, angSlurry: 14, loose: [34, 44, 30],
     soak: 0.012, hold: 0.05, drain: 0.003, dryRate: 1, erode: 1, grain: 1,
     vc: 1, settle: 1, psi: 0.3, mStage: 0.25,
     coh: 2, chunk: 0.42, roll: 0, seep: 1, slump: 0.006, lump: 0.4,
     col: ['#efd59c', '#c29c62', '#a17c4a'], gcol: ['#e3c487', '#b48f58', '#94703f'] },
-  { name: 'soil', firm: 0.55, grip: 0.85, wetFirm: 0.45, wetGrip: 0.68,
+  { name: 'soil', firm: 0.55, grip: 0.85, wetFirm: 0.22, wetGrip: 0.38,
+    firmK: [0.55, 0.55, 0.22], gripK: [0.85, 0.75, 0.38], mMax: 1, wetName: 'mud', packWet: [0.6, 1.4, 0.3],
     angDry: 40, angDamp: 62, mPeak: 0.5, angSoaked: 55, angSlurry: 18, loose: [37, 45, 30],
     soak: 0.005, hold: 0.06, drain: 0.0008, dryRate: 0.55, erode: 0.75, grain: 1.05,
     vc: 1.6, settle: 0.3, psi: 0.6, mStage: 0.45,
     coh: 6, chunk: 0.5, roll: 0, seep: 0.3, slump: 0.025, lump: 1,
     col: ['#9a7150', '#76543a', '#5c412c'], gcol: ['#8c6546', '#6b4b33', '#533a27'] },
-  { name: 'gravel', firm: 0.85, grip: 0.8, wetFirm: 0.85, wetGrip: 0.8,
+  { name: 'gravel', firm: 0.85, grip: 0.8, wetFirm: 0.8, wetGrip: 0.75,
+    firmK: [0.85, 0.85, 0.8], gripK: [0.8, 0.8, 0.75], mMax: 1, wetName: 'soaked', packWet: [1, 1, 0.8],
     angDry: 39, angDamp: 40, mPeak: 0.5, angSoaked: 40, angSlurry: 35, loose: [37, 39, 37],
     soak: 0.04, hold: 0.025, drain: 0.045, dryRate: 3, erode: 0.12, grain: 1.35,
     vc: 3, settle: 1.5, psi: 0.1, mStage: 0.1,
     coh: 1.2, chunk: 0.42, roll: 0.38, seep: 3, slump: 0.003, lump: 0.5,
     col: ['#b3aea4', '#94908a', '#7d7a75'], gcol: ['#a7a298', '#8a867f', '#75716b'] },
-  { name: 'clay', firm: 0.6, grip: 0.9, wetFirm: 0.35, wetGrip: 0.45,
+  { name: 'clay', firm: 0.6, grip: 0.9, wetFirm: 0.32, wetGrip: 0.18,
+    firmK: [0.6, 0.55, 0.32], gripK: [0.9, 0.55, 0.18], mMax: 0.72, wetName: 'slick', packWet: [0.5, 1.2, 0.2],
     angDry: 44, angDamp: 77, mPeak: 0.5, angSoaked: 52, angSlurry: 30, loose: [40, 50, 28],
     soak: 0.0004, hold: 0.04, drain: 0, dryRate: 0.22, erode: 0.3, grain: 1.1,
     vc: 3, settle: 0.04, psi: 0.85, mStage: 0.6,
@@ -55,31 +65,36 @@ export const GROUND = [
   // The Nature Preserve's kinds (the sandbox never has them): snow, mud, grey rock, red rock and grass (a thin skin
   // on soil). Rock and red rock are what the mountain and the canyon are made of (Sand.rock holds their walls up);
   // broken loose they lie like coarse rubble.
-  { name: 'snow', firm: 0.45, grip: 0.55, wetFirm: 0.35, wetGrip: 0.45,
+  { name: 'snow', firm: 0.45, grip: 0.55, wetFirm: 0.3, wetGrip: 0.38,
+    firmK: [0.45, 0.42, 0.3], gripK: [0.55, 0.5, 0.38], mMax: 1, wetName: 'slush', packWet: [0.8, 1.2, 0.4],
     angDry: 40, angDamp: 58, mPeak: 0.5, angSoaked: 45, angSlurry: 18, loose: [36, 44, 32],
     soak: 0.01, hold: 0.06, drain: 0.003, dryRate: 0.3, erode: 0.6, grain: 0.95,
     vc: 1.3, settle: 0.8, psi: 0.4, mStage: 0.35,
     coh: 12, chunk: 0.7, roll: 0, seep: 0.3, slump: 0.03, lump: 1.1,
     col: ['#f3f7fb', '#e2eaf2', '#cfdbe8'], gcol: ['#eef3f8', '#dbe4ee', '#c6d3e2'] },
-  { name: 'mud', firm: 0.3, grip: 0.5, wetFirm: 0.22, wetGrip: 0.38,
+  { name: 'mud', firm: 0.3, grip: 0.5, wetFirm: 0.16, wetGrip: 0.3,
+    firmK: [0.3, 0.27, 0.16], gripK: [0.5, 0.45, 0.3], mMax: 1, wetName: 'mud', packWet: [0.5, 0.6, 0.2],
     angDry: 38, angDamp: 44, mPeak: 0.4, angSoaked: 32, angSlurry: 14, loose: [33, 38, 28],
     soak: 0.002, hold: 0.05, drain: 0, dryRate: 0.12, erode: 0.9, grain: 1,
     vc: 1.2, settle: 0.12, psi: 0.7, mStage: 0.55,
     coh: 3, chunk: 0.5, roll: 0, seep: 0.05, slump: 0.03, lump: 0.7,
     col: ['#8a6d4f', '#6b5038', '#563e2a'], gcol: ['#7f6347', '#624833', '#4e3826'] },
-  { name: 'rock', firm: 1, grip: 0.85, wetFirm: 1, wetGrip: 0.75,
+  { name: 'rock', firm: 1, grip: 0.85, wetFirm: 1, wetGrip: 0.65,
+    firmK: [1, 1, 1], gripK: [0.85, 0.8, 0.65], mMax: 1, wetName: 'soaked', packWet: [1, 1, 1],
     angDry: 50, angDamp: 52, mPeak: 0.5, angSoaked: 50, angSlurry: 40, loose: [40, 42, 40],
     soak: 0.003, hold: 0.01, drain: 0.003, dryRate: 3, erode: 0.004, grain: 1.6,
     vc: 20, settle: 10, psi: 0.2, mStage: 0.05,
     coh: 4, chunk: 0.5, roll: 0.3, seep: 0, slump: 0, lump: 0.7,
     col: ['#a29d94', '#8e8980', '#7c7870'], gcol: ['#99948a', '#86817a', '#76716a'] },
-  { name: 'red rock', firm: 1, grip: 0.85, wetFirm: 1, wetGrip: 0.75,
+  { name: 'red rock', firm: 1, grip: 0.85, wetFirm: 1, wetGrip: 0.65,
+    firmK: [1, 1, 1], gripK: [0.85, 0.8, 0.65], mMax: 1, wetName: 'soaked', packWet: [1, 1, 1],
     angDry: 50, angDamp: 52, mPeak: 0.5, angSoaked: 50, angSlurry: 40, loose: [40, 42, 40],
     soak: 0.003, hold: 0.01, drain: 0.003, dryRate: 3, erode: 0.004, grain: 1.5,
     vc: 20, settle: 10, psi: 0.2, mStage: 0.05,
     coh: 4, chunk: 0.5, roll: 0.3, seep: 0, slump: 0, lump: 0.7,
     col: ['#c8724a', '#b0603b', '#99512f'], gcol: ['#bd6a43', '#a65a37', '#8f4c2d'] },
-  { name: 'grass', firm: 0.6, grip: 0.9, wetFirm: 0.48, wetGrip: 0.7,
+  { name: 'grass', firm: 0.6, grip: 0.9, wetFirm: 0.38, wetGrip: 0.5,
+    firmK: [0.6, 0.6, 0.38], gripK: [0.9, 0.8, 0.5], mMax: 1, wetName: 'soaked', packWet: [0.6, 1.2, 0.4],
     angDry: 40, angDamp: 62, mPeak: 0.5, angSoaked: 55, angSlurry: 18, loose: [37, 45, 30],
     soak: 0.006, hold: 0.06, drain: 0.001, dryRate: 0.5, erode: 0.4, grain: 1.05,
     vc: 2, settle: 0.5, psi: 0.6, mStage: 0.45,
@@ -100,20 +115,29 @@ export const GROUND = [
 // (coh, chunk, roll, seep, slump and lump are the per-kind fields of that name above.)
 
 // every field a kind must have (check.mjs)
-export const MATERIAL_FIELDS = ['name', 'firm', 'grip', 'wetFirm', 'wetGrip', 'angDry', 'angDamp', 'mPeak', 'angSoaked', 'angSlurry',
+export const MATERIAL_FIELDS = ['name', 'firm', 'grip', 'wetFirm', 'wetGrip', 'firmK', 'gripK', 'mMax', 'wetName', 'packWet', 'angDry', 'angDamp', 'mPeak', 'angSoaked', 'angSlurry',
   'loose', 'soak', 'hold', 'drain', 'dryRate', 'erode', 'vc', 'settle', 'psi', 'mStage', 'grain', 'coh', 'chunk', 'roll', 'seep', 'slump', 'lump', 'col', 'gcol'];
 
-// How ground of kind g feels to a wheel or a track, for the machines (sim.js groundFeel) and route planning (ground.js):
-// out.firm (how little it gives under a load) and out.grip (how well a wheel or track holds), 0..1. wet: its moisture
-// (0 dry .. 1 soaked; standing water counts as 1). pack: 0 loose .. 255 rolled hard (128: undisturbed). Wet clay goes
-// soft and slippery, wet soil muddy, wet sand a little firmer, gravel stays the same; packed ground is a little firmer
-// and freshly dug ground a little softer. (Row 71 grows this into the wet ground states.)
+// How ground of kind g feels to a wheel or a track, for the machines (sim.js groundFeel, ride.js) and route planning
+// (ground.js): out.firm (how little it gives under a load) and out.grip (how well a wheel or track holds), 0..1, and
+// out.state, the wet ground state: 'dry', 'damp', or soaked by kind ('soupy' sand, 'mud' soil, 'slick' clay, 'slush'
+// snow, 'soaked' the rest; the mud kind is always 'mud'). wet: its moisture (0 dry .. 1 soaked; standing water counts
+// as 1); pack: 0 loose .. 255 rolled hard (128: undisturbed): packed ground is a little firmer, freshly dug ground a
+// little softer. Row 71: damp sand is firmer than dry and soaked sand soupy; soaked soil is mud; clay at its limit is
+// slick (see GROUND firmK, gripK).
 export function feelOf(g, wet, pack, out) {
   const G = GROUND[g] || GROUND[0];
-  const t = wet <= 0.3 ? 0 : wet >= 0.8 ? 1 : (wet - 0.3) / 0.5;
-  out.firm = G.firm + (G.wetFirm - G.firm) * t;
-  out.grip = G.grip + (G.wetGrip - G.grip) * t;
+  const u = wet >= G.mMax ? 1 : wet <= 0 ? 0 : wet / G.mMax, p = G.mPeak;
+  const F = G.firmK, R = G.gripK;
+  if (u <= p) { const t = u / p; out.firm = F[0] + (F[1] - F[0]) * t; out.grip = R[0] + (R[1] - R[0]) * t; }
+  else { const t = (u - p) / (1 - p); out.firm = F[1] + (F[2] - F[1]) * t; out.grip = R[1] + (R[2] - R[1]) * t; }
   if (pack !== undefined) out.firm = Math.min(1, Math.max(0, out.firm + 0.25 * (pack - 128) / 255));
+  out.state = g === 5 ? 'mud' : u >= 0.8 ? G.wetName : u > 0.3 ? 'damp' : 'dry';
   return out;
 }
-
+// how readily ground of kind g at moisture wet packs under a wheel or a roller (x the plain rate): row 71
+export function packEase(g, wet) {
+  const G = GROUND[g] || GROUND[0], P = G.packWet;
+  const u = wet >= G.mMax ? 1 : wet <= 0 ? 0 : wet / G.mMax, p = G.mPeak;
+  return u <= p ? P[0] + (P[1] - P[0]) * u / p : P[1] + (P[2] - P[1]) * (u - p) / (1 - p);
+}
