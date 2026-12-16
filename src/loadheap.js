@@ -56,7 +56,8 @@ export class LoadHeap {
     for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) this.fl[j * nx + i] = this.floorFn ? this.floorFn(this.cx(i), this.cz(j)) : 0;
     this.total = 0; this.hx = 0; this.hz = this.l / 2; this.hasHit = false;
     this.leanX = 0; this.leanZ = 0; this.sx = 0; this.sz = 0; this.owe = 0; this.gx0 = 0; this.gz0 = 0; this.gX = 0; this.gZ = 0;
-    this.dirty = true; this.rng = o.seed || (Math.imul(++SEEDS, 0x9e3779b1) | 1);   // (its own dice: the game's stay as they were)
+    this.pv = 1; this.pr = 2.3; this.idle = 99; this.px = 0; this.pz = this.l / 2; this.ox = 0; this.oz = 0;
+    this.dirty = true; this.rng = o.seed || ((Math.imul(++SEEDS, 0x85ebca6b) ^ (Math.random() * 4294967296)) | 1);   // (its own dice, each game its own)
     // the mesh: (nx+1) x (nz+1) corners
     const V = (nx + 1) * (nz + 1);
     const g = new THREE.BufferGeometry();
@@ -101,10 +102,10 @@ export class LoadHeap {
     const tn = 0.9 + this.rnd() * 0.2;
     // its kind's angle of repose for a fresh heap: dry, damp (steepest), soaked (slumps)
     const lo = g.loose || [34, 44, 30], ang = moist < 0.5 ? lo[0] + (lo[1] - lo[0]) * moist * 2 : lo[1] + (lo[2] - lo[1]) * Math.min(1, (moist - 0.5) * 2);
-    const tA = Math.tan(ang * Math.PI / 180);
+    const tA = Math.tan(ang * Math.PI / 180) * this.pv;
     // how far past that it holds before it gives (its cohesion: a dry sand bite keeps a soft hump, damp soil a lump)
     const cA = 0.012 * (g.coh || 2) * (0.5 + Math.min(1, moist) * 1.5);
-    const r = Math.max(this.dx, this.dz) * (1.6 + this.rnd() * 1.4);
+    const r = Math.max(this.dx, this.dz) * this.pr * (0.85 + this.rnd() * 0.3);
     const ci = (x + this.w / 2) / this.dx - 0.5, cj = z / this.dz - 0.5;
     const rc = Math.ceil(r / Math.min(this.dx, this.dz)) + 1;
     let sw = 0;
@@ -156,12 +157,32 @@ export class LoadHeap {
     if (this.owe > load) this.owe = load;
     const d = load - this.owe - this.total;
     if (d > 1e-4) {
-      let x = this.hx, z = this.hz;
-      if (!this.hasHit) { x = (this.rnd() - 0.5) * this.w * 0.5; z = this.l * (0.3 + this.rnd() * 0.4); }
+      // a new pour (a bite, a bucketful) after a pause: its own spread and angle (dry sand runs out flat one bucketful,
+      // stands in a tight peak the next), and where nothing says where it lands, its own spot that wanders a little
+      // while it runs in (not a fresh random spot each frame: those average out to one mound in the middle every time)
+      if (this.idle > 40 || this.total <= 1e-6) {
+        this.pv = 0.8 + this.rnd() * 0.4; this.pr = 1.4 + this.rnd() * 1.8;
+        this.px = (this.rnd() - 0.5) * this.w * 0.6; this.pz = this.l * (0.25 + this.rnd() * 0.5);
+        // (and it comes in to one side of where it is aimed: a bite catches more on one side, a bucketful tips
+        // off the high side of the bucket first)
+        this.ox = (this.rnd() - 0.5) * this.w * 0.12; this.oz = (this.rnd() - 0.5) * this.l * (this.l < 1.5 ? 0.35 : 0.2);   // (a bucket catches a bite far more unevenly)
+        // (not in a bucket with an open lip, a loader's: its bite comes in across the cutting edge, and its own dice,
+        // loaderbase.js, already vary each scoop)
+        if (this.wZ1 < 0.1 || this.wZ0 < 0.1) this.ox = this.oz = 0;
+      }
+      this.idle = 0;
+      let x = this.hx + this.ox, z = this.hz + this.oz;
+      if (!this.hasHit) {
+        this.px = Math.max(-this.w * 0.35, Math.min(this.w * 0.35, this.px + (this.rnd() - 0.5) * this.dx * 0.6));
+        this.pz = Math.max(this.l * 0.15, Math.min(this.l * 0.85, this.pz + (this.rnd() - 0.5) * this.dz * 0.6));
+        x = this.px; z = this.pz;
+      }
       // (a little scatter round the hit: grains don't all land on one spot)
-      this.add(d, x + (this.rnd() - 0.5) * this.dx * 2, z + (this.rnd() - 0.5) * this.dz * 2, moist, mat | 0);
+      x = Math.max(-this.w * 0.45, Math.min(this.w * 0.45, x + (this.rnd() - 0.5) * this.dx * 2));
+      z = Math.max(this.l * 0.05, Math.min(this.l * 0.95, z + (this.rnd() - 0.5) * this.dz * 2));
+      this.add(d, x, z, moist, mat | 0);
       this.hasHit = false;
-    } else if (d < -1e-4) this.take(-d);
+    } else { this.idle++; if (d < -1e-4) this.take(-d); }
     if (this.total <= 0) { this.mesh.visible = false; return; }
     const lz = this.lip === 'z0' ? -1 : 1;
     this.relax((tilt > 0.02 ? -lz * Math.tan(Math.min(tilt, 1.2)) : 0) + this.gZ, this.leanX + this.gX, this.leanZ);
