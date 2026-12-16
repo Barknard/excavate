@@ -159,11 +159,16 @@ function updateRing() {
 }
 
 // ---------------- selection box ----------------
-// Thick corner brackets around the selected machine, drawn on top of everything, in its own frame.
+// Thick corner brackets around the selected machine, in its own frame. Row 51 (Eddie: "fix the selection box so i
+// don't see the far corners through the vehicles"): the brackets are depth-tested like any solid thing, drawn after
+// everything solid (transparent, high render order), so a corner behind the machine's body, its bed or anything else
+// is hidden and only the corners in view show. They write no depth, so the dark rim and the light core never hide each
+// other; a small depth pull (polygonOffset) keeps the bottom corners from sinking into the sand they stand on.
 const selBox = new THREE.Group();
 selBox.matrixAutoUpdate = false; selBox.visible = false; selBox.renderOrder = 20;
-const selMats = [new THREE.MeshBasicMaterial({ color: 0x2a2118, transparent: true, depthTest: false, depthWrite: false, fog: false }),
-  new THREE.MeshBasicMaterial({ color: 0xfff3c4, transparent: true, depthTest: false, depthWrite: false, fog: false })];
+const selMat = (color) => new THREE.MeshBasicMaterial({ color, transparent: true, depthTest: true, depthWrite: false, fog: false,
+  polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -4 });
+const selMats = [selMat(0x2a2118), selMat(0xfff3c4)];
 let selFor = null, selT = 0;
 const selLocal = new THREE.Matrix4(), selQ = new THREE.Quaternion(), ONE = new THREE.Vector3(1, 1, 1);
 function bracketGeometry(hx, hy, hz, t) {
@@ -179,7 +184,7 @@ function bracketGeometry(hx, hy, hz, t) {
   };
   const L = Math.min(hx, hz) * 0.55, Ly = hy * 0.3;
   for (const sx of [-1, 1]) for (const sz of [-1, 1]) for (const top of [0, 1]) {
-    const x = sx * hx, z = sz * hz, y = top ? hy : 0, dy = top ? -Ly : Ly;
+    const x = sx * hx, z = sz * hz, y = top ? hy : 0.1, dy = top ? -Ly : Ly;   // the bottom ones sit on the ground, not in it
     bar(x, y, z, x - sx * L, y, z);
     bar(x, y, z, x, y, z - sz * L);
     bar(x, y, z, x, y + dy, z);
