@@ -13,6 +13,10 @@
 //   - tap the sand: a move. The machine just drives there (no digging, dumping or other job); a newer tap replaces the
 //     move at once: a move under way turns straight to the new spot, and no moves ever queue up (one waits at most,
 //     while the current part of a job finishes). The tower crane swings its hook over there.
+//   - tap a tree or a rock with the feller buncher or the rock breaker picked: it glows for a moment and the machine
+//     goes to work on it (cuts it down, or breaks it; a log with Stack lit: puts it on the deck). See workTap (row 40).
+//   - Every order given here (a move, a painted patch with its job and depth, a long drive, a tree or rock to work) goes
+//     into the grown-up's order log as a few words (orderlog.js logOrder, row 47).
 //   - drag: spray a fat stroke of orange marking paint; let go and the machine works exactly the painted patch
 //     (painting again while it works adds to the patch). This is the only way to give a machine a job: the one lit
 //     on its job ring (jobring.js: Dig, Fill, Dump or Load), or its own job for a machine with no ring. A tiny wobble
@@ -37,6 +41,7 @@ import { PAINT_R } from './region.js';
 import { DepthGauge, LEVELS } from './depthgauge.js';
 import { assist } from './teamup.js';   // crew hook: right click / long press on another machine = assist (see assistPick)
 import { playlog } from './playlog.js';
+import { logOrder } from './orderlog.js';   // (row 47) each order given here goes into the grown-up's order log
 
 // hand tool sizes (world units of radius). The default is L: a big shovel.
 export const BRUSHES = { S: 0.3, M: 0.5, L: 0.8, XL: 1.3 };
@@ -76,6 +81,14 @@ const TOSS_ANY = { e: 0.25, mu: 0.7, roll: false, arm: 0.9 };
 // the mouse wheel's depth: each level past the first digs this much deeper than a painted job always did
 export const DEEP_STEP = 0.3;
 const WHEEL_NOTCH = 50;    // wheel travel (pixels) for one level
+// a tap on something a machine works (workTap, row 40): how far round the tap to look, and how near on screen (pixels)
+// the finger has to be to the thing, from its foot to its top
+const WORK_LOOK = 5, WORK_PX = 34;
+// the order log's few words for each job (orderlog.js): a painted patch, by the job lit on the ring or the machine's own
+const JOB_WORDS = { dig: 'dig here', load: 'load up here', fill: 'fill in here', dump: 'dump here', drop: 'unload spot here',
+  fell: 'cut the trees here', stack: 'stack the logs here', push: 'push here', grade: 'grade here', roll: 'roll here',
+  spray: 'wet here', scoop: 'scoop here', break: 'break the rock here', plow: 'plow here', logs: 'fetch the logs here',
+  haul: 'haul from here', carry: 'carry from here', survey: 'look over here' };
 // what a painted patch does with each job on the job ring (jobring.js): digs ground away or builds it up
 const DIG_JOBS = new Set(['dig', 'load']), BUILD_JOBS = new Set(['fill', 'dump']);
 // machines with no job ring whose painted patch digs (a blade or plow cuts down to a level)
@@ -259,7 +272,11 @@ export class Input {
   }
   // the selected machine's order for a tap: a move, it just drives there (no digging, dumping or other job). Only a
   // painted patch gives it a job (areaOrder: the one lit on its job ring, or its own job without a ring).
-  tapOrder(m, w) { if (this.dropLit(m)) return this.jobs.tap(m, w); return m.goTo ? m.goTo(w) : m.command(w); }
+  tapOrder(m, w) {
+    const drop = this.dropLit(m), ok = drop ? this.jobs.tap(m, w) : m.goTo ? m.goTo(w) : m.command(w);
+    if (ok) logOrder(m, drop ? 'unload spot here' : m.kind === 'crane' ? 'swing over here' : 'drive here');
+    return ok;
+  }
   // the Drop spot flag is lit on its ring (jobring.js): the next tap plants the team's unload flag there, near or far
   dropLit(m) { return !!(m && this.jobs && this.jobs.job && this.jobs.job(m) === 'drop'); }
   // a machine that can only work some ground (the feller buncher: trees and logs; the rock breaker: rock) judges each
@@ -480,7 +497,9 @@ export class Input {
     // toys hop, crabs hide, the gull flies off and the worker waves when tapped
     // (not with the crane picked: then a tap on a toy, rock or stick is for the hook)
     const craneTap = p.mode === 'machine' && this.machine && this.machine.kind === 'crane';
-    const poked = quick && p.cur && this.hooks.poke && !craneTap ? this.hooks.poke(p.cur) : false;
+    // (row 40) nor on a rock or a log the picked rock breaker or feller is about to work (workTap)
+    const workPick = quick && p.cur && p.mode === 'machine' && !!this.pickWork(this.machine, p.cur, p.x, p.y);
+    const poked = quick && p.cur && this.hooks.poke && !craneTap && !workPick ? this.hooks.poke(p.cur) : false;
     if (p.mode === 'machine') { this.machineUp(p, quick); return; }
     if (p.mode === 'shovel') {
       // what this press dug (a tap's scoop, a drag's trench) stays on the shovel, and so does a load dragged along;
@@ -564,7 +583,8 @@ export class Input {
         // the preserve: paint far from the machine (or beyond the window) sends it driving there first, and the
         // painted patch becomes its job when it arrives
         const go = () => this.areaOrder(m, s.region);
-        if ((!this.dropLit(m) && this.hooks.areaTrip && this.hooks.areaTrip(m, s.region, go)) || go()) { this.audio.tock(); this.hooks.commanded(m); return; }
+        const far = !!(!this.dropLit(m) && this.hooks.areaTrip && this.hooks.areaTrip(m, s.region, go));
+        if (far || go()) { this.audio.tock(); this.hooks.commanded(m); this.logArea(m, far); return; }
         P.drop(s.region);
         this.nope(m);   // a patch it could not take: no job, and no drive either
         return;
@@ -572,6 +592,7 @@ export class Input {
       P.drop(s.region);
       // a tiny stroke (a wobbly tap): a move to where the finger lifted
       const e = s.pts[s.pts.length - 1], w = new THREE.Vector3(e.x, this.sand.heightAt(e.x, e.z), e.z);
+      if (this.workTap(m, w, p.x, p.y)) return;   // (row 40) on a tree or a rock: work it
       this.particles.tapPuff(w);
       if (this.tapOrder(m, w)) this.hooks.commanded(m);
       return;
@@ -580,20 +601,22 @@ export class Input {
     // (hook what lies there, or set down what it holds); a plain tap only swings the hook over
     if (m.kind === 'crane' && p.moved && p.cur) {
       this.particles.tapPuff(p.cur);
-      if (m.command(p.cur)) { this.audio.tock(); this.hooks.commanded(m); }
+      if (m.command(p.cur)) { this.audio.tock(); this.hooks.commanded(m); logOrder(m, 'hook or set down here'); }
       return;
     }
     if (!p.cur) {
       // the Nature Preserve: a tap beyond the sim window (or on the whole map) sends the machine on a long drive there
       if (quick && this.hooks.trip && !this.dropLit(m)) {
         const w = this.worldAt(p.x, p.y);
-        if (w && this.hooks.trip(m, w)) { this.particles.tapPuff(w); this.audio.tock(); this.hooks.commanded(m); return; }
+        if (w && this.onMap(w) && this.workTap(m, w, p.x, p.y)) return;   // (row 40) a tree or a rock out there
+        if (w && this.hooks.trip(m, w)) { this.particles.tapPuff(w); this.audio.tock(); this.hooks.commanded(m); logOrder(m, 'long drive there'); return; }
       }
       if (quick) this.tapScenery(p.x, p.y);
       return;
     }
+    if (this.workTap(m, p.cur, p.x, p.y)) return;   // (row 40) a tap on a tree or a rock: the machine works it
     this.particles.tapPuff(p.cur);
-    if (this.hooks.trip && !this.dropLit(m) && this.hooks.trip(m, p.cur)) { this.audio.tock(); this.hooks.commanded(m); return; }   // far from it: a long drive
+    if (this.hooks.trip && !this.dropLit(m) && this.hooks.trip(m, p.cur)) { this.audio.tock(); this.hooks.commanded(m); logOrder(m, 'long drive there'); return; }   // far from it: a long drive
     if (this.tapOrder(m, p.cur)) this.hooks.commanded(m);
   }
 
@@ -659,6 +682,50 @@ export class Input {
     this.pourLevel = 1;
     this.chunk(0.1);
     this.hooks.wake();
+  }
+
+  // ---------- (row 40) a tap on a tree or a rock ----------
+  // With a machine picked that works things (tapTargets: the feller buncher's trees and logs, the rock breaker's rocks),
+  // a tap on one of them (on screen: from its foot to its top, so a tap on a tree's crown counts) lights it up for a
+  // moment (paint.js glow, when it has one) and the machine drives there and starts on it. False: nothing it works
+  // there (a move, as always). Far away on the preserve, it drives there first (areaTrip) and starts on arrival.
+  workTap(m, w, px, py) {
+    const best = this.pickWork(m, w, px, py);
+    if (!best) return false;
+    const P = this.marker && this.marker.paint, go = () => m.workOn(best);
+    const far = !!(P && P.spot && this.hooks.areaTrip && this.hooks.areaTrip(m, P.spot(best.x, best.z, 0.6), go));
+    if (!far && !go()) return false;
+    if (P && P.glow) P.glow(best);
+    this.audio.tock(); this.hooks.commanded(m); this.hooks.wake();
+    playlog.event('work-tap', { m: m.kind, what: best.tree ? 'tree' : best.log ? 'log' : 'rock', far });
+    logOrder(m, (best.tree ? 'cut this tree' : best.log ? 'stack this log' : 'break this rock') + (far ? ' (driving there)' : ''));
+    return true;
+  }
+  // the order log's line for a painted patch: its job, and how deep or high when set past the first level
+  logArea(m, far) {
+    const job = this.jobs && this.jobs.job ? this.jobs.job(m) : null, kind = this.levelKind(m);
+    let words = JOB_WORDS[job || m.action] || ((job || m.action || 'work') + ' here');
+    const L = kind ? this.levelOf(m, kind) : 1;
+    if (L > 1) words += kind === 'dig' ? `, ${L} deep` : `, ${L} high`;
+    if (far) words += ' (driving there)';
+    logOrder(m, words);
+  }
+  // what a tap at screen (px, py), on the ground at w, would give m to work, or null
+  pickWork(m, w, px, py) {
+    if (!m || !w || typeof m.tapTargets !== 'function' || typeof m.workOn !== 'function' || this.dropLit(m) || m.parked) return null;
+    const job = this.jobs && this.jobs.job ? this.jobs.job(m) : undefined;
+    const list = m.tapTargets(w.x, w.z, WORK_LOOK, job);
+    if (!list || !list.length) return null;
+    const V = this.v4 || (this.v4 = new THREE.Vector3());
+    const ppu = this.hooks.pixelsPerUnit ? this.hooks.pixelsPerUnit() : 0;
+    let best = null, bd = Infinity;
+    for (const t of list) {
+      const [ax, ay] = this.screenOf(V.set(t.x, t.y, t.z)), [bx, by] = this.screenOf(V.set(t.x, t.y + t.h, t.z));
+      const vx = bx - ax, vy = by - ay, L = vx * vx + vy * vy || 1, u = Math.max(0, Math.min(1, ((px - ax) * vx + (py - ay) * vy) / L));
+      const d = Math.hypot(ax + vx * u - px, ay + vy * u - py), reach = Math.max(WORK_PX, ppu * t.r * 0.9);
+      if (d < reach && d < bd) { bd = d; best = t; }
+    }
+    return best;
   }
 
   // ---------- the hand: picks things up and sets them down ----------

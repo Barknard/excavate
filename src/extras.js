@@ -707,8 +707,9 @@ export class Extras {
       if (R.left > 0) { R.left -= dt; if (R.left <= 0) R.next = this.play + rnd(200, 330); }
       else if (this.play > R.next && day.sessionLength - day.elapsed > 100) R.left = rnd(40, 60);
     } else R.left = Math.min(R.left, 0);
-    const want = R.left > 0 ? 1 : 0;
-    R.level = clamp(R.level + (want ? dt / 7 : -dt / 6), 0, 1);
+    // water hook (weather.js): R.want is how hard it rains where the camera looks (the clouds overhead), eased toward
+    const want = R.want != null ? R.want : R.left > 0 ? 1 : 0;
+    R.level = clamp(R.level + clamp(want - R.level, -dt / 6, dt / 7), 0, 1);
     this.audio.setRain && this.audio.setRain(R.level);
     const L = R.level;
     R.drops.visible = L > 0.01;
@@ -724,20 +725,23 @@ export class Extras {
       day.bg.lerp(_grey, 0.5 * L);
       day.tint.lerp(_rainTint, 0.35 * L);
     }
-    // the sand gets wet, one band of rows a frame (the same way the sand dries)
-    const n = s.n, B = 16, nb = Math.ceil(n / B), bj = R.band = (R.band + 1) % nb;
-    const el = dt * nb, add = 0.018 * L * el, cap = 0.82;
-    const m = s.m;
-    for (let k = bj * B * n, ke = Math.min(n, (bj + 1) * B) * n; k < ke; k++) if (m[k] < cap) m[k] = Math.min(cap, m[k] + add);
-    if (bj === 0) R.visit = (R.visit || 0) + 1;
-    if (R.visit % 2 === 0) for (let bi = 0; bi < nb; bi++) s.dirty[bj * nb + bi] = 1;   // redraw the band (every other pass)
+    // the sand gets wet, one band of rows a frame (the same way the sand dries). water hook: not with the weather
+    // (s.rainSim), whose rain wets the ground for real where it falls (sim.js rainBand)
+    if (!s.rainSim) {
+      const n = s.n, B = 16, nb = Math.ceil(n / B), bj = R.band = (R.band + 1) % nb;
+      const el = dt * nb, add = 0.018 * L * el, cap = 0.82;
+      const m = s.m;
+      for (let k = bj * B * n, ke = Math.min(n, (bj + 1) * B) * n; k < ke; k++) if (m[k] < cap) m[k] = Math.min(cap, m[k] + add);
+      if (bj === 0) R.visit = (R.visit || 0) + 1;
+      if (R.visit % 2 === 0) for (let bi = 0; bi < nb; bi++) s.dirty[bj * nb + bi] = 1;   // redraw the band (every other pass)
+    }
     // drops ring the puddles that are already there
     if ((R.ripT -= dt) < 0) {
       R.ripT = 0.12 / L;
       for (let k = 0; k < 4; k++) {
         const x = v.x + rnd(-v.r, v.r), z = v.z + rnd(-v.r, v.r);
-        // weather hook: just the ring (sand.pours), no water added, so the drops never wake the water sim (weather.js
-        // fills the puddles at rest; with puddles everywhere after a shower, waking them cost about a millisecond a frame)
+        // weather hook: just the ring (sand.pours), no water added, so the drops never wake the water sim (the rain's
+        // water itself falls in sim.js rainBand; waking every puddle it rings cost about a millisecond a frame)
         if (s.inside(x, z, 0.5) && s.sample(s.w, x, z) > 0.012) { if (s.pours.length < 24) s.pours.push(x, z, 0.12); break; }
       }
     }
