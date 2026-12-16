@@ -66,3 +66,23 @@ export function atFloor(o, sand, x, z) {
   }
   return n > 0 && g / n <= fl / n + 0.04;
 }
+
+// Where each bucketful is let go over a truck's bed (row 78): an operator spreads a load front to back and a little
+// side to side, not every bucket on the middle of the bed, so the heap in the bed comes out its own shape each time.
+// newBedSpot(o) draws this bucketful's spot (once a bucketful, from the machine's own dice); bedSpot(o, truck, out) is
+// that spot in the world over truck's bed (along: up to 0.7 m fore and aft, across: up to 0.3 m, scaled by k).
+export function newBedSpot(o, k = 1) {
+  const d = o.biteDice || (o.biteDice = biteDice());
+  const s = o.bedOff || (o.bedOff = { a: 0, c: 0 });
+  s.a = (d() * 2 - 1) * 0.7 * k; s.c = (d() * 2 - 1) * 0.3 * k;
+  return s;
+}
+export function bedSpot(o, truck, out, across = true) {
+  const B = truck.bedWorld(), s = o.bedOff, h = truck.heading || 0;
+  out.x = B.x; out.y = B.y; out.z = B.z;
+  if (s) {
+    const fx = Math.sin(h), fz = Math.cos(h), c = across ? s.c : 0;
+    out.x += fx * s.a + fz * c; out.z += fz * s.a - fx * c;
+  }
+  return out;
+}

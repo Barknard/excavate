@@ -17,7 +17,7 @@ import { edgePoints, holdArm, ownBox } from './armclip.js';
 import { partLocal } from './grains.js';
 import { groundLift } from './tooldepth.js';
 import { setUnloadSpot, unloadSpotOf } from './teamup.js';
-import { biteShape, cutFloor, atFloor } from './bite.js';
+import { biteShape, cutFloor, atFloor, newBedSpot, bedSpot } from './bite.js';
 import { aroundFixed, clearOfFixed } from './crane.js';
 import { feet, settle, settled, takenBy, overlapAt, blocked, traffic, bump, backOff, sideStep, clearOf, askAside, takeGiveWay, passGiveWay, standoff, moved as movedNow } from './contact.js';
 
@@ -1294,6 +1294,7 @@ export class Excavator {
     this.groundSide = sides[0];
     // a dump truck waiting within reach gets the sand (the foreman's order: the fuller truck first, so it fills and goes);
     // else, with a truck of its team on its way, it digs and holds the full bucket up until the truck is beside it
+    newBedSpot(this);   // (row 78: where over a truck's bed this bucketful is let go)
     this.dump = this.truckInReach() || this.groundDump();
     this.plan = { swing: pol.swing, r: Math.max(2.0, Math.min(4.6, pol.r)), g: gT };
     // row 78: this bite's own cut (how deep, how long a drag, how steep in, how far it curls, how full), from the ground
@@ -1497,7 +1498,10 @@ export class Excavator {
   // where to swing to tip into hauler o, if its bed is in reach
   reachOf(o) {
     const bp = this.toLowerPolar(o.bedWorld());
-    return bp.r > 2.2 && bp.r < 4.5 ? { sw: bp.swing, r: bp.r, truck: o } : null;
+    if (!(bp.r > 2.2 && bp.r < 4.5)) return null;
+    // let go over this bucketful's own spot on the bed (row 78), the reach kept where the arm tips into the bed
+    const q = this.toLowerPolar(bedSpot(this, o, this._bs || (this._bs = new THREE.Vector3())));
+    return { sw: q.swing, r: Math.max(2.2, Math.min(4.5, q.r)), truck: o };
   }
   // how far the nearest dump truck of its team with room for a load is (Infinity: none)
   teamTruckDist() {
@@ -1553,8 +1557,12 @@ export class Excavator {
     return true;
   }
   // the heap in the bucket (row 78): follows the load, slides the way the bucket hangs, and a quick swing or a jolt
-  // slops some over the edge as real grains
-  heapStep(dt) { stepBucket(this, this.heap, dt); }
+  // slops some over the edge as real grains (not while the teeth are in the ground or the bucket comes up out of it:
+  // the drag, the curl and a steady lift are not a jolt, and a curled bucket holds its load)
+  heapStep(dt) {
+    if (this.state === 'digging' && this.phase >= 1 && this.phase <= 3) this.heap.vOk = 0;
+    stepBucket(this, this.heap, dt);
+  }
   takeGrain(vol, moist, mat) {
     const a = Math.max(0, Math.min(vol, CAPACITY - this.load));
     if (a <= 0) return 0;
