@@ -27,6 +27,7 @@
 import { jolt } from './ride.js';
 
 export const GAP = 0.06;          // the gap a driving machine keeps from everything
+const GRAZE = 0.1;               // any move may press this much (summed, gap included): settle slides it off
 const TURN_TOL = 0.12;            // turning on the spot may press this much deeper (summed, gap included)
 const ASIDE_TOL = 0.3;            // moving aside for the machine that asked may graze it this much (summed, gap included)
 const LOW = 1.2;                  // a bucket lower than this (above the machine's base) sweeps the ground
@@ -35,6 +36,10 @@ const PUSH_MIN = 0.012;           // overlaps smaller than this are left alone (
 const PUSH_MAX = 0.09;            // the most a body is pushed in one frame (soft, not a snap)
 const YIELD_BACK = 1.1;           // a machine that has waited this long and is still in the way pulls aside
 const YIELD_MAX = 6;              // waiting for a crossing machine ends after this long
+const CORNER = 0.35;           // the circles at a box's corners for the route planner (body())
+const HEAD_LOW = 2.3;             // a felling head whose pin is lower than this (above the machine's base) is in the way
+const HEAD_R = 0.55;              // and this wide round its pin
+const HEAD_REACH = 4.4;           // the furthest a felling head reaches from the feller's middle
 
 // bodies, fitted to the models (see the head comment): two or three circles as wide as the body along its length
 const STAB_X = 0.62, STAB_L = 0.83;   // a backhoe's stabiliser mount (out from its middle) and leg length (backhoe.js)
@@ -59,6 +64,37 @@ const BODY = {
 // big props the machines go round (st 'out' only: one the crane is carrying is in the air): [x, r] along the prop's
 // own x axis (the log lies along it)
 const PROPS = { boulder: [[0, 0.72]], boulder2: [[0, 0.66]], log: [[-0.36, 0.3], [0.36, 0.3]] };
+// The true shapes: rounded boxes [zc, hz, xc, hx, r] in the machine's own frame (middle zc, xc; half length hz, half
+// width hx; corners rounded by r), fitted to the models from above (row 66: the circles above leave a truck's corners
+// 0.3 outside, so two trucks met corner into corner). Bodies touch bodies and props by these boxes; the circles stay
+// for the route planners (nav, travel), the grains and the trees (fell.js), and a machine without a box.
+const BOX = {
+  excavator: [[-0.01, 1.51, 0, 1.13, 0.05]],
+  pickup: [[-0.04, 1.96, 0, 0.95, 0.05]],
+  bulldozer: [[-1.64, 0.26, 0, 0.5, 0.05], [0.04, 1.33, 0, 1.09, 0.05], [1.66, 0.2, 0, 1.17, 0.05]],
+  loader: [[-1.92, 0.26, 0, 0.58, 0.05], [-0.77, 0.8, 0, 1.05, 0.05]],
+  backhoe: [[-0.84, 0.76, 0, 1.02, 0.05], [1.2, 1.19, 0, 0.94, 0.05]],
+  skidsteer: [[0, 0.72, 0, 0.76, 0.05]],
+  grader: [[-1.06, 1.2, 0, 1.22, 0.05], [0.56, 0.33, 0, 0.58, 0.05], [1.72, 0.74, 0, 1.13, 0.05]],
+  dumptruck: [[0.04, 2.28, 0, 1.1, 0.05]],
+  flatbed: [[0.04, 2.28, 0, 1.1, 0.05]],
+  mixer: [[-2.81, 0.33, 0, 0.15, 0.05], [-0.04, 2.35, 0, 1.1, 0.05]],
+  watertruck: [[0.01, 2.33, 0, 1.1, 0.05]],
+  roller: [[-1.07, 0.6, 0, 0.95, 0.05], [-0.08, 0.29, 0, 0.6, 0.05]],
+  logtruck: [[0.04, 2.28, 0, 1.1, 0.05]],
+  feller: [[-0.01, 0.96, 0, 0.76, 0.05]],
+  rockbreaker: [[0.09, 0.98, 0, 0.72, 0.05]],
+  snowplow: [[-2.49, 0.13, 0, 0.19, 0.05], [-0.06, 2.21, 0, 1.1, 0.05], [2.95, 0.71, 0, 1.39, 0.05]],
+};
+// parts that turn on their own pivot (a digger's house, an articulated front frame): [part, pivot z, pivot x, boxes in
+// the part's own frame]; the boxes turn with the part
+const TURN = {
+  excavator: ['upper', 0, 0, [[-0.21, 1.38, 0.02, 1.23, 0.05]]],   // (the work light high on the boom's foot is left out: it clears a truck's side)
+  feller: ['upper', 0, 0, [[-0.12, 0.95, 0.1, 0.79, 0.05]]],
+  rockbreaker: ['upper', 0, 0, [[-0.06, 0.95, 0.1, 0.74, 0.05]]],
+  loader: ['front', 0, 0, [[0.69, 0.7, 0, 1.05, 0.05]]],
+  roller: ['front', 0.15, 0, [[0.8, 0.56, 0, 1.05, 0.05]]],
+};
 
 let FRAME = 1, lastTime = NaN;
 export const hit = { who: null, depth: 0 };
@@ -72,10 +108,24 @@ function body(m) {
   let b = BODY[m.kind];
   if (!b) b = m.discs ? m.discs.map(([z, r, x]) => [z, r, x || 0]) : [[0, m.radius ?? 1.9, 0]];
   m._body = b.map((d) => d.slice());
+  m._nb0 = b.length;   // the fitted circles; the box corners follow
   // nav (old callers), extras (toys nudged aside) and createFleet read m.discs: give them the fitted body
   if (!m.fixed) m.discs = m._body.map(([z, r]) => [z, r]);
+  // the corners of its boxes as small circles too: the route planner (nav.js, travel.js) sees circles, and a box's
+  // square corners stand out of a chain of circles; with them a route keeps the room the move rule asks
+  const CR = CORNER;
+  for (const [zc, hz, xc, hx, r] of BOX[m.kind] || []) {
+    if (hz + r < CR * 1.5 || hx + r < CR * 1.5) continue;
+    // each circle passes through the box's corner, so the planner never sees less than the move rule (it stands a
+    // little out of the box's sides near the corner, which only keeps a route a touch further off)
+    const ez = hz + r - CR * Math.SQRT1_2, ex = hx + r - CR * Math.SQRT1_2;
+    for (const sz of [1, -1]) for (const sx of [1, -1]) m._body.push([zc + sz * ez, CR, xc + sx * ex]);
+  }
   let R = 0;
   for (const [z, r, x] of m._body) R = Math.max(R, Math.hypot(z, x) + r);
+  for (const [zc, hz, xc, hx, r] of BOX[m.kind] || []) R = Math.max(R, Math.hypot(Math.abs(zc) + hz, Math.abs(xc) + hx) + r);
+  const T = TURN[m.kind];
+  if (T) for (const [zc, hz, xc, hx, r] of T[3]) R = Math.max(R, Math.hypot(T[1], T[2]) + Math.hypot(Math.abs(zc) + hz, Math.abs(xc) + hx) + r);
   m._bodyR = R;
   return m._body;
 }
@@ -113,6 +163,7 @@ export function feet(m) {
     out.push(T[0]);
     R = Math.max(R, d + 0.72);
   }
+  if (m.fhang) R = Math.max(R, HEAD_REACH);
   m._reach = R;
   m._feetF = FRAME;
   return out;
@@ -127,6 +178,99 @@ function place(F, x, z, h, out, from = 0, n = F.length) {
     out[k++] = x + s * d[0] + c * d[2]; out[k++] = z + c * d[0] - s * d[2]; out[k++] = d[1];
   }
   return k;
+}
+
+// the shapes of a machine now, in its own frame: m._lp, 6 numbers each [zc, xc, r, hz, hx, turn] (a circle has hz = hx
+// = 0), the body first (m._np of them), then any low tool (the circles feet() adds); returns the count
+function shapes(m) {
+  const F = feet(m), L = m._lp || (m._lp = new Float64Array(96));
+  let k = 0;
+  const B = BOX[m.kind];
+  if (B) {
+    for (const d of B) { L[k++] = d[0]; L[k++] = d[2]; L[k++] = d[4]; L[k++] = d[1]; L[k++] = d[3]; L[k++] = 0; }
+    m._ns = k / 6;
+    const T = TURN[m.kind], part = T && m[T[0]];
+    if (T) {
+      const w = part ? part.rotation.y : 0, s = Math.sin(w), c = Math.cos(w);
+      for (const d of T[3]) {   // three.js turns a part's (x, z) by w about y: (x c + z s, -x s + z c)
+        L[k++] = T[1] - d[2] * s + d[0] * c; L[k++] = T[2] + d[2] * c + d[0] * s; L[k++] = d[4]; L[k++] = d[1]; L[k++] = d[3]; L[k++] = w;
+      }
+    }
+  } else { for (let i = 0; i < m.nBody; i++) { const d = F[i]; L[k++] = d[0]; L[k++] = d[2] || 0; L[k++] = d[1]; L[k++] = 0; L[k++] = 0; L[k++] = 0; } m._ns = k / 6; }
+  m._np = k / 6;
+  for (let i = m.nBody; i < F.length; i++) { const d = F[i]; L[k++] = d[0]; L[k++] = d[2] || 0; L[k++] = d[1]; L[k++] = 0; L[k++] = 0; L[k++] = 0; }
+  m._nt = k / 6;   // the shapes that touch props and trees too
+  // a felling head hanging low (feller.js): it touches the other machines (a log truck loading at the same tree), not
+  // the trees it is there to cut; left out when only the body counts (sideStep, standOff)
+  const hd = m.fhang;
+  if (hd && F !== m._body) {
+    const e = hd.matrixWorld.elements, p = m.root.position;
+    if (e[13] - p.y < HEAD_LOW) {
+      const dx = e[12] - p.x, dz = e[14] - p.z, h = m.heading || 0, s = Math.sin(h), c = Math.cos(h);
+      L[k++] = dx * s + dz * c; L[k++] = dx * c - dz * s; L[k++] = HEAD_R; L[k++] = 0; L[k++] = 0; L[k++] = 0;
+    }
+  }
+  return k / 6;
+}
+// the shapes at a pose into a flat world array, 7 numbers each [x, z, r, hz, hx, sin, cos] (the shape's own heading);
+// all (tools true), the body (false) or only its fixed part (0: no turning house or front frame); returns the count of
+// numbers written
+function placeS(m, x, z, h, out, tools = true) {
+  const n = shapes(m), L = m._lp, use = tools === true ? n : tools === false ? m._np : m._ns, s = Math.sin(h), c = Math.cos(h);
+  let k = 0;
+  for (let i = 0; i < use * 6; i += 6) {
+    const zc = L[i], xc = L[i + 1], w = L[i + 5];
+    out[k++] = x + s * zc + c * xc; out[k++] = z + c * zc - s * xc; out[k++] = L[i + 2]; out[k++] = L[i + 3]; out[k++] = L[i + 4];
+    if (w === 0) { out[k++] = s; out[k++] = c; } else { out[k++] = Math.sin(h + w); out[k++] = Math.cos(h + w); }
+  }
+  return k;
+}
+// circles [x, z, r, ...] as world shapes
+function circlesS(W, n, out) {
+  let k = 0;
+  for (let j = 0; j < n; j += 3) { out[k++] = W[j]; out[k++] = W[j + 1]; out[k++] = W[j + 2]; out[k++] = 0; out[k++] = 0; out[k++] = 0; out[k++] = 1; }
+  return k;
+}
+// how far shape i of A presses into shape j of B (gap added): 0 when apart; then PN is the way out for A (unit)
+const PN = [1, 0];
+function pairDepth(A, i, B, j, gap) {
+  const L = A[i + 2] + B[j + 2] + gap, ahz = A[i + 3], ahx = A[i + 4], bhz = B[j + 3], bhx = B[j + 4];
+  const dx = A[i] - B[j], dz = A[i + 1] - B[j + 1], lim = L + ahz + ahx + bhz + bhx;
+  if (dx > lim || dx < -lim || dz > lim || dz < -lim) return 0;
+  const aPt = ahz === 0 && ahx === 0, bPt = bhz === 0 && bhx === 0;
+  if (aPt && bPt) {
+    const d2 = dx * dx + dz * dz;
+    if (d2 >= L * L) return 0;
+    const d = Math.sqrt(d2);
+    if (d > 1e-6) { PN[0] = dx / d; PN[1] = dz / d; } else { PN[0] = 1; PN[1] = 0; }
+    return L - d;
+  }
+  if (aPt || bPt) {   // a circle against a box: the nearest point of the box
+    const Q = aPt ? B : A, q = aPt ? j : i, f = aPt ? 1 : -1, hz = Q[q + 3], hx = Q[q + 4], s = Q[q + 5], c = Q[q + 6];
+    const qx = dx * f, qz = dz * f;   // from the box to the circle
+    const lz = qx * s + qz * c, lx = qx * c - qz * s;
+    let ez = lz - clamp(lz, -hz, hz), ex = lx - clamp(lx, -hx, hx), d;
+    if (ez === 0 && ex === 0) {   // the circle's middle is inside the box: out by the nearer side
+      const oz = hz - Math.abs(lz), ox = hx - Math.abs(lx);
+      if (oz < ox) { ez = lz < 0 ? -1 : 1; d = -oz; } else { ex = lx < 0 ? -1 : 1; d = -ox; }
+    } else { d = Math.sqrt(ez * ez + ex * ex); ez /= d; ex /= d; }
+    if (d >= L) return 0;
+    PN[0] = (ex * c + ez * s) * f; PN[1] = (ez * c - ex * s) * f;
+    return L - d;
+  }
+  // two boxes: the separating axes (their sides); the least overlap says how far and which way
+  const as = A[i + 5], ac = A[i + 6], bs = B[j + 5], bc = B[j + 6];
+  let best = -Infinity, nx = 1, nz = 0;
+  for (let a = 0; a < 4; a++) {
+    const ux = a === 0 ? as : a === 1 ? ac : a === 2 ? bs : bc, uz = a === 0 ? ac : a === 1 ? -as : a === 2 ? bc : -bs;
+    const pa = ahz * Math.abs(ux * as + uz * ac) + ahx * Math.abs(ux * ac - uz * as);
+    const pb = bhz * Math.abs(ux * bs + uz * bc) + bhx * Math.abs(ux * bc - uz * bs);
+    const dd = dx * ux + dz * uz, sep = Math.abs(dd) - pa - pb;
+    if (sep > best) { best = sep; nx = dd < 0 ? -ux : ux; nz = dd < 0 ? -uz : uz; }
+  }
+  if (best >= L) return 0;
+  PN[0] = nx; PN[1] = nz;
+  return L - best;
 }
 
 // the fixed things lying out on the sand, once a frame: pseudo machines { root.position, radius, heading, prop }
@@ -151,42 +295,50 @@ function props(fleet) {
     o.w.length = k;
     o.radius = P.length > 1 ? 0.7 : P[0][1];
     o.ext = Math.max(1, ext);
+    o.low = t.k === 'log';   // a log lies flat under bumpers and bed sides: only the body's own circles meet it
     propList.push(o);
   }
   return propList;
 }
 
-const WA = new Float64Array(24), WB = new Float64Array(24);
+const WA = new Float64Array(160), WB = new Float64Array(160), WC = new Float64Array(160), WD = new Float64Array(70);
+// the body's own fitted circles at a pose, as world shapes (what a log lying on the sand meets)
+function lowS(m, x, z, h, out) {
+  const B = body(m), s = Math.sin(h), c = Math.cos(h);
+  let k = 0;
+  for (let i = 0; i < Math.min(m._nb0, 10); i++) {
+    const [zc, r, xc] = B[i];
+    out[k++] = x + s * zc + c * (xc || 0); out[k++] = z + c * zc - s * (xc || 0); out[k++] = r; out[k++] = 0; out[k++] = 0; out[k++] = 0; out[k++] = 1;
+  }
+  return k;
+}
 
 // how far m's footprint at (x, z, h) presses into everything else, gap added to every pair
 export function overlapAt(m, x, z, h, gap = 0, toolsOf = true) {
-  const F = feet(m), n = place(F, x, z, h, WA), R = m._reach;
+  const n = placeS(m, x, z, h, WA), R = m._reach;
   let sum = 0, best = 0, who = null;
   const fleet = m.fleet || [];
   for (const o of fleet) {
     if (o === m || !o.root) continue;
-    const op = o.root.position, Fo = feet(o);
+    const op = o.root.position;
+    feet(o);
     const lim = R + o._reach + gap, dx = op.x - x, dz = op.z - z;
     if (dx > lim || dx < -lim || dz > lim || dz < -lim || dx * dx + dz * dz > lim * lim) continue;
-    const no = place(Fo, op.x, op.z, o.heading || 0, WB, 0, toolsOf ? Fo.length : o.nBody);
+    const no = placeS(o, op.x, op.z, o.heading || 0, WB, toolsOf);
     let s = 0;
-    for (let i = 0; i < n; i += 3) for (let j = 0; j < no; j += 3) {
-      const l = WA[i + 2] + WB[j + 2] + gap, ex = WA[i] - WB[j], ez = WA[i + 1] - WB[j + 1];
-      if (ex > l || ex < -l || ez > l || ez < -l) continue;
-      const d = Math.sqrt(ex * ex + ez * ez);
-      if (d < l) s += l - d;
-    }
+    for (let i = 0; i < n; i += 7) for (let j = 0; j < no; j += 7) s += pairDepth(WA, i, WB, j, gap);
     if (s > 0) { sum += s; if (s > best) { best = s; who = o; } }
   }
+  let nl = -1;
   for (const o of props(fleet)) {
     const op = o.root.position, lim = R + (o.ext || 1) + gap, dx = op.x - x, dz = op.z - z;
     if (dx > lim || dx < -lim || dz > lim || dz < -lim) continue;
     let s = 0;
-    for (let i = 0; i < n; i += 3) for (let j = 0; j < o.w.length; j += 3) {
-      const l = WA[i + 2] + o.w[j + 2] + gap, ex = WA[i] - o.w[j], ez = WA[i + 1] - o.w[j + 1];
-      const d = Math.sqrt(ex * ex + ez * ez);
-      if (d < l) s += l - d;
-    }
+    const no = circlesS(o.w, Math.min(o.w.length, 66), WC);
+    if (o.low) {
+      if (nl < 0) nl = lowS(m, x, z, h, WD);
+      for (let i = 0; i < nl; i += 7) for (let j = 0; j < no; j += 7) s += pairDepth(WD, i, WC, j, gap);
+    } else for (let i = 0, nt = m._nt * 7; i < nt; i += 7) for (let j = 0; j < no; j += 7) s += pairDepth(WA, i, WC, j, gap);
     if (s > 0) { sum += s; if (s > best) { best = s; who = o; } }
   }
   hit.who = who; hit.depth = best;
@@ -202,7 +354,11 @@ export function blocked(m, nx, nz, nh) {
   const who = hit.who;
   // pressed on this frame (the preserve tips trees, cracks rocks); a machine too light for trees (the site pickup,
   // spareTrees) never pushes one: it stops and goes round
-  if (who && who.prop && !(who.tree && (m.spareTrees || (m.spec && m.spec.spareTrees)))) { who.pressM = m; who.pressF = FRAME; }
+  const spare = !!(who && who.tree && (m.spareTrees || (m.spec && m.spec.spareTrees)));
+  if (who && who.prop && !spare) { who.pressM = m; who.pressF = FRAME; }
+  // a light touch, gap included, is no stop: the bump-apart (settle) slides it along what it touched, as a corner
+  // brushing a boulder or a truck's side slides off it
+  if (next <= GRAZE && !spare) return false;
   const dx = nx - p.x, dz = nz - p.z;
   if (dx * dx + dz * dz < 1e-6 && next <= TURN_TOL) return false;   // turning on the spot beside something
   // getting out of the way of the machine that radioed it (askAside): it may graze that one a little as it slides
@@ -475,7 +631,8 @@ export function settle(fleet, time, dt) {
   for (let i = 0; i < n; i++) {
     const a = fleet[i];
     if (!a.root) continue;
-    const Fa = feet(a), ap = a.root.position;
+    feet(a);
+    const ap = a.root.position;
     for (let j = i + 1; j < n + 1; j++) {
       // j === n: the props, all at once (fixed)
       const list = j < n ? null : props(fleet);
@@ -485,24 +642,24 @@ export function settle(fleet, time, dt) {
         if (!b.root || (a.fixed && b.fixed)) continue;
         const bp = b.root.position;
         let nb;
-        if (b.prop) { nb = b.w.length; for (let k = 0; k < nb; k++) WB[k] = b.w[k]; }
-        else {
-          const Fb = feet(b), lim = a._bodyR + b._bodyR, dx = bp.x - ap.x, dz = bp.z - ap.z;
+        if (b.prop) {
+          const lim = a._bodyR + (b.ext || 1), dx = bp.x - ap.x, dz = bp.z - ap.z;
+          if (dx > lim || dx < -lim || dz > lim || dz < -lim) continue;
+          nb = circlesS(b.w, Math.min(b.w.length, 66), WB);
+        } else {
+          feet(b);
+          const lim = a._bodyR + b._bodyR, dx = bp.x - ap.x, dz = bp.z - ap.z;
           if (dx > lim || dx < -lim || dz > lim || dz < -lim || dx * dx + dz * dz > lim * lim) continue;
-          nb = place(Fb, bp.x, bp.z, b.heading || 0, WB, 0, b.nBody);
+          nb = placeS(b, bp.x, bp.z, b.heading || 0, WB, 0);
         }
-        if (b.prop) { const lim = a._bodyR + (b.ext || 1), dx = bp.x - ap.x, dz = bp.z - ap.z; if (dx > lim || dx < -lim || dz > lim || dz < -lim) continue; }
-        const na = place(Fa, ap.x, ap.z, a.heading || 0, WA, 0, a.nBody);
+        const na = placeS(a, ap.x, ap.z, a.heading || 0, WA, 0);   // a turning house or front frame never shoves (as a tool does not)
         // the deepest pair says how far; all of them together say which way
         let deep = 0, vx = 0, vz = 0;
-        for (let p = 0; p < na; p += 3) for (let q = 0; q < nb; q += 3) {
-          const ex = WA[p] - WB[q], ez = WA[p + 1] - WB[q + 1], l = WA[p + 2] + WB[q + 2];
-          if (ex > l || ex < -l || ez > l || ez < -l) continue;
-          const d = Math.sqrt(ex * ex + ez * ez), pen = l - d;
+        for (let p = 0; p < na; p += 7) for (let q = 0; q < nb; q += 7) {
+          const pen = pairDepth(WA, p, WB, q, 0);
           if (pen <= 0) continue;
           if (pen > deep) deep = pen;
-          const ux = d > 1e-5 ? ex / d : ap.x - bp.x || 1, uz = d > 1e-5 ? ez / d : ap.z - bp.z;
-          vx += ux * pen; vz += uz * pen;
+          vx += PN[0] * pen; vz += PN[1] * pen;
         }
         if (deep < PUSH_MIN) continue;
         const vl = Math.hypot(vx, vz);
