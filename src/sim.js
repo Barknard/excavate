@@ -1990,6 +1990,24 @@ export class Sand {
     this.bCalm.fill(0); this.bKeep.fill(0); this.bDrop.fill(0);
   }
 
+  // After the preserve's window slid (simwindow.js shift): the water's flow and its per-block state were moved over
+  // with it; the blocks bi0..bi1 x bj0..bj1 (the new chunks and the seam beside them) are counted again and their water
+  // woken, so it settles against the water that was already there. The rest of the water simply carries on (row 59).
+  waterAfterShift(bi0, bi1, bj0, bj1) {
+    const n = this.n, nb = this.nb, B = BLOCK, w = this.w;
+    for (let bj = bj0; bj <= bj1; bj++) for (let bi = bi0; bi <= bi1; bi++) {
+      const b = bj * nb + bi;
+      let v = 0;
+      for (let j = bj * B, je = Math.min(n, j + B); j < je; j++) for (let k = j * n + bi * B, ke = j * n + Math.min(n, bi * B + B); k < ke; k++) v += w[k];
+      this.blockW[b] = v; this.wetBlock[b] = v > 0 ? 1 : 0;
+      if (v > 0) { this.wake[b] = W_WAKE; this.wdirty[b] = 1; }
+    }
+    let t = 0, on = false;
+    for (let b = 0; b < nb * nb; b++) { t += this.blockW[b]; if (this.wake[b]) on = true; }
+    this.waterTotal = t;
+    this.waterOn = on;
+  }
+
   totalSand() { let s = 0; for (let k = 0; k < this.h.length; k++) s += this.h[k] + this.sed[k]; return s; }
   busy() {
     if (this.waterOn) return true;
