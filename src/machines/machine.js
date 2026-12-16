@@ -68,7 +68,7 @@ export class Machine {
     this.heft = new Heft(this.heftSpec);
     this.rutAt = null; this.rutAcc = 0;
     this.addInstanceParts();
-    this.voice = audio && typeof audio.machineVoice === 'function' ? audio.machineVoice({ id: spec.kind, ...(spec.voice || {}) }) : null;
+    this.voice = audio && typeof audio.machineVoice === 'function' ? audio.machineVoice({ ...(spec.voice || {}), id: spec.kind, at: this.root.position }) : null;
     this.placeOnGround(1);
     this.root.updateMatrixWorld(true);
   }
@@ -1227,10 +1227,8 @@ export class Machine {
     switch (this.kind) {
       case 'dumptruck': case 'mixer': {
         // the bed or drum sits over the rear wheels; tipping the bed slides the load further back
-        // (row 86: a full dump bed sinks it 10 cm on its springs, the tail more than the nose; the wheels stay on the
-        // ground, feelGround, so the body is seen to come down over them)
-        const t = this.kind === 'dumptruck' ? clamp(this.tilt || 0, 0, 1) : 0, sq = this.kind === 'dumptruck' ? 0.1 : 0.05;
-        py = -sq * fr; pp = -(0.03 + 0.025 * t) * fr;
+        const t = this.kind === 'dumptruck' ? clamp(this.tilt || 0, 0, 1) : 0;
+        py = -0.05 * fr; pp = -(0.03 + 0.025 * t) * fr;
         break;
       }
       case 'watertruck': {
