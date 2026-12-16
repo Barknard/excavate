@@ -12,7 +12,11 @@ const WL = {
   prints: { pitch: 0.17, at: [[0.85, 0.75], [-0.85, 0.75], [0.85, -1.05], [-0.85, -1.05]], w: 0.32, l: 0.07, a: 0.2 },
   dust: [[0.85, -1.4], [-0.85, -1.4]],
   hits: [[0, 1.0, -0.9], [0, 1.6, -0.55], [0, 0.8, 0.6], [0, 0.6, 1.9]],
-  L: { pivot: [1.35, 0.25], armL: 1.9, lip: [0.72, -0.42], G: [-0.524, 0], C: [-0.3, 0.55], M: [0.05, 0.5], H: [0.62, 0.5], dumpTilt: -0.95,
+  // (the lift arms pivot high on the loader tower, 1.8 up, and are 2.2 long, as on a real loader: from 1.35 up and 1.9
+  // long the tipped bucket's lip hung below a dump truck's side wall and outside it, and half of each load fell beside
+  // the truck. G, C and M keep the bucket where it was over the ground; H lifts it over the side, and it tips 0.6 rad,
+  // enough to empty, with the lip still over the bed)
+  L: { pivot: [1.8, 0.25], armL: 2.2, lip: [0.72, -0.42], G: [-0.69, 0], C: [-0.478, 0.55], M: [-0.162, 0.5], H: [0.67, 0.5], dumpTilt: -0.6,
     width: 2.0, depth: 0.18, run: 1.8, digSpeed: 0.7, back: 2.0, truck: true, dumpReach: 2.25, blob: 1 },
 };
 export class WheelLoader extends LoaderBase {
@@ -59,12 +63,12 @@ export class WheelLoader extends LoaderBase {
     f.add(rbox(0.85, 0.4, 1.0, 0.06), Y, 0, 0.62, 0.48);
     f.add(box(1.3, 0.16, 0.22), DK, 0, 0.48, 0.75);
     for (const sx of [-1, 1]) {
-      f.add(box(0.12, 0.9, 0.36), Y, sx * 0.5, 0.98, 0.25);                        // tower plates
+      f.add(box(0.12, 1.42, 0.36), Y, sx * 0.5, 1.24, 0.25);                       // tower plates (up to the arm pivot)
       f.add(box(0.44, 0.05, 0.8), Y, sx * 0.85, 1.02, 0.75);                       // fenders
       f.add(box(0.44, 0.2, 0.05), Y, sx * 0.85, 0.94, 1.16, -0.5, 0, 0);
       f.add(box(0.1, 0.06, 0.03), AMB, sx * 0.85, 1.06, 1.13, 0, 0, 0, false);
     }
-    f.add(pin(0.07, 1.18), ST, 0, 1.35, 0.25);
+    f.add(pin(0.07, 1.18), ST, 0, WL.L.pivot[0], WL.L.pivot[1]);
     f.add(box(0.3, 0.3, 0.3), DK, 0, 1.0, 0.55);                                    // tilt ram mount
     FD.loaderFront(f);
     f.build(front);
