@@ -50,6 +50,8 @@ const HIDE = new THREE.Matrix4().makeScale(0, 0, 0);
 const TOOLS = ['blade', 'bucket', 'hbucket', 'plow'];   // the steel of the machine being driven that pushes points
 const PUSH_FULL = 0.85;                // past this share of CAP, a blade's cut builds its heap in the ground as before
 const PUSH_CAP = +(globalThis.process?.env?.MPM_PUSHCAP) || 300; // a blade's heap as points stops growing here (iPad 2019 budget)
+const SK = 64, SKD = 0.1;               // the skin (drawn surface over packed points): SK x SK cells of SKD, centred on them
+const SK_PACK = 0.55;                  // a point this packed (see dn) is part of the body under the skin; looser ones stay lumps
 const TOOL_V = 8;                      // a tool faster than this (m/s) jumped (a reset, a teleport): it pushes nothing
 
 // friction angle from the ground kind and wetness: tan of the steepest stable slope, as sim.js's settle uses
@@ -97,6 +99,18 @@ export class Mpm {
     this.gcol = GROUND.map((g) => g.gcol.map((h) => new THREE.Color(h)));
     this._m = new THREE.Matrix4(); this._q = new THREE.Quaternion(); this._p = new THREE.Vector3(); this._s = new THREE.Vector3();
     this._c = new THREE.Color();
+    // the skin: one smooth surface over the packed points (the board's filled body), one draw call; lone points stay lumps
+    const V = SK + 1;
+    this.sh = new Float32Array(V * V); this.sm = new Uint8Array(V * V); this.sm2 = new Uint8Array(V * V);
+    this.sc = new Float32Array(V * V * 3); this.sw = new Float32Array(V * V);
+    const sg = new THREE.BufferGeometry();
+    sg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(V * V * 3), 3).setUsage(THREE.DynamicDrawUsage));
+    sg.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(V * V * 3), 3).setUsage(THREE.DynamicDrawUsage));
+    sg.setAttribute('color', new THREE.BufferAttribute(new Float32Array(V * V * 3), 3).setUsage(THREE.DynamicDrawUsage));
+    sg.setIndex(new THREE.BufferAttribute(new Uint16Array(SK * SK * 6), 1).setUsage(THREE.DynamicDrawUsage));
+    sg.setDrawRange(0, 0);
+    this.skin = new THREE.Mesh(sg, new THREE.MeshToonMaterial({ color: 0xffffff, vertexColors: true, gradientMap: toonGradient() }));
+    this.skin.frustumCulled = false; this.skin.castShadow = false; this.skin.receiveShadow = true; this.skin.visible = false;
   }
 
   // real sand as points: vol is split into points of about PV each (the last one smaller); each point keeps the sand
@@ -251,7 +265,7 @@ export class Mpm {
   }
 
   // everything back into the ground where it is (a restart clears the ground after)
-  clear() { for (let i = this.n - 1; i >= 0; i--) this.melt(i); this.mesh.count = 0; this.mesh.visible = false; }
+  clear() { for (let i = this.n - 1; i >= 0; i--) this.melt(i); this.mesh.count = 0; this.mesh.visible = false; this.skin.visible = false; }
 
   inFlight() { let v = this.owe; for (let i = 0; i < this.n; i++) v += this.vol[i]; return v; }
 
@@ -354,7 +368,7 @@ export class Mpm {
     this.toolsFrame(body && body.fleet, dt);
     // a push that ended with less than a point's sand owed: that sand goes back into the ground where the blade was
     if (this.owe > 0 && (this.oweAge += dt) > 0.25) { const o = this.oweP; if (this.sand.inside(o[0], o[1])) this.sand.addMound(o[0], o[1], DX, this.owe, o[2], o[3], true); this.owe = 0; }
-    if (!this.n) { if (this.mesh.count) { this.mesh.count = 0; this.mesh.visible = false; } return false; }
+    if (!this.n) { if (this.mesh.count) { this.mesh.count = 0; this.mesh.visible = false; this.skin.visible = false; } return false; }
     const t0 = performance.now();
     this.frame++;
     const sub = SUB, h = Math.min(dt, 1 / 30) / sub;
@@ -591,16 +605,116 @@ export class Mpm {
     T[p6 + 5] = u20 * u20 * t0 + u21 * u21 * t1 + u22 * u22 * t2;
   }
 
+  // The skin (the board's method 7 drawing): MPM points are samples of one body of sand, so the packed ones are drawn
+  // as one smooth surface. Each packed point raises a round cap over the columns round it; small holes close (grow by a
+  // cell, shrink back); the edge slopes down into the ground. Only cells with sand are drawn.
+  drawSkin() {
+    const n = this.n, x = this.x, V = SK + 1, H = this.sh, Mk = this.sm, M2 = this.sm2, Cc = this.sc, Wt = this.sw;
+    if (!this.inSkin || this.inSkin.length < this.cap) this.inSkin = new Uint8Array(this.cap);
+    const IS = this.inSkin;
+    // where: the middle of the packed points
+    let ax = 0, az = 0, k = 0;
+    for (let p = 0; p < n; p++) { IS[p] = 0; if (this.dn[p] >= SK_PACK) { ax += x[p * 3]; az += x[p * 3 + 2]; k++; } }
+    const g = this.skin.geometry;
+    if (k < 4) { this.skin.visible = false; return; }
+    const ox = Math.round((ax / k) / SKD) * SKD - SK * SKD / 2, oz = Math.round((az / k) / SKD) * SKD - SK * SKD / 2;
+    H.fill(-1e9); Wt.fill(0); Cc.fill(0); Mk.fill(0); M2.fill(0);
+    let i0 = V, i1 = -1, j0 = V, j1 = -1;   // (the covered box: the loops below stay in it)
+    const R = DX * 0.95, R2 = R * R, rc = Math.ceil(R / SKD), lift = DX * 0.62 * 0.55;
+    for (let p = 0; p < n; p++) {
+      if (this.dn[p] < SK_PACK) continue;
+      const px = x[p * 3], py = x[p * 3 + 1] + lift, pz = x[p * 3 + 2];
+      const ci = Math.round((px - ox) / SKD), cj = Math.round((pz - oz) / SKD);
+      if (ci < 0 || cj < 0 || ci > SK || cj > SK) continue;
+      IS[p] = 1;
+      if (ci - rc < i0) i0 = ci - rc; if (ci + rc > i1) i1 = ci + rc; if (cj - rc < j0) j0 = cj - rc; if (cj + rc > j1) j1 = cj + rc;
+      const gc = this.gcol[this.mat[p]] || this.gcol[0], col = this.moist[p] < 0.5 ? gc[0] : gc[1], tn = 0.92 + this.tint[p] * 0.16;
+      for (let j = Math.max(0, cj - rc); j <= Math.min(SK, cj + rc); j++) for (let i = Math.max(0, ci - rc); i <= Math.min(SK, ci + rc); i++) {
+        const dx = ox + i * SKD - px, dz = oz + j * SKD - pz, d2 = dx * dx + dz * dz;
+        if (d2 >= R2) continue;
+        const q = j * V + i, h = py + Math.sqrt(R2 - d2) * 0.7, w = 1 - d2 / R2;
+        if (h > H[q]) H[q] = h;
+        Wt[q] += w; Cc[q * 3] += col.r * tn * w; Cc[q * 3 + 1] += col.g * tn * w; Cc[q * 3 + 2] += col.b * tn * w;
+      }
+    }
+    if (i1 < 0) { this.skin.visible = false; return; }
+    i0 = Math.max(0, i0 - 2); j0 = Math.max(0, j0 - 2); i1 = Math.min(SK, i1 + 2); j1 = Math.min(SK, j1 + 2);
+    // covered columns; close small holes (grow, then shrink)
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) { const q = j * V + i; Mk[q] = H[q] > -1e8 ? 1 : 0; }
+    const morph = (A, B, grow) => {
+      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+        let v = grow ? 0 : 1;
+        for (let b = -1; b <= 1 && v === (grow ? 0 : 1); b++) for (let a = -1; a <= 1; a++) {
+          const ii = i + a, jj = j + b, m = ii < 0 || jj < 0 || ii >= V || jj >= V ? 0 : A[jj * V + ii];
+          if (grow ? m : !m) { v = grow ? 1 : 0; break; }
+        }
+        B[j * V + i] = v;
+      }
+    };
+    morph(Mk, M2, true); morph(M2, Mk, false);
+    // heights: filled holes take their neighbours' mean, covered cells are smoothed once; the edge ring sits just under the ground
+    const pos = g.attributes.position.array, nor = g.attributes.normal.array, colA = g.attributes.color.array, s = this.sand;
+    const T = M2;   // (reused: 1 = drawn vertex)
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const q = j * V + i;
+      if (Mk[q] && H[q] < -1e8) {   // a closed hole
+        let t = 0, c = 0, r = 0, gg = 0, bb = 0;
+        for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) { const ii = i + a, jj = j + b; if (ii < 0 || jj < 0 || ii >= V || jj >= V) continue; const qq = jj * V + ii; if (H[qq] > -1e8) { t += H[qq]; c++; if (Wt[qq] > 0) { r += Cc[qq * 3] / Wt[qq]; gg += Cc[qq * 3 + 1] / Wt[qq]; bb += Cc[qq * 3 + 2] / Wt[qq]; } } }
+        if (c) { H[q] = t / c; Wt[q] = 1; Cc[q * 3] = r / c; Cc[q * 3 + 1] = gg / c; Cc[q * 3 + 2] = bb / c; } else Mk[q] = 0;
+      }
+    }
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const q = j * V + i, X = ox + i * SKD, Z = oz + j * SKD;
+      let edge = !Mk[q];
+      if (edge) { let near = false; for (let b = -1; b <= 1 && !near; b++) for (let a = -1; a <= 1; a++) { const ii = i + a, jj = j + b; if (ii >= 0 && jj >= 0 && ii < V && jj < V && Mk[jj * V + ii]) { near = true; break; } } T[q] = near ? 1 : 0; }
+      else T[q] = 1;
+      let y;
+      if (!T[q]) y = 0;
+      else {
+        const gy = s.inside(X, Z) ? s.heightAt(X, Z) : 0;
+        if (edge) { y = gy - 0.03; let r = 0, gg = 0, bb = 0, c = 0; for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) { const ii = i + a, jj = j + b; if (ii < 0 || jj < 0 || ii >= V || jj >= V) continue; const qq = jj * V + ii; if (Mk[qq] && Wt[qq] > 0) { r += Cc[qq * 3] / Wt[qq]; gg += Cc[qq * 3 + 1] / Wt[qq]; bb += Cc[qq * 3 + 2] / Wt[qq]; c++; } } if (c) { Cc[q * 3] = r / c; Cc[q * 3 + 1] = gg / c; Cc[q * 3 + 2] = bb / c; Wt[q] = 1; } }
+        else {
+          let t = 0, c = 0;
+          for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) { const ii = i + a, jj = j + b; if (ii < 0 || jj < 0 || ii >= V || jj >= V) continue; const qq = jj * V + ii; if (Mk[qq] && H[qq] > -1e8) { t += H[qq] * (a || b ? 1 : 4); c += a || b ? 1 : 4; } }
+          y = Math.max(gy + 0.02, c ? t / c : H[q]);
+          // (next to the edge: halfway down, so the body's rim slopes into the ground rather than standing as a wall)
+          let rim = false; for (let b = -1; b <= 1 && !rim; b++) for (let a = -1; a <= 1; a++) { const ii = i + a, jj = j + b; if (ii < 0 || jj < 0 || ii >= V || jj >= V || !Mk[jj * V + ii]) { rim = true; break; } }
+          if (rim) y = gy + 0.02 + (y - gy - 0.02) * 0.45;
+        }
+      }
+      pos[q * 3] = X; pos[q * 3 + 1] = y; pos[q * 3 + 2] = Z;
+      const w = Wt[q] || 1; colA[q * 3] = Cc[q * 3] / w; colA[q * 3 + 1] = Cc[q * 3 + 1] / w; colA[q * 3 + 2] = Cc[q * 3 + 2] / w;
+    }
+    // normals from the heights; triangles over cells whose four corners are drawn
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const q = j * V + i; if (!T[q]) continue;
+      const hl = pos[(j * V + (i > 0 && T[q - 1] ? i - 1 : i)) * 3 + 1], hr = pos[(j * V + (i < SK && T[q + 1] ? i + 1 : i)) * 3 + 1];
+      const hd = pos[((j > 0 && T[q - V] ? j - 1 : j) * V + i) * 3 + 1], hu = pos[((j < SK && T[q + V] ? j + 1 : j) * V + i) * 3 + 1];
+      const nx = hl - hr, nz = hd - hu, ny = 2 * SKD, l = Math.hypot(nx, ny, nz);
+      nor[q * 3] = nx / l; nor[q * 3 + 1] = ny / l; nor[q * 3 + 2] = nz / l;
+    }
+    const idx = g.index.array; let m = 0;
+    for (let j = j0; j < j1; j++) for (let i = i0; i < i1; i++) {
+      const a = j * V + i, b = a + 1, c = a + V, d = c + 1;
+      if (!T[a] || !T[b] || !T[c] || !T[d] || !(Mk[a] || Mk[b] || Mk[c] || Mk[d])) continue;
+      idx[m++] = a; idx[m++] = c; idx[m++] = b; idx[m++] = b; idx[m++] = c; idx[m++] = d;
+    }
+    g.setDrawRange(0, m);
+    this.skin.visible = m > 0;
+    g.attributes.position.needsUpdate = true; g.attributes.normal.needsUpdate = true; g.attributes.color.needsUpdate = true; g.index.needsUpdate = true;
+  }
+
   draw() {
+    this.drawSkin();
     const M = this.mesh, m = this._m, q = this._q, P = this._p, S = this._s, c = this._c;
     const r = DX * 0.62;
     for (let i = 0; i < this.n; i++) {
       const i3 = i * 3, i4 = i * 4;
       P.set(this.x[i3], this.x[i3 + 1] + r * 0.4, this.x[i3 + 2]);
       q.set(this.rot[i4], this.rot[i4 + 1], this.rot[i4 + 2], this.rot[i4 + 3]);
-      // packed points drawn bigger, so they close up into one body of sand (the board's solid fill); lone ones stay lumps
-      const pk = Math.min(1, Math.max(0, (this.dn[i] - 0.35) / 0.6)), k = (0.85 + this.tint[i] * 0.3) * (1 + 0.45 * pk);
-      S.set(r * k, r * k * (0.8 - 0.15 * pk), r * k);
+      // lone points are lumps; packed ones sit just under the skin (drawSkin) and only their tops show, as texture
+      const pk = this.inSkin[i] ? 1 : 0, k = (0.85 + this.tint[i] * 0.3) * (1 - 0.25 * pk);
+      S.set(r * k, r * k * (0.8 - 0.2 * pk), r * k);
       m.compose(P, q, S); M.setMatrixAt(i, m);
       const gc = this.gcol[this.mat[i]] || this.gcol[0], w = this.moist[i];
       c.copy(w < 0.5 ? gc[0] : gc[1]).multiplyScalar(0.92 + this.tint[i] * 0.16); M.setColorAt(i, c);
