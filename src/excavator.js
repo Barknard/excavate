@@ -1,7 +1,8 @@
 // The excavator: a detailed cartoon model, rigged boom, stick and bucket, and the little machine brain
 // that wakes up, drives, digs one scoop at a time, dumps beside itself and goes back to sleep.
 import * as THREE from 'three';
-import { Beacon } from './beacon.js';
+import { VehicleLights, lampAt } from './lights.js';
+import { tailMarkers } from './machines/kit.js';
 import { Ride, Heft, wade, trackSag, sagAt, SAG_N } from './ride.js';
 import { toon, addOutlineNormals, outlineMaterial, hazardTexture, grilleTexture, glassTexture } from './toon.js';
 import * as D from './detail.js';
@@ -10,6 +11,7 @@ import { ExcavatorPB as PartBuilder } from './detail.js';   // folds the plain t
 import { Region, inArea, strokeOf, alongStroke } from './region.js';
 import { recruit, letGo, freshPart, truckComing } from './team.js';
 import { GROUND } from './sim.js';
+import { anyNear, boxPoints, liftFor } from './hull.js';
 import { partLocal } from './grains.js';
 import { setUnloadSpot, unloadSpotOf } from './teamup.js';
 import { aroundFixed, clearOfFixed } from './crane.js';
@@ -179,7 +181,6 @@ export class Excavator {
       yellow: toon(YELLOW), yellowDk: toon(YELLOW_DK), dark: toon(DARK), black: toon(BLACK), steel: toon(STEEL),
       red: toon(RED), hazard: toon(0xffffff, { map: hazard }), grille: toon(0xffffff, { map: grille }),
       glass: toon(0xffffff, { map: glass }), rubber: toon(0x2b2d30),
-      light: new THREE.MeshBasicMaterial({ color: 0x6d6a5c }),
       beacon: new THREE.MeshBasicMaterial({ color: 0x8a5a1a }),
       sand: toon(0xe3c286),
     };
@@ -270,6 +271,10 @@ export class Excavator {
     up.add(rbox(2.3, 0.62, 2.2, 0.07), m.yellow, 0, 0.31, -0.15);                    // deck
     up.add(rbox(2.34, 0.78, 0.42, 0.12), m.yellow, 0, 0.42, -1.38);                   // counterweight
     up.add(box(2.1, 0.24, 0.02), m.hazard, 0, 0.5, -1.6, 0, 0, 0, false);              // hazard stripes on the back
+    for (const sx of [-1, 1]) {                                                        // brake (red) and reverse lamps above them
+      up.add(box(0.14, 0.07, 0.03), m.red, sx * 0.9, 0.68, -1.6, 0, 0, 0, false);
+      up.add(box(0.13, 0.08, 0.03), m.dark, sx * 0.72, 0.68, -1.6, 0, 0, 0, false);
+    }
     up.add(box(2.3, 0.05, 0.4), m.dark, 0, 0.82, -1.38);
     up.add(rbox(1.15, 0.26, 1.4, 0.06), m.yellow, -0.58, 0.74, -0.5);                 // engine hood
     up.add(box(0.02, 0.28, 0.75), m.grille, -1.16, 0.36, -0.55, 0, 0, 0, false);       // side grille
@@ -326,37 +331,17 @@ export class Excavator {
     up.add(rbox(0.16, 0.12, 0.1, 0.02), m.dark, cx + 0.32, 2.06, cz + 0.55);
     up.build(this.upper);
 
-    // lights that switch on when the digger wakes
-    const lightGeo = box(0.12, 0.08, 0.02);
-    for (const lx of [cx - 0.32, cx + 0.32]) {
-      const l = new THREE.Mesh(lightGeo, m.light);
-      l.position.set(lx, 2.06, cz + 0.61);
-      this.upper.add(l);
-    }
-    // its pool of light fades where it would fall under the digger itself (its footprint, as for the fleet's machines)
-    const shade = (x, z) => {
-      const p = this.root.position, h = this.heading, dx = x - p.x, dz = z - p.z;
-      const lx = dx * Math.cos(h) - dz * Math.sin(h), lz = dx * Math.sin(h) + dz * Math.cos(h);
-      const out = Math.max(Math.abs(lx - this.boxOffset.x) - this.halfSize.x, Math.abs(lz - this.boxOffset.z) - this.halfSize.z);
-      return Math.min(1, Math.max(0, (out + 0.1) / 0.8));
-    };
-    this.beacon = new Beacon({ dotTexture: this.particles.dotTexture, drop: 2.05, shade });
-    this.beacon.group.position.set(cx + 0.25, 2.055, cz - 0.3);
-    this.upper.add(this.beacon.group);
+    // its lights (lights.js): two work lights at the front of the roof, brake and reverse lights on the counterweight, the
+    // beacon; the beacon's light does not reach under the digger itself (its footprint, as for the fleet's machines)
+    for (const [k, lx] of [[0, cx - 0.32], [1, cx + 0.32]]) lampAt(this.upper, 'lamp', k, [lx, 2.06, cz + 0.612], { s: 1.15 });
+    tailMarkers(this.upper, { x: 0.9, y: 0.68, z: -1.615, w: 0.14, h: 0.07, rx: 0.72, rw: 0.11, rh: 0.065 });
+    lampAt(this.upper, 'beaconAt', '', [cx + 0.25, 2.055, cz - 0.3]);
+    this.vlights = new VehicleLights(this, { model: this.upper, dotTexture: this.particles.dotTexture,
+      occ: { obj: this.root, hx: this.halfSize.x * 0.92, hz: this.halfSize.z * 0.92, cx: this.boxOffset.x, cz: this.boxOffset.z } });
+    this.beacon = this.vlights.top;
     this.exhaustTip = new THREE.Object3D();
     this.exhaustTip.position.set(-0.75, 1.56, -0.68);
     this.upper.add(this.exhaustTip);
-
-    // soft glows (only visible when the lights are on)
-    const glowTex = this.particles.dotTexture;
-    this.glows = [];
-    for (const [gx, gy, gz, c, s] of [[cx - 0.32, 2.06, cz + 0.66, 0xfff2c0, 0.55], [cx + 0.32, 2.06, cz + 0.66, 0xfff2c0, 0.55], [cx + 0.25, 2.1, cz - 0.3, 0xffa531, 0.5]]) {
-      const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, color: c, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending }));
-      sp.scale.set(s, s, s);
-      sp.position.set(gx, gy, gz);
-      this.upper.add(sp);
-      this.glows.push(sp);
-    }
 
     // ----- boom -----
     this.boom = new THREE.Group();
@@ -525,17 +510,26 @@ export class Excavator {
     this.link.set(new THREE.Vector3(0, 0.08, L2 - 0.28), b);
   }
 
-  // clipping guard: if the bucket teeth or the stick end would be inside the sand, raise the arm until they clear it
-  keepBucketAbove() {
+  // clipping guard: if the bucket teeth or the stick end would be inside the sand, raise the arm until they clear it;
+  // and the bucket and the stick's end never go into another machine's body (hull.js: a dump truck's bed counts as
+  // solid up to its rim, so the bucket stops above the rim and tips from there). `sand` false: the machines only (a
+  // bite going into the ground is meant to)
+  keepBucketAbove(sand = true) {
     this.upper.updateMatrixWorld(true);
-    let lift = 0;
-    for (const q of [TEETH, CUTTER, BUCKET_BACK]) {
-      const w = this.pointOnBucket(q);
-      const g = this.sand.inside(w.x, w.z) ? this.ground(w.x, w.z) : 0;
-      lift = Math.max(lift, g + 0.06 - w.y);
-    }
-    if (lift > 0.001) {
-      this.pose.y += lift;
+    const near = !!this.fleet && anyNear(this, 11);
+    for (let k = 0; k < 3; k++) {
+      let lift = 0;
+      if (sand) for (const q of [TEETH, CUTTER, BUCKET_BACK]) {
+        const w = this.pointOnBucket(q);
+        const g = this.sand.inside(w.x, w.z) ? this.ground(w.x, w.z) : 0;
+        lift = Math.max(lift, g + 0.06 - w.y);
+      }
+      if (near) {
+        const P = this._clipPts || (this._clipPts = [boxPoints(this.bucket), boxPoints(this.stick, new Set([this.bucket])), boxPoints(this.boom, new Set([this.stick]))]);
+        lift = Math.max(lift, liftFor(this, this.bucket, P[0], 0.08), liftFor(this, this.stick, P[1], 0.1), liftFor(this, this.boom, P[2], 0.1));
+      }
+      if (lift <= 0.001 || this.pose.y > 3.2) break;   // (no higher than the arm reaches up)
+      this.pose.y = Math.min(3.2, this.pose.y + lift);
       this.applyPose(false);
       this.upper.updateMatrixWorld(true);
     }
@@ -756,9 +750,13 @@ export class Excavator {
     if (part !== reg && !part.stroke) part.stroke = reg.stroke;
     const st = strokeOf(part);
     if (st) { alongStroke(spots, st, 1.0); const s0 = this.seqN = (this.seqN || 0) + 1000; for (const s of spots) s.seq += s0; }
-    // dug deeper (the mouse wheel's depth, input.js): each spot is dug again until it is that much deeper than one scoop
-    // takes it from the ground it has now (digAgain)
-    if (st && st.deep > 0) for (const s of spots) { s.deep = st.deep; s.floor = this.ground(s.x, s.z) - EX_VISIT - st.deep; }
+    // dug deeper (the mouse wheel's depth, input.js, or cells painted again: their level, row 41): each spot is dug
+    // again until it is that much deeper than one scoop takes it from the ground it has now (digAgain). The depth is the
+    // deepest level among the spot's own cells (region.js deepOf; the stroke's st.deep where the area has no levels)
+    for (const s of spots) {
+      const d = part.deepOf ? part.deepOf(s.cells, st) : (st && st.deep > 0 ? st.deep : 0);
+      if (d > 0) { s.deep = d; s.floor = this.ground(s.x, s.z) - EX_VISIT - d; }
+    }
     this.digArea(spots, this.area);
     if (!this.haulMate && this.fleet) {
       const I = this.area.info();
@@ -934,7 +932,7 @@ export class Excavator {
     this.audio.setTracks(moving);
     this.root.updateMatrixWorld(true);
     this.applyPose();
-    if (!(this.state === 'digging' && (this.phase === 1 || this.phase === 2))) this.keepBucketAbove();
+    this.keepBucketAbove(!(this.state === 'digging' && (this.phase === 1 || this.phase === 2)));
     this.audio.setHydraulics(running ? Math.min(1, (this.jointSpeed || 0) / dt / 2.2) : 0, running ? this.strain : 0);
 
     // idle shiver of a running diesel, and the big shake on start-up (dies away if the start-up was cut short, or an
@@ -948,12 +946,9 @@ export class Excavator {
 
     // lights and beacon
     const L = this.lights;
-    this.mats.light.color.setRGB(0.42 + 0.58 * L, 0.41 + 0.55 * L, 0.36 + 0.4 * L);
     const beat = 0.5 + 0.5 * Math.sin(time * 7);
     this.mats.beacon.color.setRGB(0.54 + 0.46 * L, 0.35 + (0.3 + 0.2 * beat) * L, 0.1 + 0.05 * L);
-    this.glows[0].material.opacity = this.glows[1].material.opacity = 0.55 * L;
-    this.glows[2].material.opacity = 0;
-    this.beacon.update(dt, time, L);
+    const lit = this.vlights.update(dt, time, L);   // its lamps still lit or fading keep it awake
 
     // light exhaust while working
     if (running && this.state !== 'waking' && Math.random() < dt * (1 + this.rpm * 5)) this.puff(1, 0.12 + this.rpm * 0.1);
@@ -962,8 +957,8 @@ export class Excavator {
     this.loadMesh.visible = this.load > 0.15;
     if (this.loadMesh.visible) { const s = Math.min(1, 0.15 + 0.88 * Math.sqrt(this.load / CAPACITY)); this.loadMesh.scale.set(s * 1.05, s * 0.55, s * 1.1); this.loadMesh.material = this.mats.looks[this.loadMat] || this.mats.sand; }
     const busy = this.state !== 'asleep' || this.shake > 0 || (this.ride && !this.ride.settled());
-    this.restful = !busy && this.lights <= 0;
-    return busy;
+    this.restful = !busy && this.lights <= 0 && !lit;
+    return busy || lit;
   }
 
   readyPose() { return { r: 2.45, y: 0.55, th: -2.4 }; }
@@ -1004,8 +999,14 @@ export class Excavator {
         const pass = near && !settled(b) && (goal.waits = (goal.waits || 0) + 1) < 20;
         if (!pass) goal.blocks = (goal.blocks || 0) + 1;
         if ((near && !pass) || goal.blocks > 5) return this.giveUpDrive();
-        const w = !pass && b && (goal.blocks >= 2 || !goal.detour) ? this.detourAround(b, goal) : null;
-        if (w) goal.detour = { x: w[0], z: w[1], t: 0 };
+        // something that stays put (a boulder, a log, a truck waiting for this digger) right against it: back away
+        // first, or its long body cannot swing round towards the way past (it would only press on it again)
+        const bp = b && !pass && settled(b) && b.root ? b.root.position : null;
+        const front = bp ? Math.sign((bp.x - pos.x) * Math.sin(this.heading) + (bp.z - pos.z) * Math.cos(this.heading)) || 1 : 0;
+        const back = bp && (goal.backed || 0) < 2 ? backOff(this, front, 2.2) : null;
+        if (back) { goal.backed = (goal.backed || 0) + 1; goal.detour = { x: back[0], z: back[1], t: 0, then: b }; }
+        const w = !back && !pass && b && (goal.blocks >= 2 || !goal.detour) ? this.detourAround(b, goal) : null;
+        if (w) goal.detour = { x: w[0], z: w[1], t: 0, next: w.length > 2 ? [w[2], w[3]] : null };
       }
     }
     const gw = pull ? { from: pull, dir: 1 } : this.giveWay && takeGiveWay(this);
@@ -1026,7 +1027,13 @@ export class Excavator {
     const W = goal.detour;
     if (W) {
       W.t += dt;
-      if (Math.hypot(W.x - pos.x, W.z - pos.z) < 0.6 || W.t > 8) { goal.detour = null; if (W.gw) goal.hold = { o: W.gw, t: 0, ux: W.ux, uz: W.uz }; }
+      if (Math.hypot(W.x - pos.x, W.z - pos.z) < 0.6 || W.t > 8) {
+        goal.detour = null;
+        if (W.gw) goal.hold = { o: W.gw, t: 0, ux: W.ux, uz: W.uz };
+        // backed away from what stopped it: now round it, by a waypoint beside it
+        const w = W.then ? this.detourAround(W.then, goal) : W.next;
+        if (w) goal.detour = { x: w[0], z: w[1], t: 0, next: w.length > 2 ? [w[2], w[3]] : null };
+      }
       else { gx = W.x; gz = W.z; }
     }
     if (goal.hold) return { moving: 0, arrived: false };
@@ -1152,20 +1159,30 @@ export class Excavator {
     this.sleep();
   }
   // a waypoint beside what is in the way, round the side nearer the goal
+  // a waypoint beside o (the side that costs less, or the side it already took), and a second one just past it towards
+  // the goal, so the last leg does not clip o again: [x, z, px, pz] (px undefined when the goal is not beyond o)
   detourAround(o, g) {
     const pos = this.root.position, op = o.root.position, lim = (this.sand.bound ?? this.sand.size / 2) - 2;
     let ax = op.x - pos.x, az = op.z - pos.z;
     const d = Math.hypot(ax, az) || 1; ax /= d; az /= d;
-    const off = (o.radius ?? 1.9) + 2.2;
+    const off = (o.prop ? Math.max(o.ext || 0, o.radius ?? 0.8) : o.radius ?? 1.9) + 2.2;
     let best = null, bd = Infinity;
     for (const sd of [1, -1]) {
       const wx = op.x - az * sd * off, wz = op.z + ax * sd * off;
       if (Math.abs(wx) > lim || Math.abs(wz) > lim) continue;
       let c = Math.hypot(wx - pos.x, wz - pos.z) + Math.hypot(g.x - wx, g.z - wz);
       if (overlapAt(this, wx, wz, Math.atan2(wx - pos.x, wz - pos.z), 0.1) > 0) c += 40;   // that side is taken too
-      if (c < bd) { bd = c; best = [wx, wz]; }
+      if (g.side && sd !== g.side) c += 6;   // keep to the side it went round before
+      if (c < bd) { bd = c; best = [wx, wz, sd]; }
     }
-    return best;
+    if (!best) return null;
+    g.side = best[2];
+    const beyond = (g.x - op.x) * ax + (g.z - op.z) * az, ahead = Math.min(off, beyond - 0.5);
+    if (ahead > 0.6) {
+      const px = best[0] + ax * ahead, pz = best[1] + az * ahead;
+      if (Math.abs(px) <= lim && Math.abs(pz) <= lim) return [best[0], best[1], px, pz];
+    }
+    return [best[0], best[1]];
   }
 
   turnTracks(st) {

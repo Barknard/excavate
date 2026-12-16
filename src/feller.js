@@ -49,6 +49,7 @@
 // ======================================================================================================================
 import * as THREE from 'three';
 import { Machine, NEW_MACHINES, MACHINE_CLASSES, MACHINE_KIT as K } from './vehicles.js';
+import { tailLamps } from './machines/kit.js';
 import * as D from './detail.js';
 import { recruit, greet, letGo, areasOf } from './team.js';
 import { dropFor, showAuto, hideAuto, pileAxes, aimDrop } from './teamup.js';   // the team's unload flag (teamup.js)
@@ -169,6 +170,7 @@ export class Feller extends Machine {
     u.add(box(1.26, 0.06, 0.32), YD, 0, 0.64, -0.86);
     u.addT(box(1.16, 0.1, 0.02), m.hazard, 0, 0.34, -1.095);
     for (const sx of [-1, 1]) u.add(box(0.1, 0.07, 0.03), LR, sx * 0.54, 0.52, -1.095, 0, 0, 0, false);
+    tailLamps(u, up, 0.54, 0.52, -1.11, 0.1, 0.07, 'in');                            // brake and reverse lights (lights.js)
     u.add(rbox(0.6, 0.44, 0.98, 0.06), Y, -0.37, 0.38, -0.24);                    // engine hood
     u.add(box(0.5, 0.03, 0.88), YD, -0.37, 0.605, -0.24);
     u.addT(box(0.02, 0.24, 0.56), m.grille, -0.675, 0.38, -0.27);

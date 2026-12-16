@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import * as FD from '../fleetdetail.js';
 import { trackSag, sagAt, SAG_N } from '../ride.js';
 import { Machine, _w } from './machine.js';
-import { BK, CB, DK, LR, Ram, ST, TAU, TEMPLATES, Y, YD, box, cab, clamp, cyl, ease, lamp, lampMarker, lerp, marker, mats, pin, precleaner, profile, rails, rbox, sphere, stack, tube, HEFT } from './kit.js';
+import { BK, CB, DK, LR, Ram, ST, TAU, TEMPLATES, Y, YD, box, cab, clamp, cyl, ease, lamp, lampMarker, tailLamps, lerp, marker, mats, pin, precleaner, profile, rails, rbox, sphere, stack, tube, HEFT } from './kit.js';
 
 // ======================================================================================================================
 //                                                    Bulldozer
@@ -66,6 +66,7 @@ export class Bulldozer extends Machine {
     b.add(cyl(0.05, 0.05, 10), DK, 0.3, 1.15, -1.2);
     b.addT(box(0.9, 0.13, 0.02), m.hazard, 0, 0.88, -1.39);
     for (const sx of [-1, 1]) b.add(box(0.12, 0.08, 0.03), LR, sx * 0.38, 1.04, -1.39, 0, 0, 0, false);
+    tailLamps(b, root, 0.38, 1.04, -1.405, 0.12, 0.08, 'in');                       // brake and reverse lights (lights.js)
     // rear ripper: brackets, arms, beam and three shanks
     for (const sx of [-1, 1]) {
       b.add(box(0.12, 0.32, 0.26), DK, sx * 0.35, 0.55, -1.3);

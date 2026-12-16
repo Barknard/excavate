@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import * as D from '../detail.js';
 import * as FD from '../fleetdetail.js';
 import { TRUCK_COMMON, TruckBase, truckChassis, truckWheels } from './truckbase.js';
-import { BK, CB, DK, GR, OR, Ram, ST, TAU, WH, Y, YD, box, clamp, cyl, ease, lampMarker, lerp, marker, mats, pin, profile, rbox, sphere, tube, HEFT } from './kit.js';
+import { BK, CB, DK, GR, OR, Ram, ST, TAU, WH, Y, YD, box, clamp, cyl, ease, lampMarker, tailMarkers, lerp, marker, mats, pin, profile, rbox, sphere, tube, HEFT } from './kit.js';
 import { LIM, _w } from './machine.js';
 
 // ------------------------------------------------------------------ snowplow
@@ -53,7 +53,7 @@ export class Snowplow extends TruckBase {
     b.build(root);
     marker(root, 'beaconAt', -0.55, c.roofY, 1.25);
     marker(root, 'exhaustAt', ...c.ex);
-    lampMarker(root, 0, c.l0); lampMarker(root, 1, c.l1);
+    lampMarker(root, 0, c.l0); lampMarker(root, 1, c.l1); tailMarkers(root, c.tail);
     truckWheels(root);
     // the spinner disc that throws the salt
     const spin = new THREE.Group(); spin.name = 'spinner';
