@@ -1,11 +1,11 @@
 // Row 78 (lane W): truck loads in the real game. Boots the game in Node (as tools/check.mjs does), sends an excavator
 // to dig a strip (it calls trucks, fills them and they haul it away), and each time a truck tips its bed it records
 // the heap in the bed: amount, peak, where the peak stands, colours. Prints one line a load, then whether they differ.
-// Usage: node tools/world/loadgame.mjs [--secs 240] [--seed 12345]   (MPM=1: with ?grains=mpm; HEAPOUT=file: heights)
+// Usage: node tools/world/loadgame.mjs [--kind excavator|backhoe|wheelloader|skidsteer] [--secs 240] [--seed 12345]   (MPM=1: with ?grains=mpm; HEAPOUT=file: heights)
 import fs from 'fs'; import os from 'os'; import path from 'path'; import { spawnSync } from 'child_process'; import { fileURLToPath, pathToFileURL } from 'url';
 const GAME = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const args = process.argv.slice(2), flag = (k, d) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : d; };
-const KIND = 'excavator';
+const KIND = flag('--kind', 'excavator');
 const SECS = +flag('--secs', 240), SEED = +flag('--seed', 12345);
 // the browser stand-ins, as check.mjs's children use them (read from it, so the two stay the same); the flag on
 const CHK = fs.readFileSync(path.join(GAME, 'tools/check.mjs'), 'utf8');
@@ -26,17 +26,28 @@ await import('./src/main.js');
 const X = globalThis.excavate;
 let t = 0; const tick = () => { t += 1000 / 60; globalThis.__t = t; raf(t); };
 for (let i = 0; i < 120; i++) tick();
-const m = X.fleet.find((q) => q.kind === 'excavator');
+const m = X.fleet.find((q) => q.kind === ${JSON.stringify(KIND)});
+if (!m) { console.log(JSON.stringify({ err: 'no ${KIND}' })); process.exit(0); }
 const { Region } = await import('./src/region.js');
 const p = m.root.position.clone(), h = m.heading || 0, fx = Math.sin(h), fz = Math.cos(h);
 const lim = X.sand.size / 2 - 3, ox = X.sand.ox || 0, oz = X.sand.oz || 0, cl = (v, o) => Math.max(o - lim, Math.min(o + lim, v));
 const x0 = cl(p.x + fx * 3, ox), z0 = cl(p.z + fz * 3, oz), x1 = cl(p.x + fx * 9, ox), z1 = cl(p.z + fz * 9, oz);
 const reg = new Region(X.sand.size); reg.line(x0, z0, x1, z1, 2.5, 0.6);
 X.input.areaOrder(m, reg);
-const trucks = X.fleet.filter((q) => q.kind === 'dumptruck'), last = new Map(), loads = [], out = [];
+const trucks = X.fleet.filter((q) => q.kind === 'dumptruck'), last = new Map(), loads = [], out = [], bites = [];
 let cpu = 0, frames = 0;
 for (let i = 0; i < ${SECS} * 60; i++) {
   const a = process.cpuUsage(); tick(); const c = process.cpuUsage(a); cpu += (c.user + c.system) / 1000; frames++;
+  {
+    const H = m.hheap || m.heap, L = m.load, was = m._lgL || 0; m._lgL = L;
+    if (H && was > 5 && L < was - 0.01 && !m._lgOut) {
+      m._lgOut = true; H.dirty = true; H.draw();
+      let peak = -9, n = 0; for (let q = 0; q < H.h.length; q++) { if (H.h[q] > 1e-3) n++; peak = Math.max(peak, H.fl[q] + H.h[q]); }
+      bites.push({ bite: bites.length + 1, t: Math.round(i / 60), load: +was.toFixed(1), heap: +H.total.toFixed(1), top: +peak.toFixed(2), cells: n });
+      out.push({ name: 'bucket ' + bites.length, nx: H.nx, nz: H.nz, w: H.w, l: H.l, h: [...H.h].map((v, q) => +(H.fl[q] + v).toFixed(3)), c: [...H.col].map((v) => +v.toFixed(3)), has: [...H.h].map((v) => v > 1e-3 ? 1 : 0), cv: [...H.cv].map((v) => +v.toFixed(3)), fl: [...H.fl] });
+    }
+    if (L < 0.5) m._lgOut = false;
+  }
   for (const tr of trucks) {
     const H = tr.heap; if (!H) continue;
     const was = last.get(tr) || 0; last.set(tr, tr.tilt);
@@ -49,7 +60,8 @@ for (let i = 0; i < ${SECS} * 60; i++) {
   }
 }
 for (const l of loads) console.log(JSON.stringify(l));
-console.log(JSON.stringify({ loads: loads.length, frameMs: +(cpu / frames).toFixed(2), peaks: loads.map((l) => l.peak), drift: loads.map((l) => +(l.load - l.heap).toFixed(1)) }));
+for (const b of bites) console.log(JSON.stringify(b));
+console.log(JSON.stringify({ loads: loads.length, bites: bites.length, biteLoads: bites.map((b) => b.load), frameMs: +(cpu / frames).toFixed(2), peaks: loads.map((l) => l.peak), drift: loads.map((l) => +(l.load - l.heap).toFixed(1)) }));
 if (process.env.HEAPOUT) (await import('fs')).writeFileSync(process.env.HEAPOUT, JSON.stringify(out));
 process.exit(0);
 `;

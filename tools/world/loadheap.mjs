@@ -79,6 +79,15 @@ if (dpk < 0.05 && dat < 0.3) fails.push('four truck loads look alike');
   rows.push({ name: 'cost', msPerFrame: +ms.toFixed(4) });
   if (ms > 0.15) fails.push('a heap costs ' + ms.toFixed(3) + ' ms a frame');
 }
+// a full heap riding along, nothing changing: should cost next to nothing
+{
+  const H = bed(); for (let f = 0; f < 60; f++) { H.hit(0, 1.2); H.sync(f + 1, 0.3, 0); }
+  for (let f = 0; f < 200; f++) { H.sync(60, 0.3, 0); H.slosh(0, 0); H.draw(); }
+  const t0 = process.cpuUsage(); for (let f = 0; f < 5000; f++) { H.slosh(0, 0); H.sync(60, 0.3, 0); H.draw(); }
+  const us = process.cpuUsage(t0), ms = (us.user + us.system) / 1000 / 5000;
+  rows.push({ name: 'still cost', msPerFrame: +ms.toFixed(4) });
+  if (ms > 0.01) fails.push('a still heap costs ' + ms.toFixed(4) + ' ms a frame');
+}
 for (const r of rows) console.log(JSON.stringify(r));
 if (process.env.HEAPOUT) fs.writeFileSync(process.env.HEAPOUT, JSON.stringify(out));
 fs.rmSync(RUN, { recursive: true, force: true });
