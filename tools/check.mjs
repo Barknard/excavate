@@ -17,7 +17,10 @@
 //                machine's body (src/hull.js: a dump truck's bed is solid up to its rim): watched every other frame of
 //                stage 6's 30 s run, and of a 30 s run with the same dice each check where the excavator, the backhoe,
 //                the wheel loader and the skid steer each dig a painted patch with a dump truck beside them
-//                --fast skips 6, 7, 8 and 9
+//  10-15        crew, pour, work, grip, roll, ycycle: the lanes' own meters (see each stage below)
+//  16 stress     row 76: every machine with 3 orders and the particle sand on, sandbox and preserve, reported against
+//                16.7 ms a frame at the iPad 2019 estimate (reports only; fails if it does not run)
+//                --fast skips 6 and later
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
@@ -394,6 +397,16 @@ if (!FAST && !failed && !process.env.NOPAINT && fs.existsSync(path.join(GAME, 't
   const line = out.split('\n').find((l) => l.startsWith('paint:')) || '';
   if (r.status === 0) ok('paint', line.replace(/^paint: /, '') + ' (a stroke over a rising heap)');
   else fail('paint', (out.split('\n').filter((l) => l.startsWith('FAIL') || l.startsWith('paint:')).join('; ') || 'the paint check did not run:\n' + String(r.stderr || out).slice(-2000)));
+}
+// 16 stress (row 76): every machine with 3 orders and the particle sand on, sandbox and preserve, against 16.7 ms a frame
+// on the iPad 2019 (estimated from this box at 2.5 to 4 times slower, tools/stress.mjs). It reports, it does not fail
+// on time yet (the game is over that budget today, row 76 is bringing it under); it fails if the scene does not run.
+if (!FAST && !failed && !process.env.NOSTRESS && fs.existsSync(path.join(GAME, 'tools/stress.mjs'))) {
+  const r = spawnSync(process.execPath, [path.join(GAME, 'tools/stress.mjs'), '60', '1'], { cwd: GAME, encoding: 'utf8', timeout: 20 * 60 * 1000 });
+  const out = String(r.stdout || '');
+  const lines = out.split('\n').filter((l) => l.startsWith('ok ') || l.startsWith('FAIL')).map((l) => l.replace(/^ok /, ''));
+  if (r.status === 0 && lines.length) ok('stress', lines.join('\n          '));
+  else fail('stress', (lines.length ? lines.join('; ') : 'the stress scene did not run:\n' + String(r.stderr || out).slice(-2000)));
 }
 fs.rmSync(RUN, { recursive: true, force: true });
 console.log(failed ? `\n${failed} stage(s) failed: do not push` : '\nall checks passed');
