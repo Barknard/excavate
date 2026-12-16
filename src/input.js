@@ -28,6 +28,9 @@
 //   - mouse wheel with a machine picked whose job digs or builds up: how deep its next painted patch digs (Dig, Load),
 //     or how high it builds up (Fill, Dump), in LEVELS steps (1: what it always did). A little picture by the pointer
 //     shows the level (depthgauge.js). Ctrl + wheel (a trackpad pinch) still zooms.
+//   - brushing the same spot again: each extra painted stroke over cells that already have a dig (or fill, build) order
+//     on them adds one more level there, the same levels as the wheel (1 to 5); the paint gets darker with each level
+//     (againLevel, region.js level, paint.js; the crew plans those cells again at the new level, team.js freshPart).
 //   - two fingers: pinch to zoom, drag to look around. Mouse: wheel zooms, right or middle drag looks around,
 //     arrow keys or WASD look around, + and - zoom, [ and ] change the tool size, 1 to 4 pick a hand tool.
 //   - two fingers held in the top-left corner for 2 seconds: the grown-up panel
@@ -580,11 +583,16 @@ export class Input {
           if (!s.region.count) { this.nope(m); return; }
         }
         this.stampLevel(m, s.region);   // how deep it digs or how high it builds (the mouse wheel)
+        const again = this.againLevel(m, s.region);   // (row 41) brushed again over an order: a level more there
         // the preserve: paint far from the machine (or beyond the window) sends it driving there first, and the
         // painted patch becomes its job when it arrives
-        const go = () => this.areaOrder(m, s.region);
+        const go = () => {
+          const old = again ? m.orders.slice() : null, ok = this.areaOrder(m, s.region);
+          if (ok && again) this.markLevels(m, s.region, again, old);
+          return ok;
+        };
         const far = !!(!this.dropLit(m) && this.hooks.areaTrip && this.hooks.areaTrip(m, s.region, go));
-        if (far || go()) { this.audio.tock(); this.hooks.commanded(m); this.logArea(m, far); return; }
+        if (far || go()) { this.audio.tock(); this.hooks.commanded(m); this.logArea(m, s.region, far); return; }
         P.drop(s.region);
         this.nope(m);   // a patch it could not take: no job, and no drive either
         return;
@@ -702,10 +710,10 @@ export class Input {
     return true;
   }
   // the order log's line for a painted patch: its job, and how deep or high when set past the first level
-  logArea(m, far) {
+  logArea(m, reg, far) {
     const job = this.jobs && this.jobs.job ? this.jobs.job(m) : null, kind = this.levelKind(m);
     let words = JOB_WORDS[job || m.action] || ((job || m.action || 'work') + ' here');
-    const L = kind ? this.levelOf(m, kind) : 1;
+    const L = kind ? Math.max(this.levelOf(m, kind), reg && reg.topLevel ? reg.topLevel() : 1) : 1;
     if (L > 1) words += kind === 'dig' ? `, ${L} deep` : `, ${L} high`;
     if (far) words += ' (driving there)';
     logOrder(m, words);
@@ -1078,6 +1086,55 @@ export class Input {
     const L = this.levelOf(m, kind);
     if (kind === 'dig' && L > 1) st.deep = (L - 1) * DEEP_STEP;
     if (kind === 'build' && L > 1) st.lift = L;
+  }
+
+  // ---------- (row 41) brushing the same spot again ----------
+  // Each cell of a new stroke gets the wheel's level, and one more than any order already on it: a cell of a machine's
+  // painted patch (dig, or fill and build) still waiting to be worked. The stroke then digs as deep (st.deep) or builds
+  // as high (st.lift) as its highest cell; the diggers go by each spot's own cells (region.js deepOf). Returns what it
+  // overlapped ([{ A: the area, owner, cells: [area cell, stroke cell, ...] }]) or null.
+  againLevel(m, reg) {
+    const kind = this.levelKind(m), st = reg && reg.stroke;
+    if (!kind || !st || typeof reg.setLevel !== 'function') return null;
+    const base = this.levelOf(m, kind), hits = [];
+    if (base > 1) for (const c of reg.list) reg.setLevel(c, base);
+    for (const o of this.fleet) {
+      const A = o.area;
+      if (!A || A === reg || A.finished || !A.stroke || A.stroke.lk !== kind || typeof A.level !== 'function' || hits.some((h) => h.A === A)) continue;
+      const cells = [];
+      for (const c of reg.list) {
+        const k = A.mapCell(reg, c);
+        if (k < 0 || !A.on[k] || A.want[k] < 0.5) continue;
+        if (A.level(k) >= LEVELS) { reg.setLevel(c, LEVELS); continue; }   // at the top level already: it stays there
+        reg.setLevel(c, Math.max(reg.level(c), A.level(k) + 1));
+        cells.push(k, c);
+      }
+      if (cells.length) hits.push({ A, owner: o, cells });
+    }
+    st.lk = kind;   // the kind of order this paint is, for the next stroke over it
+    const top = reg.topLevel();
+    if (top > 1) { if (kind === 'dig') st.deep = (top - 1) * DEEP_STEP; else st.lift = top; }
+    return hits.length ? hits : null;
+  }
+  // the order was taken: the patches it went over show the new levels (darker paint), and the picked machine's own dig
+  // orders that only covered those cells (old: its orders before) go, since the new ones dig the same cells deeper
+  markLevels(m, reg, hits, old) {
+    for (const H of hits) {
+      const { A, cells } = H, set = new Set();
+      let up = false;
+      for (let i = 0; i < cells.length; i += 2) {
+        const L = reg.level(cells[i + 1]);
+        if (L > A.level(cells[i]) && A.setLevel(cells[i], L)) up = true;
+        set.add(cells[i]);
+      }
+      if (up) A.version++;
+      if (H.owner !== m || A !== m.area || !old || reg.stroke.lk !== 'dig') continue;
+      for (const o of old) {
+        if (o === m.target || !o.area || !o.cells || !o.cells.length || !o.cells.every((k) => set.has(k))) continue;
+        const i = m.orders.indexOf(o);
+        if (i >= 0) m.orders.splice(i, 1);
+      }
+    }
   }
 
   // count what went onto the shovel by kind; the load is whatever most of it is
