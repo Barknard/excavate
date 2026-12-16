@@ -1364,7 +1364,7 @@ export class Excavator {
           // part of the bite rolls up over the teeth into the bucket as grains (caught there: takeGrain), the rest is in
           const C = this.pointOnBucket(LOAD_C), m = mw / got;
           const ty = Math.max(tip.y, this.sand.heightAt(tip.x, tip.z)) + 0.04;   // the teeth are in the ground: from its top
-          const up = this.particles.grains.toss(got * TOSS, tip.x, ty, tip.z, C.x, C.y + 0.1, C.z, m, km, this);
+          const up = this.particles.grains.toss(got * (this.particles.grains.share ? this.particles.grains.share(this, TOSS) : TOSS), tip.x, ty, tip.z, C.x, C.y + 0.1, C.z, m, km, this);
           const rest = got - up;
           if (rest > 0) { this.loadMoist = (this.loadMoist * this.load + m * rest) / (this.load + rest); loadKind(this, km, rest); this.load += rest; }
         }
