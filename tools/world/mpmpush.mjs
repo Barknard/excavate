@@ -51,13 +51,21 @@ console.log(JSON.stringify({ kind: m.kind, selected: !!m.selected, frameMs: +((c
   frameMsWithPoints: busyN ? +(busyCpu / busyN).toFixed(2) : null, mpmMs: M ? +(st.cpu / Math.max(1, st.frames)).toFixed(3) : null,
   maxPoints: st.maxN, meanPoints: +(st.sumN / Math.max(1, st.frames)).toFixed(1), fromBlade: M ? M.pushed : 0, tools: M ? M.tools.length : 0,
   heapFace: +face.toFixed(2), drift: +(mass() - m0).toFixed(3), path: +path.toFixed(1), maxLoad: +maxLoad.toFixed(2), moved: +Math.hypot(m.root.position.x - p.x, m.root.position.z - p.z).toFixed(1) }));
+if (process.env.SKINOUT && M) { const g = M.skin.geometry, n = g.drawRange.count, ix = Array.from(g.index.array.slice(0, n)), pa = Array.from(g.attributes.position.array), ca = Array.from(g.attributes.color.array);
+  const pts = []; for (let i = 0; i < M.n; i++) pts.push([M.x[i * 3], M.x[i * 3 + 1], M.x[i * 3 + 2], M.inSkin[i]]);
+  let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9; for (const q of ix) { x0 = Math.min(x0, pa[q * 3]); x1 = Math.max(x1, pa[q * 3]); z0 = Math.min(z0, pa[q * 3 + 2]); z1 = Math.max(z1, pa[q * 3 + 2]); }
+  const gr = []; for (let z = z0 - 1; z <= z1 + 1; z += 0.1) { const row = []; for (let x = x0 - 1; x <= x1 + 1; x += 0.1) row.push(X.sand.heightAt(x, z)); gr.push(row); }
+  (await import("fs")).writeFileSync(process.env.SKINOUT, JSON.stringify({ ix, pa, ca, pts, ground: { x0: x0 - 1, z0: z0 - 1, d: 0.1, h: gr } })); }
 if (process.env.DUMP && M) { const t0 = M.tools[0], w = t0 && Array.from(t0.w, (v) => +v.toFixed(2)); const ys = []; for (let i = 0; i < M.n; i++) ys.push(+(M.x[i * 3 + 1] - X.sand.heightAt(M.x[i * 3], M.x[i * 3 + 2])).toFixed(2)); ys.sort((a, b) => b - a);
   const sp = []; for (let i = 0; i < M.n; i++) sp.push(Math.hypot(M.v[i * 3], M.v[i * 3 + 1], M.v[i * 3 + 2])); sp.sort((a, b) => b - a);
-  console.log(JSON.stringify({ blade: w, n: M.n, aboveGround: ys.slice(0, 12), median: ys[ys.length >> 1], topSpeeds: sp.slice(0, 5).map((v) => +v.toFixed(2)), cutY: m.dozer && m.dozer.cut, state: m.state || m.mode })); }
+  console.log(JSON.stringify({ blade: w, n: M.n, aboveGround: ys.slice(0, 12), median: ys[ys.length >> 1], topSpeeds: sp.slice(0, 5).map((v) => +v.toFixed(2)), cutY: m.dozer && m.dozer.cut, state: m.state || m.mode }));
+  const g = M.skin.geometry, ix = g.index.array, pa = g.attributes.position.array, na = g.attributes.normal.array, used = new Set(); for (let i = 0; i < g.drawRange.count; i++) used.add(ix[i]);
+  let up = 0, minN = 1, bad = 0; for (const q of used) { const y = pa[q * 3 + 1], gy = X.sand.heightAt(pa[q * 3], pa[q * 3 + 2]); up = Math.max(up, y - gy); minN = Math.min(minN, na[q * 3 + 1]); if (!Number.isFinite(y)) bad++; }
+  console.log(JSON.stringify({ skin: M.skin.visible, tris: g.drawRange.count / 3, verts: used.size, tallest: +up.toFixed(2), steepestNormalY: +minN.toFixed(2), nan: bad, packedPoints: M.inSkin ? M.inSkin.reduce((a, b, i) => a + (i < M.n ? b : 0), 0) : 0, points: M.n })); }
 process.exit(0);
 `;
 fs.writeFileSync(path.join(RUN, 'run.mjs'), PRE + BODY);
 const r = spawnSync(process.execPath, ['run.mjs'], { cwd: RUN, encoding: 'utf8', maxBuffer: 1 << 26 });
-const line = (r.stdout || '').trim().split('\n').slice(-2).join('\n');
+const line = (r.stdout || '').trim().split('\n').slice(-3).join('\n');
 console.log(line && line.startsWith('{') ? line : (r.stderr || r.stdout || '').slice(-3000));
 fs.rmSync(RUN, { recursive: true, force: true });
