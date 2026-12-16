@@ -61,7 +61,7 @@ export class WaterTruck extends TruckBase {
       const [lx, lz] = this.clampXZ(o.x - ux * 3.5, o.z - uz * 3.5, 0.5);
       return [
         ...(lined ? [] : [{ k: 'drive', x: lx, z: lz, face: Math.atan2(ux, uz), tol: 0.8 }]),
-        { k: 'drive', x: o.x, z: o.z, face: Math.atan2(ux, uz), tol: 0.4 },
+        { k: 'drive', x: o.x, z: o.z, face: Math.atan2(ux, uz), tol: 0.4, noRoute: true },
         { k: 'drive', x: ex, z: ez, work: true, tool: this.sprayTool, speed: 1.1, tol: 0.4 },
       ];
     }
@@ -70,8 +70,12 @@ export class WaterTruck extends TruckBase {
     const d = Math.hypot(ux, uz);
     if (d > 0.5) { ux /= d; uz /= d; } else [ux, uz] = this.fwd();
     const [sx, sz] = this.clampXZ(o.x + ux * WT_BAR, o.z + uz * WT_BAR, 0.5);
+    // from far off, the ground route (nav.js) may bring it in from another side: it goes first to a point a few metres
+    // back on the straight line, and drives the last bit straight so the bar at its back stops over the spot
+    const [lx, lz] = this.clampXZ(o.x - ux * 4, o.z - uz * 4, 0.5);
     return [
-      { k: 'drive', x: sx, z: sz, tol: 0.4 },
+      ...(d > 12 ? [{ k: 'drive', x: lx, z: lz, face: Math.atan2(ux, uz), tol: 0.8 }] : []),
+      { k: 'drive', x: sx, z: sz, tol: 0.4, noRoute: true },
       { k: 'anim', dur: 3.5, fn(k, dt, s) { return this.sprayTool(dt, 0, s); } },
     ];
   }
