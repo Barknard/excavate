@@ -30,6 +30,7 @@ function loadKind(o, k, vol) {
 const L1 = 2.7;   // boom pin to pin
 const L2 = 1.7;   // stick pin to bucket pin
 const P0 = new THREE.Vector3(-0.1, 0.95, 0.85); // boom foot pin, in the upper body's frame
+const BOOM_MAX = 1.4;   // the boom's highest angle over level (rad, about 80 degrees)
 const UPPER_Y = 0.68;
 const TRACK_X = 0.95, TRACK_R = 0.3, TRACK_A = 1.28;
 const CAPACITY = 46; // bucket volume in sand-cell units (a big, satisfying scoop)
@@ -472,7 +473,9 @@ export class Excavator {
     D = Math.hypot(tz, ty);
     const base = Math.atan2(ty, tz);
     const c = Math.min(1, Math.max(-1, (L1 * L1 + D * D - L2 * L2) / (2 * L1 * D)));
-    const a1 = base + Math.acos(c);
+    // the boom stops short of upright (row 66: raised further it leans back into the cab); a pose that would need more
+    // holds the boom there and points the stick at it, so the bucket comes out a little further
+    const a1 = Math.min(base + Math.acos(c), BOOM_MAX);
     const ex = L1 * Math.cos(a1), ey = L1 * Math.sin(a1);
     const s = Math.atan2(ty - ey, tz - ex);
     return [a1, s];

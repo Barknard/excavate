@@ -14,6 +14,7 @@ import { setUnloadSpot, unloadSpotOf } from '../teamup.js';
 //                                                    Backhoe loader
 // ======================================================================================================================
 const BH = { SW: [0, 0.92, -1.62], P0z: 0.2, P0y: 0.15, L1: 1.6, L2: 1.2 };
+const SWING_MAX = 1.45;   // how far the swing turns either side of straight back (rad, about 83 degrees)
 const BH_TEETH = new THREE.Vector3(0, -0.09, 0.6), BH_CUT = new THREE.Vector3(0, -0.03, 0.34);
 const BH_LOAD = new THREE.Vector3(0, 0.08, 0.27);   // the middle of the load in the bucket (bucket frame)
 // a bite fills the bucket over about this long of its drag, a share of it thrown up into the bucket as grains
@@ -188,6 +189,8 @@ export class Backhoe extends Machine {
   }
   setArm() {
     const p = this.pose;
+    // (the swing turns a little short of square to either side: further, its casting meets the machine's back; row 66)
+    p.swing = clamp(p.swing, -SWING_MAX, SWING_MAX);
     this.swing.rotation.y = Math.PI + p.swing;
     const [a1, s] = this.solveArm(p.r, p.y);
     this.hboom.rotation.x = -a1;
