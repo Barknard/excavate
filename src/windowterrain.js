@@ -15,7 +15,7 @@
 // clearMarks(), stamp(), line(), eraseCell(). Plus onShift() for the window and onChunkShown for the far terrain.
 import * as THREE from 'three';
 import { Sand, WATER_PACE } from './sim.js';
-import { Terrain, bendField, roughFrom } from './terrain.js';
+import { Terrain, bendField, roughFrom, digByte } from './terrain.js';
 import { CHUNK, FINE, MAP_X0, MAP_Z0 } from './chunks.js';
 
 const SLOTS = 4, V = FINE + 1, GV = V * V, SK = 4 * V, NV = GV + SK;
@@ -28,6 +28,7 @@ export function groundMaterials(contour) {
   const t = new Terrain(new Sand(16, 64), { kinds: true });
   if (contour) t.contour = contour;   // the shader reads this object when it compiles (terrain.js onBeforeCompile)
   t.mesh.geometry.dispose(); t.water.geometry.dispose();
+  t.mesh.material.userData.damp = t.damp; t.mesh.material.userData.dampOn = t.dampOn;   // the far ground's shower (row 42)
   return { material: t.mesh.material, waterMaterial: t.water.material, waterUniforms: t.waterUniforms, contour: t.contour };
 }
 
@@ -110,6 +111,7 @@ export class WindowTerrain {
     const dyn = (a, c, norm) => new THREE.BufferAttribute(a, c, norm).setUsage(THREE.DynamicDrawUsage);
     const sl = {
       cx: -1, cz: -1, built: false, prevH: new Float32Array(GV),
+      ref: new Float32Array(GV),   // the ground as laid under each vertex (row 45: how deep it is dug; see place)
       pos: dyn(new Float32Array(NV * 3), 3), nrm: dyn(new Float32Array(NV * 3), 3), col: dyn(new Float32Array(NV * 3), 3),
       gmat: dyn(new Uint8Array(NV * 4), 4, true), gmat2: dyn(new Uint8Array(NV * 4), 4, true), gmat3: dyn(new Uint8Array(NV * 4), 4, true),
       uv: dyn(new Float32Array(NV * 2), 2),
@@ -159,6 +161,8 @@ export class WindowTerrain {
       uv[v * 2] = x / REPEAT; uv[v * 2 + 1] = 1 - z / REPEAT;
       col[v * 3 + 2] = grainAt(cx * FINE + a, cz * FINE + b);
     }
+    // the ground as laid, for how deep each spot is dug (row 45): the store's own curve through its first heights
+    if (this.win.store.refInto) this.win.store.refInto(cx * FINE, cz * FINE, V, sl.ref);
     const top = (this.win.store.top || 12) + 2;
     sl.mesh.geometry.boundingBox.set(new THREE.Vector3(x0, -SKIRT - 1, z0), new THREE.Vector3(x0 + CHUNK, top, z0 + CHUNK));
     sl.mesh.geometry.boundingBox.getBoundingSphere(sl.mesh.geometry.boundingSphere);
@@ -268,8 +272,9 @@ export class WindowTerrain {
       if (sf >= 0 && sf <= hk) { wy = sf; wdv = sf - hk; wetv = true; }
     }
     const fx = s.vx ? s.vx[k] * WATER_PACE : 0, fz = s.vz ? s.vz[k] * WATER_PACE : 0;
-    let nx = 0, ny = 1, nz = 0, mo = 0, fl = 0, q = 0, pk = 128, rough = 0;
+    let nx = 0, ny = 1, nz = 0, mo = 0, fl = 0, q = 0, pk = 128, rough = 0, over = 255;
     if (!waterOnly) {
+      over = s.rock ? digByte(hk - s.rock[k]) : 255;   // row 45: the loose ground left over the rock
       const hl = h[i > 0 ? k - 1 : k], hr = h[i < n - 1 ? k + 1 : k], hd = h[j > 0 ? k - n : k], hu = h[j < n - 1 ? k + n : k];
       nx = hl - hr; ny = 2 * s.dx; nz = hd - hu;
       const l = Math.sqrt(nx * nx + ny * ny + nz * nz); nx /= l; ny /= l; nz /= l;
@@ -297,7 +302,8 @@ export class WindowTerrain {
           const v4 = v * 4;
           ga[v4] = q === 1 ? 255 : 0; ga[v4 + 1] = q === 2 ? 255 : 0; ga[v4 + 2] = q === 3 ? 255 : 0; ga[v4 + 3] = pk;
           g2[v4] = q === 4 ? 255 : 0; g2[v4 + 1] = q === 5 ? 255 : 0; g2[v4 + 2] = q === 6 ? 255 : 0; g2[v4 + 3] = q === 7 ? 255 : 0;
-          sl.gmat3.array[v4] = q === 8 ? 255 : 0; sl.gmat3.array[v4 + 1] = rough;
+          const g3 = sl.gmat3.array;
+          g3[v4] = q === 8 ? 255 : 0; g3[v4 + 1] = rough; g3[v4 + 2] = digByte(sl.ref[v] - hk); g3[v4 + 3] = over;
           if (b < sl.r0) sl.r0 = b; if (b > sl.r1) sl.r1 = b; sl.rows[b] = 1;
         }
         sl.wpos.array[v * 3 + 1] = wy; sl.wdep.array[v] = wdv;

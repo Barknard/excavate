@@ -360,6 +360,7 @@ export class Sand {
     this.moistBand.fill(0); this.moistTotal = 0;
     this.awake.fill(1);
     this.dirty.fill(1);
+    this.fillN = (this.fillN || 0) + 1;   // a fresh fill: the ground as laid (terrain.js: how deep a hole is, row 45)
   }
 
   // The starting ground: sand over most of the middle, a big soil patch, a clay hollow and a gravel pile near the
