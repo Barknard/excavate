@@ -1227,8 +1227,10 @@ export class Machine {
     switch (this.kind) {
       case 'dumptruck': case 'mixer': {
         // the bed or drum sits over the rear wheels; tipping the bed slides the load further back
-        const t = this.kind === 'dumptruck' ? clamp(this.tilt || 0, 0, 1) : 0;
-        py = -0.05 * fr; pp = -(0.03 + 0.025 * t) * fr;
+        // (row 86: a full dump bed sinks it 10 cm on its springs, the tail more than the nose; the wheels stay on the
+        // ground, feelGround, so the body is seen to come down over them)
+        const t = this.kind === 'dumptruck' ? clamp(this.tilt || 0, 0, 1) : 0, sq = this.kind === 'dumptruck' ? 0.1 : 0.05;
+        py = -sq * fr; pp = -(0.03 + 0.025 * t) * fr;
         break;
       }
       case 'watertruck': {

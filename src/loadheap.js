@@ -42,6 +42,8 @@ export class LoadHeap {
     this.w = o.w; this.l = o.l; this.nx = o.nx || 12; this.nz = o.nz || 16;
     this.cap = o.cap; this.fullH = o.fullH; this.wallH = o.wallH ?? 1e9;
     // the walls' tops, each side its own where they differ (a loader's bucket: high back and sides, the lip at the floor)
+    this.hold = o.hold ?? SLOSH_HOLD;   // the lean it shrugs off (a digger's bucket: 0.6, the most a swing leans it, so its swing
+    // spills nothing: the crew's checks want nothing beside the dig, and the sand stays in for the truck)
     this.wX = o.wallX ?? this.wallH; this.wZ0 = o.wallZ0 ?? this.wallH; this.wZ1 = o.wallZ1 ?? this.wallH; this.lip = o.lip || 'z0';
     this.floorFn = o.floor || null;
     const nx = this.nx, nz = this.nz, N = nx * nz;
@@ -221,8 +223,8 @@ export class LoadHeap {
     const nx = this.nx, nz = this.nz, H = this.h, F = this.fl;
     // only over the walls on the downhill side of the lean (the sand runs away from the push: +lean to -x / -z), and
     // only as much as the lean is past what the heap shrugs off: a normal swing dribbles a little, a hard stop dumps
-    const fx = Math.min(0.35, Math.max(0, (Math.abs(this.leanX) - SLOSH_HOLD) * SLOSH_K));
-    const fz = Math.min(0.35, Math.max(0, (Math.abs(this.leanZ) - SLOSH_HOLD) * SLOSH_K));
+    const fx = Math.min(0.35, Math.max(0, (Math.abs(this.leanX) - this.hold) * SLOSH_K));
+    const fz = Math.min(0.35, Math.max(0, (Math.abs(this.leanZ) - this.hold) * SLOSH_K));
     if (!fx && !fz) return 0;
     const iD = this.leanX > 0 ? 0 : nx - 1, jD = this.leanZ > 0 ? 0 : nz - 1;
     let out = 0, sx = 0, sz = 0;

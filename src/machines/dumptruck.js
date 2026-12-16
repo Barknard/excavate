@@ -369,9 +369,9 @@ export class DumpTruck extends TruckBase {
     const R = this.ride;
     if (!R) return;
     const f = Math.min(0.5, vol / this.capacity);
-    R.vy -= 7 * f;
+    R.vy -= 9 * f;
     R.vp += 3.5 * f * Math.max(-2, Math.min(2, l));
-    R.vr -= 5 * f * Math.max(-1, Math.min(1, side));
+    R.vr -= 4 * f * Math.max(-1, Math.min(1, side));
     this.quiet = false;
   }
   dropLoad() { /* the load stays in the bed */ }

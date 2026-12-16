@@ -414,7 +414,7 @@ export class Excavator {
     // sand carried in the bucket (row 78): a heap of what went in (loadheap.js), lying in the shell with its open side
     // up (the heap's frame is the bucket's turned over: heap up = toward the bucket's mouth), sliding the way the bucket
     // tips, so no two scoops look alike
-    this.heap = new LoadHeap({ w: 0.7, l: 0.88, nx: 10, nz: 12, cap: CAPACITY, fullH: 0.36, wallH: 0.06, lip: 'z1', floor: (x, z) => -bkInY(z - 0.03) });
+    this.heap = new LoadHeap({ w: 0.7, l: 0.88, nx: 10, nz: 12, cap: CAPACITY, fullH: 0.36, wallH: 0.06, hold: 0.6, lip: 'z1', floor: (x, z) => -bkInY(z - 0.03) });
     this.loadMesh = this.heap.mesh; this.loadMesh.name = 'loadMesh';
     this.loadMesh.rotation.z = Math.PI; this.loadMesh.position.set(0, 0, -0.03);
     this.bucket.add(this.loadMesh);
@@ -1369,7 +1369,11 @@ export class Excavator {
         const mo = { v: 0 };
         const mid = tip.clone().lerp(cutter, 0.5);
         // what the teeth take this frame: no more than the bucket fills by in a frame, nor than it still has room for
-        const room = Math.min(CAPACITY * bt.fill - this.load - (this.incoming || 0), CAPACITY * dt / FILL_T);
+        // (row 86: the last bucketful for a nearly full truck is only what its bed still has room for, so it tops the
+        // truck off and nothing runs over its sides onto the ground under its wheels)
+        const tr0 = this.dump && this.dump.truck, left = tr0 && tr0.capacity > 0 ? Math.max(3, tr0.capacity - tr0.load) : Infinity;
+        this.topOff = left < CAPACITY * bt.fill;
+        const room = Math.min(Math.min(CAPACITY * bt.fill, left) - this.load - (this.incoming || 0), CAPACITY * dt / FILL_T);
         for (const q of [tip, mid, cutter]) {
           const g = this.sand.cutBelow(q.x, q.z, 0.52, Math.max(0, cutFloor(this, q.x, q.z, q.y)), room - got, mo);
           if (g > 0) { got += g; mw += g * mo.v; if (g > gk) { gk = g; km = mo.mat; } }
@@ -1410,14 +1414,14 @@ export class Excavator {
       case 5: { // open the bucket and let the sand pour out
         p.th = lerp(f.th, -0.35, k);
         p.y = lerp(f.y, this.dumpGround() + B + 0.9, k);
-        if (k > 0.25 && this.load > 0) {
+        if (k > 0.12 && this.load > 0) {
           const lip = this.pointOnBucket(TEETH);
           const c = this.pointOnBucket(CUTTER);
           const gx = (lip.x + c.x) / 2, gz = (lip.z + c.z) / 2;
           const tr = this.dump.truck;
           // the load runs out over the lip as a stream of real grains: into the truck's bed when one is under it (the
           // bed catches them and its heap grows as they land), else onto the ground, where they build the heap
-          this.pourOut(CAPACITY * dt / (d * 0.6), lip, c, tr);
+          this.pourOut(CAPACITY * dt / (d * 0.85), lip, c, tr);   // (row 86: a slow, steady stream over most of the tip)
           this.particles.fines(lip, 2, this.loadMoist, this.loadMat);
           if (!tr && this.loadMat !== 2 && Math.random() < dt * 10) this.particles.dust({ x: gx, y: this.ground(gx, gz) + 0.1, z: gz }, 2);
           this.audio.setPour(1);

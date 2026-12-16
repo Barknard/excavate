@@ -157,7 +157,7 @@ export class Backhoe extends Machine {
     // the load in the hoe's bucket (row 78): a heap of what went in (loadheap.js), lying in the shell with its open side
     // up (its frame is the bucket's turned over); it stands in for the model's old blob (same name)
     const old = this.part('hload');
-    this.hheap = new LoadHeap({ w: 0.46, l: 0.56, nx: 8, nz: 9, cap: this.capacity, fullH: 0.22, wallH: 0.05, lip: 'z1', floor: (x, z) => -BH_IN(z - 0.03) });
+    this.hheap = new LoadHeap({ w: 0.46, l: 0.56, nx: 8, nz: 9, cap: this.capacity, fullH: 0.22, wallH: 0.05, hold: 0.6, lip: 'z1', floor: (x, z) => -BH_IN(z - 0.03) });
     this.hload = this.hheap.mesh; this.hload.name = 'hload';
     this.hload.rotation.z = Math.PI; this.hload.position.set(0, 0, -0.03);
     old.parent.add(this.hload); old.removeFromParent();
