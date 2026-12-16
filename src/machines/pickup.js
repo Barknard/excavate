@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { Machine } from './machine.js';
-import { BK, CB, CH, DK, LR, OR, RB, RD, ST, WH, Y, YD, AMB, axle, box, cab, clamp, cyl, lamp, lampMarker, marker, mats, rbox, steerWheel, torus, tube, HEFT } from './kit.js';
+import { BK, CB, CH, DK, LR, OR, RB, RD, ST, WH, Y, YD, AMB, axle, box, cab, clamp, cyl, lamp, lampMarker, tailMarkers, lightBarMarker, marker, mats, rbox, steerWheel, torus, tube, HEFT } from './kit.js';
 import { addWinch } from '../winch.js';
 
 // ======================================================================================================================
@@ -39,7 +39,6 @@ const PICK = {
   hits: [[0, 1.37, 1.2], [0, 1.67, 0], [0, 1.37, -1.2]],
   spareTrees: true,   // trees are too strong for it: it goes round them (contact.js, travel.js)
   beaconScale: 0.85,
-  lightBar: { w: 1.42, n: 8 },   // a full-width amber light bar on the roof, segments sweeping out and back (beacon.js LightBar)
 };
 // its springs: light and bouncy, a little lean in the turns (the other machines' weights are in kit.js HEFT)
 // tread: its knobbly 4x4 tyres grip soft, wet and slippery ground about a third better than a plain truck's (ride.js)
@@ -56,7 +55,6 @@ export class PickupTruck extends Machine {
   constructor(o) {
     super(o, PICK); this.surveying = null; this.found = null; this.winching = null;
     this.spareTrees = true;
-    if (this.beacon) { this.beacon.drop += LIFT; if (this.beacon.layoutPool) this.beacon.layoutPool(); }   // on its lift kit
   }
 
   static buildTemplate() {
@@ -89,7 +87,7 @@ export class PickupTruck extends Machine {
     }
     // the cab: glass all round, the site manager at the wheel (detail.js driver), mirrors both sides
     const roofY = cab(b, { y: 1.0, z: 0.02, w: 1.52, h: 0.74, d: 1.18, frame: WH, roof: WH, mirror: 2 });
-    // the light bar on the roof: a dark rail across the whole roof, the amber light bar on it (beacon.js LightBar)
+    // the light bar on the roof: a dark rail across the whole roof, the amber light bar on it (lights.js LightBar)
     b.add(rbox(1.5, 0.07, 0.24, 0.03), DK, 0, roofY + 0.03, 0.1);
     for (const sx of [-1, 1]) b.add(box(0.06, 0.08, 0.06), DK, sx * 0.66, roofY + 0.0, 0.1, 0, 0, 0, false);
     // the bed: a dark floor, white sides and tailgate with dark rail caps, a cab guard
@@ -116,9 +114,10 @@ export class PickupTruck extends Machine {
     offRoadBody(b, roofY);   // flares, rock sliders, snorkel, the spare wheel in the bed
     b.build(root);
     winchParts(root);   // the drum that turns, the hook on its fairlead (winch.js)
-    marker(root, 'beaconAt', 0, roofY + 0.07, 0.1);
+    lightBarMarker(root, [0, roofY + 0.065, 0.1], 1.42, 8);
     marker(root, 'exhaustAt', -0.52, 0.42, -2.06);
     lampMarker(root, 0, l0); lampMarker(root, 1, l1);
+    tailMarkers(root, { x: 0.74, y: 0.955, z: -1.98, w: 0.1, h: 0.13, rx: 0.74, ry: 0.83, rw: 0.1, rh: 0.08 });   // brake above, reverse below
     const wl = steerWheel(top, 'wFL', WX, WR, WW, 1.15, 1, ST, { lugs: 16 });
     const wr = steerWheel(top, 'wFR', -WX, WR, WW, 1.15, -1, ST, { lugs: 16 });
     const ra = axle(top, 'wR', [WX, -WX], WR, WW, -1.05, ST, { lugs: 16 });

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import * as FD from '../fleetdetail.js';
 import { LIM, Machine, _w } from './machine.js';
-import { BK, CB, DK, LR, ST, TAU, Y, YD, axle, box, cab, clamp, cyl, ease, lamp, lampMarker, lerp, marker, mats, precleaner, profile, rbox, stack, steerWheel, torus, tube, HEFT } from './kit.js';
+import { BK, CB, DK, LR, ST, TAU, Y, YD, axle, box, cab, clamp, cyl, ease, lamp, lampMarker, tailLamps, lerp, marker, mats, precleaner, profile, rbox, stack, steerWheel, torus, tube, HEFT } from './kit.js';
 
 // ======================================================================================================================
 //                                                    Motor grader
@@ -38,6 +38,7 @@ export class MotorGrader extends Machine {
     for (const sx of [-1, 1]) b.addT(box(0.02, 0.26, 0.6), m.grille, sx * 0.53, 1.24, -1.6);
     b.addT(box(1.0, 0.12, 0.02), m.hazard, 0, 0.82, -2.16);
     for (const sx of [-1, 1]) b.add(box(0.12, 0.08, 0.03), LR, sx * 0.4, 0.98, -2.12, 0, 0, 0, false);
+    tailLamps(b, root, 0.4, 0.98, -2.135, 0.12, 0.08, 'out');                       // brake and reverse lights (lights.js)
     const ex = stack(b, 0.3, 1.5, -1.75, 0.5);
     precleaner(b, -0.3, 1.5, -1.4);
     // rear ripper

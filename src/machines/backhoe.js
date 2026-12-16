@@ -3,7 +3,7 @@ import * as D from '../detail.js';
 import * as FD from '../fleetdetail.js';
 import { alongStroke } from '../region.js';
 import { LIM, Machine, _w } from './machine.js';
-import { BK, CB, DK, LR, Ram, ST, Y, YD, axle, box, cab, clamp, cyl, ease, gridInside, lamp, lampMarker, lerp, lerpAngle, loadKind, loadLook, marker, mats, pin, pointInPolygon, precleaner, profile, rbox, stack, steerWheel, tube, HEFT } from './kit.js';
+import { BK, CB, DK, LR, Ram, ST, Y, YD, axle, box, cab, clamp, cyl, ease, gridInside, lamp, lampMarker, tailLamps, lerp, lerpAngle, loadKind, loadLook, marker, mats, pin, pointInPolygon, precleaner, profile, rbox, stack, steerWheel, tube, HEFT } from './kit.js';
 import { loaderBucket } from './loaderbase.js';
 import { partLocal } from '../grains.js';
 import { truckComing } from '../team.js';
@@ -60,6 +60,7 @@ export class Backhoe extends Machine {
       b.add(box(0.15, 0.3, 0.3), Y, sx * 0.55, 0.92, -1.35);                       // stabilizer mounts
       b.add(box(0.1, 0.07, 0.03), LR, sx * 0.3, 1.0, -1.58, 0, 0, 0, false);
     }
+    tailLamps(b, root, 0.3, 1.0, -1.595, 0.1, 0.07);                                // brake and reverse lights (lights.js)
     b.add(rbox(0.7, 0.5, 0.38, 0.06), Y, 0, 0.86, -1.42);                           // kingpost frame
     b.addT(box(0.62, 0.12, 0.02), m.hazard, 0, 0.7, -1.62);
     b.add(box(0.26, 0.03, 0.16), DK, 0.62, 0.5, 0.0);
