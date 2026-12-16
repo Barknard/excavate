@@ -595,9 +595,10 @@ export class Machine {
     s.t = (s.t || 0) + dt;
     let load = 0.35;
     if (s.k === 'drive') {
-      // a long drive across the site: the ground route's legs go in front of it, planned from here (nav.js legsFor;
-      // a work pass, a lane backed up or a nudge keeps its own line)
-      if (!s.legsDone && !s.straight && !s.work && !s.lane && !s.pass && !s.rev && !s.touch && !s.giveWay && !s.hold) { const L = legsFor(this, s); if (L) { this.steps.unshift(...L); return 0.35; } }
+      // a drive that got stuck on the ground (the foreman's stuckTick marks it replan): the ground route's legs go in
+      // front of it, planned from here (nav.js legsFor; a work pass, a lane backed up or a nudge keeps its own line).
+      // Only then: legs on every long drive cost crew build time (C's crewcheck 33% to 29%) and planning time
+      if (s.replan && !s.legsDone && !s.straight && !s.work && !s.lane && !s.pass && !s.rev && !s.touch && !s.giveWay && !s.hold) { const L = legsFor(this, s); if (L) { this.steps.unshift(...L); return 0.35; } }
       this.drive = s;
       if ((s.must || s.goalT) && !s.detour) {
         // getting no nearer the work (boxed in by machines standing round it): after a while stop trying, calmly
