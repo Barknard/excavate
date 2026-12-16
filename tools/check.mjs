@@ -20,6 +20,8 @@
 //  10-15        crew, pour, work, grip, roll, ycycle: the lanes' own meters (see each stage below)
 //  16 stress     row 76: every machine with 3 orders and the particle sand on, sandbox and preserve, reported against
 //                16.7 ms a frame at the iPad 2019 estimate (reports only; fails if it does not run)
+//  17 build     row 77: a lake and a road built to the end, 80% on target (tools/buildrun.mjs --gate)
+//  18 nav        row 80: machines sent about the preserve arrive, not stuck, not into trees (tools/navcheck.mjs)
 //                --fast skips 6 and later
 import fs from 'fs';
 import path from 'path';
@@ -417,6 +419,16 @@ if (!FAST && !failed && !process.env.NOBUILD && fs.existsSync(path.join(GAME, 't
   const line = out.split('\n').find((l) => l.startsWith('buildgate:')) || '';
   if (r.status === 0) ok('build', line.replace(/^buildgate: /, ''));
   else fail('build', (out.split('\n').filter((l) => l.startsWith('FAIL') || l.startsWith('buildgate:')).join('; ') || 'the build check did not run:\n' + String(r.stderr || out).slice(-2000)));
+}
+// 18 nav: six machines sent about the preserve's hills and trees, trip after trip (Lane C, row 80, tools/navcheck.mjs):
+// most arrive, little time stuck, few bumps into trees (desktop, Dec 16 with the row 80 routing: 95% arrived, 0.9 s
+// stuck and 0.02 tree bumps a trip over 4 seeds; the limits leave room for one seed's spread)
+if (!FAST && !failed && !process.env.NONAV && fs.existsSync(path.join(GAME, 'tools/navcheck.mjs'))) {
+  const r = spawnSync(process.execPath, [path.join(GAME, 'tools/navcheck.mjs'), '--seeds', '1', '--secs', '150', '--min-arrived', '80', '--max-stuck', '3', '--max-trees', '0.25'], { cwd: GAME, encoding: 'utf8', timeout: 5 * 60 * 1000 });
+  const out = String(r.stdout || '');
+  const line = out.split('\n').find((l) => l.startsWith('nav all:')) || '';
+  if (r.status === 0) ok('nav', line.replace(/^nav all: /, ''));
+  else fail('nav', (out.split('\n').filter((l) => l.startsWith('FAIL') || l.startsWith('nav all:')).join('; ') || 'the nav check did not run:\n' + String(r.stderr || out).slice(-2000)));
 }
 fs.rmSync(RUN, { recursive: true, force: true });
 console.log(failed ? `\n${failed} stage(s) failed: do not push` : '\nall checks passed');

@@ -46,7 +46,7 @@ let seen = null, seenSize = 0, stamp = 1;
 // a boulder, or a face steeper than any sand pile stands (CLIFF_*: a loader still drives into a pile, a truck onto a
 // heap), from the world lane's terrain query; and the spots this machine got itself stuck on lately (noGo, marked by
 // the foreman's stuck watch). hardGround(m) -> (x, z) => true where it may not go, or null with nothing to ask.
-export const CLIFF_W = 0.9, CLIFF_T = 1.15;
+export const CLIFF_W = 0.9, CLIFF_T = 1.15, TRAVEL_SLOPE = 1.2, NEAR_GOAL = 3.5;
 // (row 71) soaked ground a machine stalls on before it gets that steep: the steepest rise over run it still climbs, by
 // the ground's state (ground.js feelOf), wheels then tracks, from the play lane's grip numbers (ride.js Heft BOG)
 export const WET_CLIMB = { slick: [0.17, 0.2], mud: [0.4, 0.5], soupy: [0.55, 0.68], slush: [0.55, 0.68] };
@@ -56,6 +56,11 @@ export function noGoAt(m, x, z) {
   for (const o of L) if ((x - o.x) * (x - o.x) + (z - o.z) * (z - o.z) < o.r * o.r) return true;
   return false;
 }
+// the machine's drive is a trip, not part of its work: no work pass, tool, reverse onto a spot or push into something
+export function travelDrive(m) {
+  const s = m && m.steps && m.steps[0];
+  return !!s && s.k === 'drive' && !s.work && !s.touch && !s.rear && !s.tool && !s.pass && !s.lane && !s.backout && !s.rev;
+}
 export function hardGround(m) {
   const s = m.sand, G = s && s.ground;
   const ask = G && typeof G.at === 'function';
@@ -63,7 +68,16 @@ export function hardGround(m) {
   // included; asked fresh each time (it sets as the plan goes on), and nothing at all while nothing is setting
   const wet = freshCells().length > 0;
   if (!ask && !wet && !(m._noGo && m._noGo.length)) return null;
-  const mv = ask ? moverOf(m) : null, cliff = mv && mv.tracked ? CLIFF_T : CLIFF_W;
+  const mv = ask ? moverOf(m) : null;
+  // (row 80, Eddie: "the truck kept trying to go up a hill too steep") a drive that is only getting somewhere (a
+  // child's move, a trip to a job) keeps to the ground this machine climbs (moverOf maxSlope, the same limit as the
+  // long-route planner's cost map); a drive into the work (a loader into a pile, a truck backing onto a heap) still
+  // goes up to the cliff line. TRAVEL_SLOPE: a little over the planner's limit, which is a soft cost there (navcheck:
+  // at 1.0 the blocked trips arrived 79% against 85% before, boxed in by ground they do climb; at 1.2, 88%)
+  // The last few metres to the drive's goal keep the cliff line: a spot the work asks for may stand on a bank (the
+  // water truck's stop beside a lake's raised rim), and a child may send it up a heap on purpose.
+  const full = !mv ? 0 : mv.tracked ? CLIFF_T : CLIFF_W, s0 = m.steps && m.steps[0];
+  const cliff = mv && travelDrive(m) ? Math.min(mv.maxSlope * TRAVEL_SLOPE, full) : full, gx = s0 ? +s0.x : NaN, gz = s0 ? +s0.z : NaN;
   const g = {}, memo = new Map();
   return (x, z) => {
     if (noGoAt(m, x, z)) return true;
@@ -75,7 +89,8 @@ export function hardGround(m) {
     if (v === undefined) {
       G.at((i - 32768) / 2 + 0.25, (j - 32768) / 2 + 0.25, g);
       const wc = WET_CLIMB[g.state];
-      v = g.on !== false && (g.obstacle === 2 || g.slope > cliff || (wc !== undefined && g.slope > wc[mv.tracked ? 1 : 0]));
+      const lim = cliff < full && (x - gx) * (x - gx) + (z - gz) * (z - gz) < NEAR_GOAL * NEAR_GOAL ? full : cliff;
+      v = g.on !== false && (g.obstacle === 2 || g.slope > lim || (wc !== undefined && g.slope > wc[mv.tracked ? 1 : 0]));
       memo.set(key, v);
     }
     return v;
@@ -377,7 +392,7 @@ export function groundRoute(m, gx, gz, opt = {}) {
 function searchGround(m, gx, gz, opt) {
   const s = m.sand, p = m.root.position, F = m.fleet && m.fleet.foreman;
   const dist = Math.hypot(gx - p.x, gz - p.z);
-  if (!s || dist < MIN_LEG) return [];
+  if (!s || dist < (opt.min ?? MIN_LEG)) return [];
   // a long trip across the preserve is planned on two-metre squares (the same work as a short one on one-metre ones)
   const GR = dist > 70 || opt.coarse ? GRID * 2 : GRID;
   const wheel = m.spec.steer === 'wheel';
@@ -388,7 +403,7 @@ function searchGround(m, gx, gz, opt) {
   const L = m && m.limits;
   const slopeMax = L && Number.isFinite(L.climb) ? L.climb : wheel ? SLOPE_W : SLOPE_T;
   const wade = L && Number.isFinite(L.wade) ? L.wade : wheel ? WADE_W : WADE_T;
-  const rad = m.radius || 1.6;
+  const rad = m.radius || 1.6, hwid = mv ? Math.min(1.2, mv.halfW * 0.85) : 0;
   // the grid: a box round start and goal with room to go round things, inside the ground the sim holds
   const mg = opt.margin ?? 14;
   const lim = (s.bound ?? s.size / 2) - 1.5, ox = s.far ? 0 : s.ox, oz = s.far ? 0 : s.oz;   // the preserve's bounds sit round the map's middle
@@ -434,6 +449,12 @@ function searchGround(m, gx, gz, opt) {
     let v = 1;
     if (G) {
       v = G.cost(x, z, mv);
+      // (row 80) the square is only open if the machine fits: ground it cannot take within its half-width of the
+      // middle closes it too (a truck routed along a ridge's foot otherwise drives with one side up the bank); not
+      // round where it stands, so it can always drive off
+      if (v < Infinity && (x - p.x) * (x - p.x) + (z - p.z) * (z - p.z) > (rad + 1) * (rad + 1)) {
+        for (let q = 0; q < 4 && v < Infinity; q++) if (G.cost(x + WX[q] * hwid, z + WZ[q] * hwid, mv) === Infinity) v = Infinity;
+      }
       if (v < Infinity) v = stillCost(v, x, z);
     } else if (!s.inside(x, z, 1)) v = Infinity;
     else {
@@ -521,7 +542,10 @@ function searchGround(m, gx, gz, opt) {
     for (; b > a + 1; b--) {
       const bi = path[b] % W, bj = (path[b] - bi) / W;
       const pathCost = (pre[b] - pre[a]) / Math.max(GR, Math.hypot(bi - ai, bj - aj) * GR);
-      if (lineCost(at, ai, aj, bi, bj, pathCost * 1.05 + 0.05) < Infinity) break;
+      // (row 80) a little dearer ground is worth a straight leg: each corner is a slow-down and a chance to cut it
+      // short over something worse, so the legs come out few and long (any-angle, as Theta* gives) rather than a
+      // stair-step of short ones; closed ground is never crossed
+      if (lineCost(at, ai, aj, bi, bj, Math.max(pathCost * 1.3, pathCost + 0.4)) < Infinity) break;
     }
     legs.push(path[b]);
     a = b;
@@ -541,6 +565,7 @@ function searchGround(m, gx, gz, opt) {
 }
 // recent routes (the last WORN_PLANS plans): each one another machine is on adds WORN_COST to a square it passes near
 const worn = [], WORN_PLANS = 12, WORN_COST = 0.4;
+const WX = [0.707, -0.707, 0.707, -0.707], WZ = [0.707, 0.707, -0.707, -0.707];
 function nearPath(pts, x, z, r) {
   for (let q = 1; q < pts.length; q++) {
     const a = pts[q - 1], b = pts[q], dx = b.x - a.x, dz = b.z - a.z, L2 = dx * dx + dz * dz || 1;
@@ -579,7 +604,7 @@ export function legSteps(m, x, z, base, opt) {
 // Planning is spread out: a crew sent off together asks in the same frame, so once PLAN_BUDGET ms have gone on plans
 // in the last BUDGET_WIN ms the rest wait (null, and the step is not marked done): call it on each tick of a drive
 // step until it has planned (s.legsDone), which costs nothing after that.
-const PLAN_BUDGET = 4, BUDGET_WIN = 60, spent = [];
+const PLAN_BUDGET = 4, BUDGET_WIN = 60, SHORT_LEG = 4, spent = [];
 const clock = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 export function legsFor(m, s) {
   if (!s || s.k !== 'drive' || s.noRoute || s.leg || s.trip || s.legsDone || !m.root || !m.sand) return null;   // a trip: travel.js plans it
@@ -590,8 +615,12 @@ export function legsFor(m, s) {
   spent.push({ t: now, ms: 0 });
   const mark = spent[spent.length - 1];
   const p = m.root.position;
-  if (Math.hypot(s.x - p.x, s.z - p.z) < MIN_LEG * 2) return null;
-  const all = legSteps(m, s.x, s.z, s, s.wide ? { wide: true } : undefined);
+  // (row 80) a short drive went straight at its goal whatever stood between (Eddie: "then into a tree, then another
+  // too-steep area"). A wheeled machine's short drive is planned turn by turn (routeSearch, which keeps to the ground
+  // it climbs); a crawler or skid steer steers straight, so it gets legs round anything on its line too
+  const d = Math.hypot(s.x - p.x, s.z - p.z), short = m.spec && m.spec.steer !== 'wheel' ? SHORT_LEG : MIN_LEG * 2;
+  if (d < short) return null;
+  const all = legSteps(m, s.x, s.z, s, s.wide ? { wide: true, min: short } : { min: short });
   mark.ms = clock() - now;
   return all.length > 1 ? all.slice(0, -1) : null;
 }
