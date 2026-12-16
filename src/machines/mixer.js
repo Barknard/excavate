@@ -14,7 +14,7 @@ import { BOOM, FOLDED, LEGS, QUARTERS, addCells, buildBoom, left, newJob, pathOf
 // ------------------------------------------------------------------ cement mixer
 export const MIX_CAP = 120;
 const MIXER = {
-  ...TRUCK_COMMON, kind: 'mixer', label: 'Cement Mixer', action: 'pour', speed: 1.9, capacity: MIX_CAP, helps: false,
+  ...TRUCK_COMMON, kind: 'mixer', climb: 0.4, label: 'Cement Mixer', action: 'pour', speed: 1.9, capacity: MIX_CAP, helps: false,
   halfSize: { x: 1.14, y: 2.6, z: 2.77 }, boxOffset: { x: 0, y: 0, z: -0.39 },
   voice: { pitch: 0.9, gain: 0.45, kind: 'diesel' },
   bed: [0, 2.3, -2.05],

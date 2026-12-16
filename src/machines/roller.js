@@ -8,6 +8,7 @@ import { BK, CB, CH, DK, LR, ST, TAU, Y, YD, axle, box, clamp, cyl, lamp, lampMa
 // ======================================================================================================================
 const ROLLER = {
   kind: 'roller', label: 'Road Roller', action: 'roll', steer: 'wheel', speed: 1.3, turnR: 2.4,
+  climb: 0.35, tilt: 0.4,   // smooth steel drum: little grip uphill, and a roller tips across a slope sooner (row 49)
   radius: 2.1, halfSize: { x: 1.1, y: 2.35, z: 1.65 }, boxOffset: { x: 0, y: 0, z: -0.08 },
   discs: [[0.9, 1.08], [-0.85, 1.05]], foot: { l: 0.95, w: 0.9 },
   voice: { pitch: 1.1, gain: 0.4, kind: 'diesel' },

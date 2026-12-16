@@ -30,7 +30,7 @@ import { addWinch } from '../winch.js';
 //                       foreman's findings (foreman.js newFound) and whether every stop was looked at
 //   surveying (the survey under way, or null)       found (the findings so far)
 const PICK = {
-  kind: 'pickup', label: 'Site Pickup', action: 'survey', steer: 'wheel', speed: 2.7, turnR: 2.4, helps: false, capacity: 0,
+  kind: 'pickup', label: 'Site Pickup', action: 'survey', steer: 'wheel', speed: 2.7, turnR: 2.4, climb: 0.5, wade: 0.3, helps: false, capacity: 0,
   radius: 2.1, halfSize: { x: 1.0, y: 2.26, z: 2.12 }, boxOffset: { x: 0, y: 0, z: 0.08 },
   discs: [[1.0, 0.98], [-0.92, 0.98]], foot: { l: 1.1, w: 0.84 },
   voice: { pitch: 1.12, gain: 0.34, kind: 'diesel' },

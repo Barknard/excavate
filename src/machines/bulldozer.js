@@ -14,6 +14,7 @@ const DZ = { TX: 0.8, A: 1.0, R: 0.26, BLADE_Z: 1.75, BW: 2.3, PIV: [0, 0.35, -0
 const DZ_CUT = 0.4, DZ_HMAX = 0.62, DZ_REPEAT = 2, DZ_LEFT = 0.25;
 const DOZER = {
   kind: 'bulldozer', label: 'Bulldozer', action: 'push', steer: 'track', speed: 1.45, turnRate: 1.25,
+  climb: 0.7, wade: 0.45,   // low, heavy and wide on its tracks: the best climber on the site (row 49)
   radius: 2.05, halfSize: { x: 1.22, y: 2.2, z: 1.95 }, boxOffset: { x: 0, y: 0, z: 0 },
   discs: [[0.8, 1.28], [-0.6, 1.15]], foot: { l: 1.0, w: 0.8 },
   voice: { pitch: 0.78, gain: 0.55, kind: 'tracks' },

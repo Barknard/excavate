@@ -3,6 +3,7 @@
 // The moves copy Machine.moveBy exactly (forward: the rear axle follows the arc; backing: the centre does),
 // so a planned route replays on the sand the way it was planned.
 import { feet, obstacleDiscs } from './contact.js';
+import { moverOf } from './ground.js';
 
 const STEP = 0.7, SUB = 4, CELL = 0.45, NH = 32, MAX_EXP = 7000;
 const TAU = Math.PI * 2;
@@ -241,4 +242,247 @@ export function* routeSearch(m, goal, opts = {}) {
   }
   out.found = !!found; out.exp = exp;
   return out;
+}
+
+// ------------------------------------------------------------------ long routes over the ground (row 70)
+// The search above is for the last few metres (lining up, backing in). A drive across the site first gets a coarse
+// route over the ground itself, the way a driver reads a site before setting off: a grid of one-metre squares, each
+// with a cost for this machine (tracked or wheeled, its size), searched with A* and then pulled tight into a few
+// straight legs (each leg checked square by square, so pulling tight never cuts across a bad patch). The ground's
+// cost comes from the world lane's terrain query (sand.ground.cost, ground.js) where there is one; otherwise:
+//   ground     foreman.goes (mud, snow, soft ground and steep slopes slow wheels; tracks float and grip)
+//   slope      too steep to drive at all: wheels above SLOPE_W, tracks above SLOPE_T (the hill, a pit's wall)
+//   water      shallow water costs, deeper than a machine wades (WADE_W, WADE_T) is closed
+//   in the way the crane's footing and the props, and machines standing still (parked, asleep, working in place),
+//              grown by this machine's size; a band round them costs a little, so routes keep a sensible gap
+//   work       other machines' painted work areas (a pit being dug, a pad being rolled) cost extra: drive round
+// Machines on the move are left out: they will have moved on, and the local search and give-way deal with them.
+// groundRoute(m, x, z) -> [{ x, z }] the legs' ends (the last is the goal), or null when the way is straight enough
+// to just drive (no leg needed) or no way was found. legSteps(m, x, z, base) turns it into drive steps.
+const GRID = 1, SLOPE_W = 0.62, SLOPE_T = 1.05, WADE_W = 0.32, WADE_T = 0.6, MIN_LEG = 6;
+export const routeStats = { plans: 0, legs: 0, straight: 0, none: 0, ms: 0 };
+export function groundRoute(m, gx, gz, opt = {}) {
+  const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
+  routeStats.plans++;
+  const out = searchGround(m, gx, gz, opt);
+  routeStats.ms += (typeof performance !== 'undefined' ? performance.now() : 0) - t0;
+  if (out === null) routeStats.none++; else if (out.length <= 1) routeStats.straight++; else routeStats.legs += out.length - 1;
+  return out && out.length > 1 ? out : null;
+}
+function searchGround(m, gx, gz, opt) {
+  const s = m.sand, p = m.root.position, F = m.fleet && m.fleet.foreman;
+  const dist = Math.hypot(gx - p.x, gz - p.z);
+  if (!s || dist < MIN_LEG) return [];
+  // a long trip across the preserve is planned on two-metre squares (the same work as a short one on one-metre ones)
+  const GR = dist > 70 ? GRID * 2 : GRID;
+  const wheel = m.spec.steer === 'wheel';
+  // the world lane's terrain query (ground.js, row 70) knows the ground beyond the sim window too, the tracks and
+  // the trees; without it (a test's bare sim) the costs below come from the sim and the foreman
+  const G = s.ground && typeof s.ground.cost === 'function' ? s.ground : null, mv = G ? moverOf(m) : null;
+  const slopeMax = wheel ? SLOPE_W : SLOPE_T, wade = wheel ? WADE_W : WADE_T;
+  const rad = m.radius || 1.6;
+  // the grid: a box round start and goal with room to go round things, inside the ground the sim holds
+  const mg = opt.margin ?? 14;
+  const lim = (s.bound ?? s.size / 2) - 1.5, ox = s.far ? 0 : s.ox, oz = s.far ? 0 : s.oz;   // the preserve's bounds sit round the map's middle
+  const x0 = Math.max(Math.min(p.x, gx) - mg, ox - lim), x1 = Math.min(Math.max(p.x, gx) + mg, ox + lim);
+  const z0 = Math.max(Math.min(p.z, gz) - mg, oz - lim), z1 = Math.min(Math.max(p.z, gz) + mg, oz + lim);
+  const W = Math.max(2, Math.ceil((x1 - x0) / GR)), H = Math.max(2, Math.ceil((z1 - z0) / GR));
+  const cxOf = (i) => x0 + (i + 0.5) * GR, czOf = (j) => z0 + (j + 0.5) * GR;
+  // what stands still: props (the crane's footing, rocks, toys, the preserve's trees and boulders) and machines that
+  // are not driving, as discs [x, z, r]
+  const all = obstacleDiscs(m), still = [];
+  let k = 0;
+  for (const o of m.fleet || []) {
+    if (o === m || !o.root) continue;
+    const n = feet(o).length;
+    const moving = o.state === 'driving' || o.state === 'waking' || (o.steps && o.steps[0] && o.steps[0].k === 'drive');
+    if (!moving) for (let q = 0; q < n; q++) still.push(all[(k + q) * 3], all[(k + q) * 3 + 1], all[(k + q) * 3 + 2]);
+    k += n;
+  }
+  for (let q = k * 3; q < all.length; q++) still.push(all[q]);
+  // only the ones that reach into the grid (the preserve has hundreds of trees and rocks)
+  for (let q = still.length - 3; q >= 0; q -= 3) {
+    const r = still[q + 2] + rad + 2;
+    if (still[q] < x0 - r || still[q] > x1 + r || still[q + 1] < z0 - r || still[q + 1] > z1 + r) still.splice(q, 3);
+  }
+  const areas = [];
+  for (const o of m.fleet || []) if (o !== m && o.area && !o.area.finished && o.area.contains) areas.push(o.area);
+  // what stands still closes the squares it covers (grown by this machine's size) and makes those beside it dearer;
+  // other machines' painted areas cost extra
+  const stillCost = (v, x, z) => {
+    for (let q = 0; q < still.length; q += 3) {
+      const d = Math.hypot(x - still[q], z - still[q + 1]) - still[q + 2] - rad * 0.75;
+      if (d < 0.2) return Infinity;
+      if (d < 1.6) v += (1.6 - d) * 1.2;
+    }
+    for (const a of areas) if (a.contains(x, z, 0.5)) return v + 3;
+    return v;
+  };
+  const cost = new Float32Array(W * H).fill(-1);
+  const at = (i, j) => {
+    const c = j * W + i;
+    if (cost[c] >= 0) return cost[c];
+    const x = cxOf(i), z = czOf(j);
+    let v = 1;
+    if (G) {
+      v = G.cost(x, z, mv);
+      if (v < Infinity) v = stillCost(v, x, z);
+    } else if (!s.inside(x, z, 1)) v = Infinity;
+    else {
+      const e = GR * 0.5;
+      const sl = Math.hypot(s.heightAt(x + e, z) - s.heightAt(x - e, z), s.heightAt(x, z + e) - s.heightAt(x, z - e)) / (2 * e);
+      const w = s.w ? s.sample(s.w, x, z) : 0;
+      if (sl > slopeMax || w > wade) v = Infinity;
+      else {
+        if (F) v /= Math.max(0.12, F.goes(m, x, z));
+        if (w > 0.03) v += w * (wheel ? 18 : 8);
+        v += sl * (wheel ? 2.5 : 1);
+        v = stillCost(v, x, z);
+      }
+    }
+    cost[c] = v;
+    return v;
+  };
+  // the search also pays for squares on other machines' recent routes (so a crew spreads over the ways round);
+  // pulling the route tight does not, so in the open the legs stay few and straight
+  const near = worn.filter((t) => t.m !== m && t.x1 + t.r > x0 && t.x0 - t.r < x1 && t.z1 + t.r > z0 && t.z0 - t.r < z1);
+  const wc = near.length ? new Float32Array(W * H).fill(-1) : null;
+  const wornAt = (i, j) => {
+    const v = at(i, j);
+    if (v === Infinity || !wc) return v;
+    const c = j * W + i;
+    if (wc[c] >= 0) return v + wc[c];
+    const x = cxOf(i), z = czOf(j);
+    let u = 0;
+    for (const t of near) if (x > t.x0 - t.r && x < t.x1 + t.r && z > t.z0 - t.r && z < t.z1 + t.r && nearPath(t.pts, x, z, t.r) && ++u >= 3) break;
+    wc[c] = u * WORN_COST;
+    return v + wc[c];
+  };
+  const cell = (x, z) => [Math.min(W - 1, Math.max(0, Math.floor((x - x0) / GR))), Math.min(H - 1, Math.max(0, Math.floor((z - z0) / GR)))];
+  const [si, sj] = cell(p.x, p.z), [ti, tj] = cell(gx, gz);
+  // a straight drive that crosses nothing worse than plain ground needs no plan
+  if (lineCost(at, si, sj, ti, tj, 1.3) < Infinity) return [{ x: gx, z: gz }];
+  // A* (8 neighbours); the start square always opens (the machine is there), the goal square may be poor ground
+  const N = W * H, g = new Float32Array(N).fill(Infinity), from = new Int32Array(N).fill(-1), shut = new Uint8Array(N);
+  const open = new Heap(), S0 = sj * W + si, T = tj * W + ti;
+  const hh = (i, j) => { const dx = Math.abs(i - ti), dz = Math.abs(j - tj); return (Math.max(dx, dz) + 0.414 * Math.min(dx, dz)) * GR; };
+  g[S0] = 0; open.push({ c: S0, f: hh(si, sj) });
+  let found = false, best = S0, bh = Infinity, n = 0;
+  while (open.size && n < 8000) {
+    const { c } = open.pop();
+    if (shut[c]) continue;
+    shut[c] = 1; n++;
+    if (c === T) { found = true; break; }
+    const i = c % W, j = (c - i) / W;
+    const h0 = hh(i, j);
+    if (h0 < bh) { bh = h0; best = c; }
+    for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
+      if (!di && !dj) continue;
+      const a = i + di, b = j + dj;
+      if (a < 0 || b < 0 || a >= W || b >= H) continue;
+      const nc = b * W + a;
+      if (shut[nc]) continue;
+      let v = nc === T ? Math.min(at(a, b), 6) : wornAt(a, b);
+      if (v === Infinity) continue;
+      if (di && dj && (at(i + di, j) === Infinity || at(i, j + dj) === Infinity)) continue;   // no cutting a corner
+      const ng = g[c] + v * GR * (di && dj ? 1.414 : 1);
+      if (ng < g[nc]) { g[nc] = ng; from[nc] = c; open.push({ c: nc, f: ng + hh(a, b) }); }
+    }
+  }
+  if (!found) {
+    if (!opt.partial || best === S0) return null;
+  }
+  const end = found ? T : best;
+  const path = [];
+  for (let c = end; c >= 0; c = from[c]) path.push(c);
+  path.reverse();
+  // the plain ground cost along the grid path (no route-sharing cost), summed, for the pull-tight test below
+  const pre = new Float32Array(path.length);
+  for (let q = 1; q < path.length; q++) {
+    const i = path[q] % W, j = (path[q] - i) / W, pi = path[q - 1] % W, pj = (path[q - 1] - pi) / W;
+    pre[q] = pre[q - 1] + Math.min(at(i, j), 6) * GR * (i !== pi && j !== pj ? 1.414 : 1);
+  }
+  // pull tight: from each corner, the farthest square further on that a straight leg reaches at no more cost per
+  // metre than the grid path took
+  const legs = [];
+  let a = 0;
+  while (a < path.length - 1) {
+    let b = path.length - 1;
+    const ai = path[a] % W, aj = (path[a] - ai) / W;
+    for (; b > a + 1; b--) {
+      const bi = path[b] % W, bj = (path[b] - bi) / W;
+      const pathCost = (pre[b] - pre[a]) / Math.max(GR, Math.hypot(bi - ai, bj - aj) * GR);
+      if (lineCost(at, ai, aj, bi, bj, pathCost * 1.05 + 0.05) < Infinity) break;
+    }
+    legs.push(path[b]);
+    a = b;
+  }
+  let pts = legs.map((c) => { const i = c % W; return { x: cxOf(i), z: czOf((c - i) / W) }; });
+  if (found) pts[pts.length - 1] = { x: gx, z: gz };
+  // a corner a stride or two from the last one (or from the start) is the grid's stair-step, not a turn worth a stop
+  const kept = [];
+  let lx = p.x, lz = p.z;
+  pts.forEach((q, n) => { if (n === pts.length - 1 || Math.hypot(q.x - lx, q.z - lz) >= 2.5) { kept.push(q); lx = q.x; lz = q.z; } });
+  pts = kept;
+  // remember where this route runs, so the next machines sent off spread over the ways round instead of queueing in one
+  const wp = [{ x: p.x, z: p.z }, ...pts];
+  worn.push({ m, n: routeStats.plans, pts: wp, r: rad + 1, x0: Math.min(...wp.map((q) => q.x)), x1: Math.max(...wp.map((q) => q.x)), z0: Math.min(...wp.map((q) => q.z)), z1: Math.max(...wp.map((q) => q.z)) });
+  while (worn.length && routeStats.plans - worn[0].n > WORN_PLANS) worn.shift();
+  return pts;
+}
+// recent routes (the last WORN_PLANS plans): each one another machine is on adds WORN_COST to a square it passes near
+const worn = [], WORN_PLANS = 12, WORN_COST = 0.4;
+function nearPath(pts, x, z, r) {
+  for (let q = 1; q < pts.length; q++) {
+    const a = pts[q - 1], b = pts[q], dx = b.x - a.x, dz = b.z - a.z, L2 = dx * dx + dz * dz || 1;
+    const t = Math.max(0, Math.min(1, ((x - a.x) * dx + (z - a.z) * dz) / L2));
+    if (Math.hypot(x - a.x - dx * t, z - a.z - dz * t) < r) return true;
+  }
+  return false;
+}
+// the worst cost per square along the straight line between two squares (Infinity when any square on it costs more
+// than `cap` per metre, or is closed)
+function lineCost(at, ai, aj, bi, bj, cap) {
+  const n = Math.max(1, Math.ceil(Math.hypot(bi - ai, bj - aj) * 2));
+  let worst = 0;
+  for (let q = 0; q <= n; q++) {
+    const i = Math.round(ai + (bi - ai) * q / n), j = Math.round(aj + (bj - aj) * q / n);
+    if (q === 0) continue;   // the square it stands on (its own spot is open, whatever stands beside it)
+    const v = at(i, j);
+    if (v > cap) return Infinity;
+    if (v > worst) worst = v;
+  }
+  return worst;
+}
+// the drive steps for a trip to (x, z): a step to each leg's end but the last, then the trip's own step (base, which
+// keeps its own tol, face, rear and so on). One step, base alone, when the way is clear.
+export function legSteps(m, x, z, base) {
+  const r = groundRoute(m, x, z);
+  if (!r) return [base];
+  const steps = [];
+  for (let q = 0; q < r.length - 1; q++) steps.push({ k: 'drive', x: r[q].x, z: r[q].z, tol: 1.3, leg: true, noRoute: true, maxT: 40 });
+  steps.push(base);
+  return steps;
+}
+// the hook for the machine's step runner (machine.js, Lane V): when a drive step starts, legsFor(m, s) gives the leg
+// steps to put in front of it, or null (a short drive, one already routed, a leg itself, or a step marked noRoute).
+// The legs are planned from where the machine is now, so a drive late in a plan gets a route that fits the ground then.
+// Planning is spread out: a crew sent off together asks in the same frame, so once PLAN_BUDGET ms have gone on plans
+// in the last BUDGET_WIN ms the rest wait (null, and the step is not marked done): call it on each tick of a drive
+// step until it has planned (s.legsDone), which costs nothing after that.
+const PLAN_BUDGET = 4, BUDGET_WIN = 60, spent = [];
+const clock = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+export function legsFor(m, s) {
+  if (!s || s.k !== 'drive' || s.noRoute || s.leg || s.trip || s.legsDone || !m.root || !m.sand) return null;   // a trip: travel.js plans it
+  const now = clock();
+  while (spent.length && now - spent[0].t > BUDGET_WIN) spent.shift();
+  if (spent.reduce((a, q) => a + q.ms, 0) >= PLAN_BUDGET) return null;
+  s.legsDone = true;
+  spent.push({ t: now, ms: 0 });
+  const mark = spent[spent.length - 1];
+  const p = m.root.position;
+  if (Math.hypot(s.x - p.x, s.z - p.z) < MIN_LEG * 2) return null;
+  const all = legSteps(m, s.x, s.z, s);
+  mark.ms = clock() - now;
+  return all.length > 1 ? all.slice(0, -1) : null;
 }

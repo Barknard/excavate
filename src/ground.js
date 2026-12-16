@@ -14,7 +14,8 @@
 //       water   depth of water standing or running there; wet: moisture 0 dry .. 1 soaked (standing water counts 1)
 //       pack    0 loose .. 255 rolled hard (128 undisturbed)
 //       firm    how little it gives under a load, grip: how well a wheel holds, 0..1 (materials.js feelOf)
-//       state   'dry', 'damp', 'soaked', 'mud' or 'flooded' (row 71 grows these into the wet ground states)
+//       state   'dry', 'damp', 'flooded', or soaked by kind: 'soupy' sand, 'mud' soil (and mud), 'slick' clay, 'slush'
+//               snow, 'soaked' gravel, rock and grass (row 71)
 //       road    1 on a dirt track or its turning pad, 2 in the yard (preserve), 0 elsewhere
 //       obstacle 0 clear, 1 a tree (a way round is nicer), 2 a boulder (no way through)
 //   moverOf(m)             a machine's driving numbers: { kind, tracked, skid, halfW, halfL, maxSlope, maxWade, plow }
@@ -142,7 +143,7 @@ export class GroundQuery {
     }
     out.kind = kind; out.under = under; out.water = water; out.wet = wet; out.pack = pack;
     feelOf(kind, wet, pack, out);
-    out.state = water > 0.1 ? 'flooded' : kind === MUD ? 'mud' : wet >= 0.8 ? 'soaked' : wet > 0.3 ? 'damp' : 'dry';
+    if (water > 0.1) out.state = 'flooded';   // else feelOf's: dry, damp, or the kind's own soaked word (soupy, mud, slick, slush, soaked)
     out.road = st ? this.roadAt(x, z) : 0;
     out.obstacle = this.obstacleAt(x, z);
     return out;
@@ -157,6 +158,7 @@ export class GroundQuery {
     if (soft > 0) c += soft * (mv.tracked ? 1 : 5);
     const slip = 0.75 - g.grip;
     if (slip > 0 && !mv.tracked) c += slip * 4;
+    if (!mv.tracked) c += g.slope * (1 - g.grip) * 8;   // (row 71: a slick slope is worse than a slick flat)
     if (g.kind === SNOW && !mv.tracked && !mv.plow) c += 0.8;
     if (g.obstacle === 1) c += mv.tracked ? 2 : 4;
     if (g.road) c *= g.road === 2 ? 0.45 : 0.4;

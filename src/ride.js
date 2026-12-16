@@ -176,6 +176,19 @@ export function sagAt(sag, z, A) {
 //                           the body still sways
 //   H.py, H.pp, H.pr        the pose its load and arms give it (set by the machine): drop, nose down, roll
 //   H.apply(ride)           hand the pose and the sway to the springs
+// How steep and how deep a machine can go (row 49), from its spec (spec.climb, spec.tilt, spec.wade) or else its steer
+// type: climb and tilt as rise over run along it and across it, wade as standing water depth. The planners read these
+// (m.limits: ground.js moverOf, nav.js), and the machine itself stops at the edge of them (machine.js overEdge).
+// A load takes some of the climb off (Machine.climbNow).
+export const LIMITS = {
+  track: { climb: 0.62, tilt: 0.7, wade: 0.35 },   // about 32 degrees up, 35 across
+  skid: { climb: 0.5, tilt: 0.45, wade: 0.25 },    // short and narrow: tips across sooner than it stalls up
+  wheel: { climb: 0.45, tilt: 0.5, wade: 0.25 },   // about 24 degrees up, 27 across
+};
+export function limitsOf(spec) {
+  const S = spec || {}, d = LIMITS[S.steer] || LIMITS.track;
+  return { climb: S.climb ?? d.climb, tilt: S.tilt ?? d.tilt, wade: S.wade ?? d.wade };
+}
 const clampH = (v, a, b) => (v < a ? a : v > b ? b : v);
 const DRY = { firm: 0.4, grip: 0.75 };
 const THR0 = 0.2;   // pulling away starts at this share of full speed

@@ -8,6 +8,7 @@
 // machine says readyForLoad(helper). Everything here runs a few times a second at most and costs next to nothing.
 import * as THREE from 'three';
 import { Region } from './region.js';
+import { GROUND } from './materials.js';
 
 export const DIGGERS = ['loader', 'excavator', 'skidsteer', 'backhoe'];
 export const BUCKETERS = ['loader', 'skidsteer'];
@@ -85,8 +86,107 @@ export function areasOf(fleet) {
   return out;
 }
 
-// a good place to dig for sand: the highest ground in a ring round (cx, cz), clear of painted areas and other machines
-export function sourceSpot(sand, fleet, cx, cz, { r0 = 0, r1 = 8, step = 1, avoid = [], keep = [], from = null, lowest = false, shun = null } = {}) {
+// ------------------------------------------------------------------ the supply depot (row 62)
+// A yard's stockpiles, one per kind of ground (the world lane places them and sets fleet.depot):
+//   depot.piles [{ id, kind: a materials.js GROUND name ('sand', 'soil', 'gravel', 'clay', 'rock'...), x, z, r }], depot.amount(pile) -> sand on it now
+// The fleet works it like a real supply yard: a machine that needs stuff to bring or to fill with takes it from the
+// pile of that kind with enough on it, and sand dug out of a painted area goes back onto the pile of its kind when
+// nobody picked a dump spot. A pile that runs low is marked (pile.low), and the foreman sends a digger to dig more
+// of that kind and its trucks bring it back (foreman.js restock).
+export const DEPOT_TAKE = 30;    // a pile needs at least this much on it (about one truckload) to be taken from
+const DEPOT_REACH = 70;          // a pile farther than this from the work is not worth the drive
+export const kindName = (mat) => (GROUND[mat] && GROUND[mat].name) || 'sand';
+// a pile's ground kind (the world lane's piles give a number, with a name beside it; a name alone works too)
+export function pileKind(P) {
+  if (typeof P.kind === 'number') return P.kind;
+  const n = P.kind || P.name;
+  const k = GROUND.findIndex((g) => g.name === n);
+  return k >= 0 ? k : 0;
+}
+// enough on a pile to take from, and when a restocked pile is full again: by its share of what it was laid with
+// where the depot says (depot.full), else by truckloads
+export function pileHasEnough(D, P, a = D.amount(P)) {
+  const f = D.full ? D.full(P) : 0;
+  return f > 0 ? a >= f * 0.15 : a >= DEPOT_TAKE;
+}
+export function pileStocked(D, P, a = D.amount(P)) {
+  const f = D.full ? D.full(P) : 0;
+  return f > 0 ? a >= f * 0.6 : a >= DEPOT_TAKE * 4;
+}
+export function depotOf(fleet) {
+  const D = fleet && fleet.depot;
+  return D && D.piles && D.piles.length && typeof D.amount === 'function' ? D : null;
+}
+const usable = (sand, P, x, z, reach = DEPOT_REACH) => sand.inside(P.x, P.z, 2) && Math.hypot(P.x - x, P.z - z) < reach;
+// the pile a load of ground kind mat goes onto: that kind's pile, or none (a kind the depot does not keep stays put)
+export function depotPileFor(fleet, sand, mat, x, z) {
+  const D = depotOf(fleet);
+  if (!D) return null;
+  let best = null, bd = Infinity;
+  for (const P of D.piles) {
+    if (pileKind(P) !== mat || !usable(sand, P, x, z)) continue;
+    const d = Math.hypot(P.x - x, P.z - z);
+    if (d < bd) { bd = d; best = P; }
+  }
+  return best;
+}
+// the kind of ground most of a painted area is (what a digger there brings up)
+export function areaKind(sand, area) {
+  const n = new Array(GROUND.length).fill(0);
+  let k = 0;
+  for (const c of area.list) { if ((k++ & 3) !== 0) continue; const m = sand.mat[c]; if (m < n.length) n[m]++; }
+  let best = 0;
+  for (let i = 1; i < n.length; i++) if (n[i] > n[best]) best = i;
+  return best;
+}
+// three spots on a pile's near side, where a truck tips its load (the pile grows outward from there)
+function pileSpots(sand, P, fx, fz) {
+  let ux = fx - P.x, uz = fz - P.z; const d = Math.hypot(ux, uz) || 1; ux /= d; uz /= d;
+  const r = Math.max(1.2, P.r * 0.5), lim = (sand.bound ?? sand.size / 2) - 2.5;
+  const c = { x: P.x + ux * r, z: P.z + uz * r };
+  return [0, 2.4, -2.4].map((o) => ({ x: Math.max(-lim, Math.min(lim, c.x - uz * o)), z: Math.max(-lim, Math.min(lim, c.z + ux * o)), cells: null, depot: P }));
+}
+// where sand dug from (x, z), of kind mat, is tipped when nobody picked a spot: its pile at the depot, or null
+export function depotDump(fleet, sand, mat, x, z) {
+  const P = depotPileFor(fleet, sand, mat, x, z);
+  return P ? pileSpots(sand, P, x, z) : null;
+}
+// where to take stuff from for work at (x, z): the pile of kind mat (any kind when mat < 0, sand first) with enough
+// on it. A pile of the wanted kind that is too low is marked so the foreman restocks it, and the next pile serves.
+export function depotTake(fleet, sand, x, z, mat = -1, keep = [], shun = null, reach = DEPOT_REACH) {
+  const D = depotOf(fleet);
+  if (!D) return null;
+  const want = mat >= 0 ? mat : -1;
+  let best = null, bs = Infinity;
+  for (const P of D.piles) {
+    const k = pileKind(P);
+    if (!usable(sand, P, x, z, reach) || (want >= 0 && k !== want) || k === GROUND.findIndex((g) => g.name === 'rock')) continue;
+    if (!pileHasEnough(D, P)) { P.low = true; continue; }
+    const sc = Math.hypot(P.x - x, P.z - z) + (want < 0 && k !== 0 ? 25 : 0);
+    if (sc < bs) { bs = sc; best = P; }
+  }
+  if (!best) return null;
+  // the pile's face on the side toward the work, near the toe (a heap's top is out of a small digger's reach, and
+  // a real crew loads from the face)
+  let ux = x - best.x, uz = z - best.z; const dl = Math.hypot(ux, uz) || 1; ux /= dl; uz /= dl;
+  const fx = best.x + ux * best.r * 0.55, fz = best.z + uz * best.r * 0.55;
+  const s = spotNear(sand, fleet, fx, fz, { r0: 0, r1: 1.2, step: 0.4, avoid: [], keep, shun })
+    || spotNear(sand, fleet, best.x, best.z, { r0: 0, r1: Math.max(1, best.r * 0.8), step: 0.6, avoid: [], keep, shun });
+  if (s) s.depot = best;
+  return s;
+}
+
+// a good place to dig for sand: the highest ground in a ring round (cx, cz), clear of painted areas and other machines.
+// With a supply depot in reach, a fresh search (not one round a spot already being dug, not one for a low spot) takes
+// from a depot pile instead (opt.reach: how far it may be; a bucket machine carrying each scoop wants it close)
+export function sourceSpot(sand, fleet, cx, cz, opt = {}) {
+  if (!opt.from && !opt.lowest && depotOf(fleet)) {
+    const s = depotTake(fleet, sand, cx, cz, opt.mat ?? -1, opt.keep || [], null, opt.reach ?? DEPOT_REACH);   // a pile is dug from the top again and again
+    if (s) return s;
+  }
+  return spotNear(sand, fleet, cx, cz, opt);
+}
+function spotNear(sand, fleet, cx, cz, { r0 = 0, r1 = 8, step = 1, avoid = [], keep = [], from = null, lowest = false, shun = null } = {}) {
   let best = null, bs = -Infinity;
   const lim = sand.size / 2 - 3;
   for (let dz = -r1; dz <= r1; dz += step) for (let dx = -r1; dx <= r1; dx += step) {
@@ -116,6 +216,8 @@ export function sourceSpot(sand, fleet, cx, cz, { r0 = 0, r1 = 8, step = 1, avoi
 // where a truck that carries sand away from a painted area should tip it: low ground a little way off
 export function haulAwaySpots(sand, fleet, area) {
   const I = area.info();
+  const dep = depotDump(fleet, sand, areaKind(sand, area), I.cx, I.cz);   // the depot pile of its kind, if there is one
+  if (dep) return dep;
   const rad = Math.max(I.amax - I.amin, I.bmax - I.bmin) / 2;
   const s = sourceSpot(sand, fleet, I.cx, I.cz, { r0: rad + 5, r1: rad + 10, step: 1.5, avoid: areasOf(fleet), lowest: true });
   if (!s) return [];
