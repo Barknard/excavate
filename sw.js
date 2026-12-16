@@ -1,5 +1,5 @@
 // Keeps Excavate playable offline once it has been opened from the website.
-const CACHE = 'excavate-v71';
+const CACHE = 'excavate-v72';
 const FILES = ['./', './index.html', './manifest.webmanifest', './vendor/three.min.js',
   './src/audio.js', './src/animals.js', './src/beacon.js', './src/crane.js', './src/cursors.js', './src/daylight.js', './src/detail.js', './src/excavator.js', './src/fleetdetail.js',
   './src/grains.js', './src/ride.js', './src/contact.js', './src/stopsign.js', './src/jobring.js', './src/teamup.js', './src/pourpick.js', './src/biomes.js', './src/flora.js', './src/fell.js', './src/merge.js', './src/travel.js', './src/convoy.js','./src/goodnight.js', './src/rotate.js', './src/fullscreen.js', './src/homescreen.js', './src/nav.js', './src/tbicons.js', './src/extras.js', './src/hose.js', './src/input.js', './src/depthgauge.js', './src/main.js', './src/falls.js', './src/geology.js', './src/orderlog.js', './src/ground.js', './src/damp.js', './src/playlog.js', './src/marker.js', './src/parent.js',
