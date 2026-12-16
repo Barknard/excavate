@@ -146,6 +146,8 @@ export class Excavator {
     this.audio = audio;
     this.particles = particles;
     this.root = new THREE.Group();
+    // (row 85: its engine, tracks and hydraulics sound from where it stands, audio.js)
+    if (audio && typeof audio.setMainAt === 'function') audio.setMainAt(this.root.position);
     this.trackOffset = [0, 0];
     this.buildModel();
     this.home = home || { x: 0.6, z: 0.4, heading: -0.7 };
