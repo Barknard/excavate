@@ -447,12 +447,16 @@ export class Preserve {
   riverEnds() {
     const s = this.sand, R = this.store.world.river, P = R.pts, e = s.size / 2 - 0.75, sp = R.spring;
     const inWin = (p) => Math.abs(p[0] - s.ox) <= e && Math.abs(p[1] - s.oz) <= e;
+    // the spring rises in its head pool on the rock shelf and spills over the lip into its pool (row 60, geology.js),
+    // or, with the head pool outside the window, in the pool itself
+    const fall = this.store.geo && this.store.geo.on ? this.store.geo.fall : null;
+    const spring = fall && inWin(fall.head) ? { x: fall.head[0], z: fall.head[1], q: R.flow, ws: fall.top, r: fall.head[2] * 0.8 } : { x: sp.x, z: sp.z, q: R.flow, ws: sp.ws, r: sp.r * 0.6 };
     const src = [], sink = [];
     let a = -1, b = -1;
     for (let k = 0; k < P.length; k++) {
       const on = inWin(P[k]), was = k > 0 && inWin(P[k - 1]);
       if (on) { if (a < 0) a = k; b = k; }
-      if (on && !was) src.push(k === 0 ? { x: sp.x, z: sp.z, q: R.flow, ws: sp.ws, r: sp.r * 0.6 } : { x: P[k][0], z: P[k][1], q: R.flow, ws: R.ws[k], r: R.hw[k] });
+      if (on && !was) src.push(k === 0 ? spring : { x: P[k][0], z: P[k][1], q: R.flow, ws: R.ws[k], r: R.hw[k] });
       if (!on && was) sink.push({ x: P[k - 1][0], z: P[k - 1][1], ws: R.ws[k - 1], r: R.hw[k - 1] });
     }
     // (off the map's edge: it runs out there too)

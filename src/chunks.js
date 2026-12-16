@@ -12,6 +12,7 @@
 
 import { World, WATER_LEVEL, G, B, hash2 } from './biomes.js';
 import { RainDamp } from './damp.js';
+import { Geology } from './geology.js';
 
 export const CHUNK = 16;              // world units a chunk
 export const FINE = 128;              // fine cells a chunk side (0.125 units, the sandbox's own cell)
@@ -60,9 +61,16 @@ export class ChunkStore {
     const NL = (LX + 1) * (LZ + 1), NC = LX * LZ;
     this.H = new Float32Array(NL);
     this.R = new Float32Array(NL);
+    // row 60: the rock round the spring and the boulders by the river (geology.js), and what it changed on the lattice
+    // (GA: the heights, GR: the rock's top), so a chunk's detail can lay it again sharp from the ground under it; the
+    // kinds as biomes.js laid them (K0, U0), for the loose ground round a boulder
+    this.geo = null;
+    this.GA = new Float32Array(NL); this.GR = new Float32Array(NL);
+    this.GT = new Uint8Array(NC);    // the coarse cells whose detail the rock touches (the rest skip it)
     this.WS = new Float32Array(NL);   // the water's surface at each lattice point (see sample's out.ws)
     this.K = new Uint8Array(NC); this.U = new Uint8Array(NC); this.M = new Uint8Array(NC);
     this.P = new Uint8Array(NC); this.S = new Uint8Array(NC); this.Wm = new Uint8Array(NC);
+    this.K0 = new Uint8Array(NC); this.U0 = new Uint8Array(NC);
     this.fine = new Map();       // chunk index -> saved detail (only chunks that were played on)
     this.version = new Uint32Array(NCX * NCZ);   // bumps when a chunk's coarse ground changes (far meshes redraw)
     const t0 = typeof performance !== 'undefined' ? Date.now() : 0;
@@ -88,6 +96,23 @@ export class ChunkStore {
       H[r * W + q] = v; this.WS[r * W + q] = o.ws;
       if (v > top) top = v;
     }
+    const geo = this.geo = new Geology(Wd), ga = {}, rockAt = new Uint8Array(H.length);
+    if (geo.on) {
+      const q0 = Math.max(0, Math.floor((geo.x0 - MAP_X0) / CS)), q1 = Math.min(LX, Math.ceil((geo.x1 - MAP_X0) / CS));
+      const r0 = Math.max(0, Math.floor((geo.z0 - MAP_Z0) / CS)), r1 = Math.min(LZ, Math.ceil((geo.z1 - MAP_Z0) / CS));
+      for (let r = r0; r <= r1; r++) for (let q = q0; q <= q1; q++) {
+        const k = r * W + q;
+        geo.apply(MAP_X0 + q * CS, MAP_Z0 + r * CS, H[k], ga);
+        this.GA[k] = ga.h - H[k]; H[k] = ga.h;
+        if (ga.ws === ga.ws) this.WS[k] = ga.ws;
+        if (ga.rock) rockAt[k] = 1;
+        if (ga.h > top) top = ga.h;
+        // (a cell's detail reads the lattice two points either way: mark every cell this point reaches)
+        if (ga.rock || this.GA[k] !== 0 || ga.ws === ga.ws && Math.abs(ga.ws - geo.ws) > 1e-6) {
+          for (let b = Math.max(0, r - 2); b <= Math.min(LZ - 1, r + 1); b++) for (let a = Math.max(0, q - 2); a <= Math.min(LX - 1, q + 1); a++) this.GT[b * LX + a] = 1;
+        }
+      }
+    }
     this.top = top;
     // the rock (it needs the slope: steep mountain sides are bare rock)
     for (let r = 0; r <= LZ; r++) for (let q = 0; q <= LX; q++) {
@@ -98,13 +123,20 @@ export class ChunkStore {
       Wd.sample(x, z, o, Math.hypot(gx, gz));
       R[k] = Math.min(o.rock, H[k]);
     }
+    for (let k = 0; k < rockAt.length; k++) if (rockAt[k]) { this.GR[k] = H[k] - R[k]; R[k] = H[k]; }
     for (let r = 0; r < LZ; r++) for (let q = 0; q < LX; q++) {
       const k = r * W + q, a = H[k], b = H[k + 1], c = H[k + W], d = H[k + W + 1];
       const gx = ((b - a) + (d - c)) / (2 * CS), gz = ((c - a) + (d - b)) / (2 * CS);
       Wd.sample(MAP_X0 + (q + 0.5) * CS, MAP_Z0 + (r + 0.5) * CS, o, Math.hypot(gx, gz));
       const cell = r * LX + q;
-      this.K[cell] = o.g; this.U[cell] = o.u; this.M[cell] = Math.round(o.wet * 255);
+      this.K[cell] = o.g; this.U[cell] = o.u; this.K0[cell] = o.g; this.U0[cell] = o.u; this.M[cell] = Math.round(o.wet * 255);
       this.P[cell] = o.pack; this.S[cell] = o.shore;
+      const xc = MAP_X0 + (q + 0.5) * CS, zc = MAP_Z0 + (r + 0.5) * CS;
+      if (geo.near(xc, zc)) {
+        geo.apply(xc, zc, o.h, ga);
+        if (ga.g >= 0) { this.K[cell] = ga.g; this.U[cell] = ga.g; }
+        if (ga.ws === ga.ws) { this.M[cell] = 255; this.S[cell] = 254; }
+      }
       const WS = this.WS;
       this.Wm[cell] = (a + b + c + d) * 0.25 < (WS[k] + WS[k + 1] + WS[k + W] + WS[k + W + 1]) * 0.25 - 0.004 ? 1 : 0;
     }
@@ -146,13 +178,17 @@ export class ChunkStore {
   // Row 45: the height of the ground as laid (the same smooth curve fillInto makes it with) at the fine cells of a
   // V x V patch whose first cell is fine cell (gi0, gj0) of the whole map, into out (row stride V)
   refInto(gi0, gj0, V, out) {
-    const W = this.W, H = this.H0, col = new Float64Array(4), rr = [0, 0, 0, 0];
+    const W = this.W, H = this.H0, col = new Float64Array(4), rr = [0, 0, 0, 0], geo = this.geo, ga = {}, dxf = CHUNK / FINE;
     for (let b = 0; b < V; b++) {
       const gj = Math.min(LZ * SUB - 1, gj0 + b), r = gj >> 2, wz = CRW[gj & 3];
       rr[0] = Math.max(0, r - 1); rr[1] = r; rr[2] = Math.min(LZ, r + 1); rr[3] = Math.min(LZ, r + 2);
       for (let a = 0; a < V; a++) {
-        const gi = Math.min(LX * SUB - 1, gi0 + a);
-        out[b * V + a] = crAt(H, W, gi >> 2, rr, CRW[gi & 3], wz, col);
+        const gi = Math.min(LX * SUB - 1, gi0 + a), q = gi >> 2, wx = CRW[gi & 3];
+        let h = crAt(H, W, q, rr, wx, wz, col);
+        // (row 60: the rock laid sharp, as fillInto lays it)
+        const x = MAP_X0 + (gi + 0.5) * dxf, z = MAP_Z0 + (gj + 0.5) * dxf;
+        if (geo !== null && geo.near(x, z)) h = geo.apply(x, z, h - crAt(this.GA, W, q, rr, wx, wz, col), ga).h;
+        out[b * V + a] = h;
       }
     }
   }
@@ -200,8 +236,13 @@ export class ChunkStore {
       this.dampIn(A, n, o);
       return !!saved.w;
     }
-    const W = this.W, H = this.H, R = this.R, WS = this.WS, K = this.K, U = this.U, M = this.M, P = this.P, S = this.S, seed = this.seed;
+    const W = this.W, H = this.H, R = this.R, WS = this.WS, M = this.M, P = this.P, S = this.S, seed = this.seed;
     const q0 = cx * CN, r0 = cz * CN, col = new Float64Array(4), rr = [0, 0, 0, 0];
+    // row 60: in the rock's box the ground under it is laid again and the rock on it, sharp (geology.js); the loose
+    // ground round it keeps the kinds biomes.js gave it
+    const geo = this.geo, X0 = MAP_X0 + cx * CHUNK, Z0 = MAP_Z0 + cz * CHUNK;
+    const box = geo !== null && geo.on && X0 <= geo.x1 && X0 + CHUNK >= geo.x0 && Z0 <= geo.z1 && Z0 + CHUNK >= geo.z0;
+    const K = box ? this.K0 : this.K, U = box ? this.U0 : this.U, GA = this.GA, GR = this.GR, ga = {}, DXF = CHUNK / FINE;
     let wet = false;
     for (let j = 0; j < FINE; j++) {
       const r = r0 + (j >> 2), wz = CRW[j & 3];
@@ -209,18 +250,28 @@ export class ChunkStore {
       const gj = cz * FINE + j;
       for (let i = 0; i < FINE; i++) {
         const q = q0 + (i >> 2), wx = CRW[i & 3];
-        const k = o + j * n + i;
-        const h = crAt(H, W, q, rr, wx, wz, col);
+        const k = o + j * n + i, gi = cx * FINE + i;
+        let h = crAt(H, W, q, rr, wx, wz, col);
         let rk = crAt(R, W, q, rr, wx, wz, col);
+        let gk = -1, gws = NaN;
+        if (box) {
+          const x = MAP_X0 + (gi + 0.5) * DXF, z = MAP_Z0 + (gj + 0.5) * DXF;
+          if (this.GT[r * LX + q] && geo.near(x, z)) {
+            geo.apply(x, z, h - crAt(GA, W, q, rr, wx, wz, col), ga);
+            rk -= crAt(GR, W, q, rr, wx, wz, col);
+            h = ga.h; gws = ga.ws;
+            if (ga.rock) { rk = h; gk = G.ROCK; }
+          }
+        }
         rk = rk < 0 ? 0 : rk > h ? h : rk;
         A.h[k] = h;
         // kind and wetness: the coarse cell's, nudged a cell or two at random so borders look ragged, not stepped
-        const gi = cx * FINE + i, hj = hash2(gi, gj, seed + 21);
+        const hj = hash2(gi, gj, seed + 21);
         const ji = ((hj * 5) | 0) - 2, jj = (((hj * 25) | 0) % 5) - 2;
         const cq = Math.min(LX - 1, Math.max(0, (gi + ji) >> 2)), cr = Math.min(LZ - 1, Math.max(0, (gj + jj) >> 2));
         const c = cr * LX + cq;
-        let g = K[c];
-        const u = U[c];
+        let g = K[c], u = U[c];
+        if (gk >= 0) { g = gk; u = gk; }
         // how thick the top layer is: grass a thin skin on its soil, loose ground on rock down to the rock
         let t = 0;
         if (g !== u) {
@@ -231,7 +282,7 @@ export class ChunkStore {
         A.pack[k] = P[c];
         if (A.rock) A.rock[k] = rk;
         // water up to its surface there (the river's own falls along it; it runs, so it is not held like the lake's)
-        const ws = crAt(WS, W, q, rr, wx, wz, col), river = ws > WATER + 0.01;
+        const ws = gws === gws ? gws : crAt(WS, W, q, rr, wx, wz, col), river = ws > WATER + 0.01;
         const w = h < ws ? ws - h : 0;
         A.w[k] = w;
         if (w > 0) wet = true;
