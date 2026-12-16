@@ -123,6 +123,8 @@ const HOLD = 1.2;   // seconds to hold the reset button, so a stray toddler tap 
 
 const TOOLS = [['shovel', 'Shovel: drag to scoop up sand, let go to drop it'], ['push', 'Hand: pick up a rock, a stick or a toy, and set it down'],
   ['bucket', 'Bucket: drag to pour new ground, tap for a tower'], ['water', 'Water: drag or hold to pour water']];
+// row 81 (testing behind ?road=1 until the crew's road build lands): drag a road, the machines build it layer by layer
+if (globalThis.location && /[?&]road=1/.test(globalThis.location.search || '')) TOOLS.push(['road', 'Road: drag a road, the machines build it']);
 const SIZES = ['S', 'M', 'L', 'XL'];
 // by kind of ground (an index into GROUND in sim.js)
 const GROUND_TIPS = { 0: 'Sand', 1: 'Soil', 2: 'Gravel', 3: 'Clay', 6: 'Rock' };
