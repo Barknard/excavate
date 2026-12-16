@@ -244,7 +244,7 @@ export class Foreman {
         else if (g.water > mv.maxWade) cause = 'water';
         else if (G.at(p.x, p.z, g).slope > mv.maxSlope * 0.8) cause = 'slope';
       }
-      if (++W.tries > 3) {
+      if (++W.tries > 2) {
         // the same drive stuck again and again: stop calmly where it is rather than keep trying
         s.done = true; W.tries = 0;
         playlog.event('stuck', { machine: m.label || m.kind, x: +p.x.toFixed(1), z: +p.z.toFixed(1), cause, gaveUp: true });
@@ -399,7 +399,18 @@ export class Foreman {
     // other side, then wherever the truck itself thinks best, instead of nudging at the same spot for ever
     for (const A of C.actives) {
       const q = A.root.position, w = A._fmStuck || (A._fmStuck = { x: q.x, z: q.z, t: 0, tries: 0 });
-      if (this.inReach(d, A)) { w.tries = 0; w.t = 0; continue; }
+      if (this.inReach(d, A)) {
+        w.tries = 0; w.t = 0;
+        // row 86: backing in, bed already under the arm and the last metre to go: it stops there, as a driver does when
+        // the operator waves. (Before, the last few centimetres to the planned spot went back and forth two or three
+        // times while the digger had moved on a little since the plan.)
+        const s0 = A.steps && A.steps[0], T = d.target;
+        if (s0 && s0.rear && A.reversing && Math.hypot(s0.x - q.x, s0.z - q.z) < 1 && !(T && Math.hypot(T.x - q.x, T.z - q.z) < 2.6)) {
+          A.steps.length = 0; A.drive = null; A.v = 0; A.state = 'ready'; A.reversing = false; A.helpT = 0;
+          this.stats.goodEnough = (this.stats.goodEnough || 0) + 1;
+        }
+        continue;
+      }
       if (Math.hypot(q.x - w.x, q.z - w.z) > 0.5) { w.x = q.x; w.z = q.z; w.t = 0; continue; }
       if ((w.t += TICK) < 8) continue;
       w.t = 0; w.tries++;
@@ -531,6 +542,25 @@ export class Foreman {
       // to a new spot each time the digger turns to a new bite only wastes time), unless it stands on the next bite
       const T = C.dig.target, q = t.root.position;
       if (t.load < t.fillAt() && t.canReceive() && this.inReach(C.dig, t) && !(T && Math.hypot(T.x - q.x, T.z - q.z) < 2.6)) { t.atHelper = C.dig; t.idle = 0; return true; }
+      // row 86 (Eddie: the dump truck follows its excavator to the dig site and pulls in beside it): while the digger is
+      // still on its way to where it will dig, the truck goes no further than the lead-in point short of its loading spot
+      // and waits there, engine on. It backs in once, when the digger has stopped and the spot is known for sure. (Before,
+      // it went for a spot guessed from where the digger was heading, got there first, went round again each second (each
+      // go a failed try; after five the digger was told to dig where the truck stood), then shuffled when the digger
+      // stopped somewhere else.) tools/parkcheck.mjs FOLLOW=1 measures it.
+      const D = C.dig;
+      if (D.state === 'driving' && D.target && t.load < t.fillAt() && typeof t.helperSpot === 'function' && !(t.steps[0] && (t.steps[0].rear || t.steps[0].stage === false))) {
+        const s = t.helperSpot(D), pre = s && s.pre;
+        if (pre) {
+          t.atHelper = null; t.idle = 0;
+          if (Math.hypot(pre[0] - q.x, pre[1] - q.z) > 2.5 && !(t.steps[0] && t.steps[0].stage && Math.hypot(t.steps[0].x - pre[0], t.steps[0].z - pre[1]) < 2)) {
+            t.state = 'driving';
+            // facing on toward the dig, so the back-in is one swing past the spot and one reverse into it
+            t.steps = [{ k: 'drive', x: pre[0], z: pre[1], tol: 1, stage: true, face: Math.atan2(s.x - pre[0], s.z - pre[1]) }];
+          }
+          return true;
+        }
+      }
       return false;
     }
     if (r !== 'queue' || !C.slots.length) return false;
