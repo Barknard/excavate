@@ -265,6 +265,7 @@ export class Flora {
     const st = this.store, Wd = st.world, seed = st.seed, lists = {};
     for (const k of FLORA_KINDS) lists[k] = [];
     const SP = 1.6, w = new Float64Array(8);
+    const geo = st.geo && st.geo.on ? st.geo : null;
     for (let gz = MAP_Z0 + SP / 2; gz < MAP_Z1; gz += SP) for (let gx = MAP_X0 + SP / 2; gx < MAP_X1; gx += SP) {
       const h1 = hash2(gx * 7.1, gz * 7.3, seed + 301), h2 = hash2(gx * 5.3, gz * 9.1, seed + 303), h3 = hash2(gx * 3.7, gz * 2.9, seed + 305);
       const x = gx + (h1 - 0.5) * SP * 0.9, z = gz + (h2 - 0.5) * SP * 0.9;
@@ -281,6 +282,7 @@ export class Flora {
       let near = 0;
       if (wet <= 0) for (const [dx, dz] of [[1.3, 0], [-1.3, 0], [0, 1.3], [0, -1.3]]) if (st.waterAt(x + dx, z + dz) > 0.02) near++;
       if (wet > 0.0) continue;
+      if (geo && geo.rockAt(x, z)) continue;   // row 60: the bare rock round the spring and the river's boulders (geology.js)
       let pick = null;
       const roll = hash2(gx * 1.9, gz * 4.7, seed + 307);
       if (near && q !== B.DESERT && q !== B.CANYON && q !== B.MOUNTAIN) { if (roll < 0.22) pick = 'reeds'; }

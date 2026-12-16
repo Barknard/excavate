@@ -53,6 +53,7 @@
 import * as THREE from 'three';
 import { BLOCK } from './sim.js';
 import { MAP_X0, MAP_X1, MAP_Z0, MAP_Z1 } from './chunks.js';
+import { Waterfall } from './falls.js';
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const smooth = (a, b, v) => { const t = clamp((v - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
@@ -147,6 +148,11 @@ export class Weather {
     // drawn wetting stays, and the puddles are only the river's and the player's)
     this.real = typeof sand.rainBand === 'function';
     sand.rainSim = this.real;
+    // row 60: the preserve's waterfall (falls.js), off the lip of the rock round its spring (geology.js), its mist on
+    // this wind
+    const geo = preserve && preserve.store && preserve.store.geo;
+    this.falls = geo && geo.on && geo.fall ? new Waterfall(geo.fall, sand) : null;
+    if (this.falls && scene) scene.add(this.falls.group);
   }
 
   // ---------------- the sky ----------------
@@ -377,8 +383,9 @@ export class Weather {
     // depth a second where the camera looks (rainBand wets each kind of ground by what it drinks of that)
     const far = this.preserve && this.preserve.far, dryMul = 1 + DRY_SUN * this.sun;
     const dampMoved = far && far.stepDamp ? far.stepDamp(dt, this.rain, dryMul, this.real ? this.winRain : null) : false;
+    const fallMoved = this.falls ? this.falls.update(dt, this.wind, this.daylight && this.daylight.tint) : false;
     if (typeof performance !== 'undefined') { this.stats.ms += performance.now() - t0; this.stats.frames++; }
-    return (CLOUDS_DRAW && shown && playing) || (easing && playing) || this.rain > 0.001 || show || dampMoved;
+    return fallMoved || (CLOUDS_DRAW && shown && playing) || (easing && playing) || this.rain > 0.001 || show || dampMoved;
   }
 
   // the light: a little softer under the clouds, a little warmer and brighter in the sun (after daylight.update, which
