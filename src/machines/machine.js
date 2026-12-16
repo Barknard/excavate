@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { Beacon } from '../beacon.js';
-import { routeSearch } from '../nav.js';
+import { legsFor, routeSearch } from '../nav.js';
 import { areaFeel } from '../travel.js';
 import { settle, settled, takenBy, overlapAt, blocked, traffic, bump, backOff, sideStep, clearOf, askAside, takeGiveWay, passGiveWay, standoff, moved as movedNow } from '../contact.js';
 import { Ride, Heft, rut, wade } from '../ride.js';
@@ -588,6 +588,9 @@ export class Machine {
     s.t = (s.t || 0) + dt;
     let load = 0.35;
     if (s.k === 'drive') {
+      // a long drive across the site: the ground route's legs go in front of it, planned from here (nav.js legsFor;
+      // a work pass, a lane backed up or a nudge keeps its own line)
+      if (!s.legsDone && !s.work && !s.lane && !s.rev && !s.touch && !s.giveWay && !s.hold) { const L = legsFor(this, s); if (L) { this.steps.unshift(...L); return 0.35; } }
       this.drive = s;
       if ((s.must || s.goalT) && !s.detour) {
         // getting no nearer the work (boxed in by machines standing round it): after a while stop trying, calmly
