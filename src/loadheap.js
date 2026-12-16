@@ -55,7 +55,7 @@ export class LoadHeap {
     this.total = 0; this.hx = 0; this.hz = this.l / 2; this.hasHit = false;
     this.leanX = 0; this.leanZ = 0; this.sx = 0; this.sz = 0; this.owe = 0; this.gx0 = 0; this.gz0 = 0; this.gX = 0; this.gZ = 0;
     this.pv = 1; this.pr = 2.3; this.idle = 99; this.px = 0; this.pz = this.l / 2; this.ox = 0; this.oz = 0;
-    this.dirty = true; this.rng = o.seed || ((Math.imul(++SEEDS, 0x9e3779b1) ^ (Math.random() * 4294967296)) | 1);   // (its own dice, each game its own)
+    this.dirty = true; this.rng = o.seed || ((Math.imul(++SEEDS, 0x85ebca6b) ^ (Math.random() * 4294967296)) | 1);   // (its own dice, each game its own)
     // the mesh: (nx+1) x (nz+1) corners
     const V = (nx + 1) * (nz + 1);
     const g = new THREE.BufferGeometry();
@@ -164,6 +164,9 @@ export class LoadHeap {
         // (and it comes in to one side of where it is aimed: a bite catches more on one side, a bucketful tips
         // off the high side of the bucket first)
         this.ox = (this.rnd() - 0.5) * this.w * 0.12; this.oz = (this.rnd() - 0.5) * this.l * (this.l < 1.5 ? 0.35 : 0.2);   // (a bucket catches a bite far more unevenly)
+        // (not in a bucket with an open lip, a loader's: its bite comes in across the cutting edge, and its own dice,
+        // loaderbase.js, already vary each scoop)
+        if (this.wZ1 < 0.1 || this.wZ0 < 0.1) this.ox = this.oz = 0;
       }
       this.idle = 0;
       let x = this.hx + this.ox, z = this.hz + this.oz;
