@@ -178,10 +178,15 @@ export class Audio {
     if (!this.starting && !this.stopping) {
       this.set(this.engBody.playbackRate, this.rate, 0.35);
       this.set(this.engClat.playbackRate, this.rate, 0.35);
-      this.set(this.eng.gain, running ? 0.5 + load * 0.25 : 0, 0.2);
+      this.set(this.eng.gain, running ? (0.5 + load * 0.25) * (this.excRec ? 0.5 : 1) : 0, 0.2);
+    }
+    if (this.excRec) {
+      const on = running && !this.starting && !this.stopping;
+      this.set(this.excG.gain, on ? (0.5 + load * 0.3) * this.excLevel : 0, on ? 0.3 : 0.25);
+      this.set(this.excRec.playbackRate, 0.92 + rpm * 0.25, 0.35);
     }
     this.set(this.engLP.frequency, 380 + load * 900 + rpm * 300, 0.25);
-    this.set(this.clatG.gain, running ? 0.22 + rpm * 0.1 : 0, 0.2);
+    this.set(this.clatG.gain, running ? (0.22 + rpm * 0.1) * (this.excRec ? 0.3 : 1) : 0, 0.2);
     this.set(this.roarG.gain, running ? load * 0.35 : 0, 0.3);
     this.set(this.turbo.frequency, 1700 + rpm * 1500, 0.8);
     this.set(this.turboG.gain, running ? 0.004 + rpm * 0.012 : 0, 0.8);
@@ -611,18 +616,41 @@ export class Audio {
     this.samples = this.samples || {};
     if (this.samplesStarted || typeof fetch !== 'function') return;
     this.samplesStarted = true;
-    const files = [...new Set([...Object.values(SOUND_FILES.machine), ...Object.values(SOUND_FILES.touch).flat()])].filter(Boolean);
+    const files = [...new Set([...Object.values(SOUND_FILES.machine).map((e) => e && e.f), ...Object.values(SOUND_FILES.touch).flat()])].filter(Boolean);
     const base = (typeof document !== 'undefined' && document.baseURI) || '';
     const next = (i) => {
       if (i >= files.length) return;
       const f = files[i];
       fetch(base ? new URL(f, base).href : f).then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(r.status)))
         .then((ab) => new Promise((res, rej) => { const p = this.ctx.decodeAudioData(ab, res, rej); if (p && p.then) p.then(res, rej); }))
-        .then((buf) => { this.samples[f] = { buf, level: SOUND_LEVEL[f] || 1 }; })
+        .then((buf) => {
+          this.samples[f] = { buf, level: SOUND_LEVEL[f] || 1, len: SOUND_LOOP_LEN[f] || 0 };
+          if (SOUND_FILES.machine.excavator && f === SOUND_FILES.machine.excavator.f) this.excavatorRecording(this.samples[f]);
+        })
         .catch(() => { /* keep the code-made sound */ })
         .then(() => setTimeout(() => next(i + 1), 60));
     };
     next(0);
+  }
+
+  // a looped machine recording: the files carry SOUND_PAD seconds of their own tail before and head after the loop,
+  // so the loop points sit clear of any encoder padding and the loop is seamless however the browser decodes it
+  loopSource(rec, t) {
+    const s = this.ctx.createBufferSource(); s.buffer = rec.buf; s.loop = true;
+    const len = rec.len > 0 && rec.len + SOUND_PAD <= rec.buf.duration ? rec.len : 0;
+    if (len) { s.loopStart = SOUND_PAD; s.loopEnd = SOUND_PAD + len; }
+    s.start(t, len ? SOUND_PAD + Math.random() * len : Math.random() * Math.max(0, rec.buf.duration - 0.1));
+    return s;
+  }
+
+  // the excavator's own recording, once loaded: it carries the engine and the code-made diesel sits under it
+  excavatorRecording(rec) {
+    if (this.excRec || !this.ready) return;
+    const c = this.ctx;
+    this.excG = c.createGain(); this.excG.gain.value = 0;
+    this.excRec = this.loopSource(rec, c.currentTime + 0.05);
+    this.excRec.connect(this.excG).connect(this.master);
+    this.excLevel = rec.level;
   }
 
   // one short piece of a recording (a material being worked): a random stretch with soft edges and a little pitch
@@ -824,12 +852,12 @@ export class Audio {
       // a real recording of this kind of machine (sounds/, SOUND_FILES.machine), when it has loaded: it carries the
       // sound and the code-made diesel drops underneath it as body
       let smp = null, sg = null;
-      const rec = id && A.samples[SOUND_FILES.machine[id]];
+      const ent = id && SOUND_FILES.machine[id];
+      const rec = ent && A.samples[ent.f];
       if (rec) {
-        smp = c.createBufferSource(); smp.buffer = rec.buf; smp.loop = true;
         sg = c.createGain(); sg.gain.value = 0;
+        smp = A.loopSource(rec, t + 0.5);
         smp.connect(sg).connect(A.master);
-        smp.start(t + 0.5, Math.random() * Math.max(0, rec.buf.duration - 0.1));
         sg.gain.setValueAtTime(0, t + 0.5); sg.gain.linearRampToValueAtTime(gain * rec.level * 0.8, t + 1.6);
         cg.gain.value *= 0.3;
       }
@@ -874,7 +902,7 @@ export class Audio {
         if (Math.abs(rate - L[0]) > 0.01) { L[0] = rate; set(n.body.playbackRate, rate, 0.35); set(n.clat.playbackRate, rate, 0.35); set(n.whine.frequency, 140 * rate, 0.3); }
         if (Math.abs(g - L[1]) > 0.004) {
           L[1] = g;
-          if (n.sg) { set(n.out.gain, g * 0.45, 0.25); set(n.sg.gain, g * n.rec.level * 2.6, 0.25); set(n.smp.playbackRate, 0.9 + r * 0.22, 0.35); }
+          if (n.sg) { set(n.out.gain, g * 0.45, 0.25); set(n.sg.gain, g * n.rec.level * 1.6, 0.25); set(n.smp.playbackRate, 0.9 + r * 0.22, 0.35); }
           else set(n.out.gain, g, 0.25);
         }
         const f = lpBase + r * 500 + st.work * 300;
@@ -1026,9 +1054,34 @@ const VOICE_GUESS = {
 };
 
 // ---------- real recordings (sounds/, credited in sounds/CREDITS.md and sources.md) ----------
-// machine: kind -> one loop file; touch: material kind -> files to take slices from. Empty until the files are in;
-// everything above falls back to the code-made sounds for anything not listed or not loaded.
-const SOUND_FILES = { machine: {}, touch: {} };
+// machine: kind -> one loop file { f, len } (cut by tools in the sound lane from Freesound CC0 recordings: a steady
+// stretch crossfaded into a seamless loop, mono 22 kHz, levelled); touch: material kind -> files to take slices from.
+// Everything above falls back to the code-made sounds for anything not listed or not loaded.
+const SOUND_FILES = {
+  machine: {
+    excavator:   { f: 'sounds/m-excavator.mp3', len: 3.0 },
+    bulldozer:   { f: 'sounds/m-bulldozer.mp3', len: 4.0 },
+    backhoe:     { f: 'sounds/m-backhoe.mp3', len: 4.0 },
+    wheelloader: { f: 'sounds/m-wheelloader.mp3', len: 2.0 },
+    skidsteer:   { f: 'sounds/m-skidsteer.mp3', len: 4.0 },
+    dumptruck:   { f: 'sounds/m-dumptruck.mp3', len: 4.0 },
+    mixer:       { f: 'sounds/m-mixer.mp3', len: 4.0 },
+    roller:      { f: 'sounds/m-roller.mp3', len: 4.0 },
+    grader:      { f: 'sounds/m-grader.mp3', len: 4.0 },
+    flatbed:     { f: 'sounds/m-flatbed.mp3', len: 4.0 },
+    logtruck:    { f: 'sounds/m-logtruck.mp3', len: 4.0 },
+    pickup:      { f: 'sounds/m-pickup.mp3', len: 4.0 },
+    watertruck:  { f: 'sounds/m-watertruck.mp3', len: 4.0 },
+    snowplow:    { f: 'sounds/m-snowplow.mp3', len: 4.0 },
+    rockbreaker: { f: 'sounds/m-rockbreaker.mp3', len: 4.0 },
+    feller:      { f: 'sounds/m-feller.mp3', len: 4.0 },
+  },
+  touch: {},
+};
+// seconds of padding around each machine loop (see loopSource), and each loop file's loop length by path
+const SOUND_PAD = 0.15;
+const SOUND_LOOP_LEN = {};
+for (const e of Object.values(SOUND_FILES.machine)) SOUND_LOOP_LEN[e.f] = e.len;
 // per-file loudness trim (1 = as processed); the files are already levelled when they are made, this is fine tuning
 const SOUND_LEVEL = {};
 
