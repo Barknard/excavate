@@ -144,7 +144,7 @@ const mod = (p) => import(pathToFileURL(path.join(RUN, 'src', p)).href);
 {
   const { ALL } = await mod('scenes/index.js');
   const { Z } = await mod('scenes/kit.js');
-  const KINDS = ['dig', 'spoil', 'fill', 'bring', 'push', 'grade', 'roll', 'water', 'wet', 'pour', 'props', 'spring', 'trees'];
+  const KINDS = ['dig', 'spoil', 'fill', 'bring', 'push', 'grade', 'roll', 'water', 'wet', 'pour', 'props', 'spring', 'trees', 'trim'];
   const MACHINES = ['excavator', 'backhoe', 'skidsteer', 'loader', 'bulldozer', 'grader', 'roller', 'dumptruck', 'watertruck', 'mixer', 'flatbed', 'crane'];
   const bad = [], ids = new Set();
   for (const S of ALL) {
@@ -408,10 +408,11 @@ if (!FAST && !failed && !process.env.NOSTRESS && fs.existsSync(path.join(GAME, '
   if (r.status === 0 && lines.length) ok('stress', lines.join('\n          '));
   else fail('stress', (lines.length ? lines.join('; ') : 'the stress scene did not run:\n' + String(r.stderr || out).slice(-2000)));
 }
-// 17 build: a lake laid at a random spot in the sandbox and in the preserve is built to the end, ends no further from
-// its plan than it began, and holds water (Lane C, row 77, tools/buildrun.mjs --gate; the full matrix is buildrun.mjs alone)
+// 17 build: a lake and a road laid at a random spot in the sandbox and in the preserve are built to the end, end at
+// least 80% on target, and the lake holds water (Lane C, row 77, tools/buildrun.mjs --gate; the full matrix is
+// buildrun.mjs alone)
 if (!FAST && !failed && !process.env.NOBUILD && fs.existsSync(path.join(GAME, 'tools/buildrun.mjs'))) {
-  const r = spawnSync(process.execPath, [path.join(GAME, 'tools/buildrun.mjs'), 'lake', '--seeds', '1', '--secs', '600', '--noframes', '--jobs', '2', '--gate'], { cwd: GAME, encoding: 'utf8', timeout: 6 * 60 * 1000 });
+  const r = spawnSync(process.execPath, [path.join(GAME, 'tools/buildrun.mjs'), 'lake', 'road', '--seeds', '1', '--secs', '900', '--noframes', '--jobs', '4', '--gate'], { cwd: GAME, encoding: 'utf8', timeout: 8 * 60 * 1000 });
   const out = String(r.stdout || '');
   const line = out.split('\n').find((l) => l.startsWith('buildgate:')) || '';
   if (r.status === 0) ok('build', line.replace(/^buildgate: /, ''));

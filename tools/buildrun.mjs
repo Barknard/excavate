@@ -149,13 +149,19 @@ if (argv[0] === '--one') {
     for (const c of P.list) if (P.WT[c] === P.WT[c]) { wn++; if (P.surfAt(c) >= P.WT[c] - 0.06 && P.surfAt(c) - P.curAt(c) > 0.03) wok++; }
     // by zone: within tolerance, too high, too low (what each part of the scene came to)
     const zones = {};
+    // high: the ground stands above the plan (not dug deep enough, or built too high); low: below it (dug too deep,
+    // or not built up enough); untouched: off the plan and within 3 cm of where it began (no machine worked it)
     for (const c of P.list) {
-      const zn = ZNAME[P.ZN[c]] || '?', d = P.curAt(c) - P.T[c], e = zones[zn] || (zones[zn] = { n: 0, ok: 0, high: 0, low: 0 });
-      e.n++; if (Math.abs(d) <= TOL) e.ok++; else if (d > 0) e.high++; else e.low++;
+      const zn = ZNAME[P.ZN[c]] || '?', cur = P.curAt(c), d = cur - P.T[c], e = zones[zn] || (zones[zn] = { n: 0, ok: 0, high: 0, low: 0, untouched: 0, want: 0 });
+      e.n++; e.want += P.T[c] - (H0 ? H0[c] : cur);
+      if (Math.abs(d) <= TOL) e.ok++; else { if (d > 0) e.high++; else e.low++; if (H0 && Math.abs(cur - H0[c]) < 0.03) e.untouched++; }
     }
+    for (const e of Object.values(zones)) e.want = +(e.want / e.n).toFixed(2);
     return { ok: +(ok / n * 100).toFixed(1), near: +(near / n * 100).toFixed(1), miss: +(miss / n).toFixed(3), water: wn ? +(wok / wn * 100).toFixed(1) : null, cells: P.list.length, zones };
   };
+  let H0 = null;
   res.start = onPlan();
+  H0 = new Float32Array(RN * RN); for (const c of P.list) H0[c] = P.curAt(c);
   const fleet = X.fleet.filter((m) => m.root && m.kind !== 'crane');
   const name = (m) => m.label || m.kind;
   const DT = 0.25, END = +SECS;
@@ -351,12 +357,24 @@ await Promise.all(Array.from({ length: Math.min(JOBS, jobs.length) }, async () =
   }
 }));
 fs.rmSync(TMP, { recursive: true, force: true });
+// what is off in a run's (or a scene's) zones: too high (left standing, too shallow), too low (too deep, or never raised),
+// never touched (off and within 3 cm of where it began), by zone, biggest first
+function offOf(zones) {
+  const L = Object.entries(zones).map(([z, e]) => [z, e, e.n - e.ok]).filter(([, , off]) => off > 0).sort((a, b) => b[2] - a[2]);
+  if (!L.length) return 'nothing off';
+  return L.map(([z, e]) => `${z} ${Math.round((e.n - e.ok) / e.n * 100)}% off: ${[e.high && `${Math.round(e.high / e.n * 100)}% too high`, e.low && `${Math.round(e.low / e.n * 100)}% too low`, e.untouched && `${Math.round(e.untouched / e.n * 100)}% never touched`].filter(Boolean).join(', ')}`).join('; ');
+}
+function sumZones(list) {
+  const out = {};
+  for (const o of list) for (const [z, e] of Object.entries(o.zones || {})) { const t = out[z] || (out[z] = { n: 0, ok: 0, high: 0, low: 0, untouched: 0 }); for (const k of Object.keys(t)) t[k] += e[k] || 0; }
+  return out;
+}
 function line(o) {
   if (o.err) return `FAIL build ${o.scene} ${o.mode} ${o.seed}: ${o.err.split('\n').slice(-4).join(' | ')}`;
   const skipped = o.parts.filter((p) => p.state === 'skip').map((p) => p.id + (p.why ? ' (' + p.why + ')' : ''));
   const st = o.stuck.slice(0, 3).map((e) => `${e.who} ${e.secs} s ${e.what}`);
   return `build ${o.scene} ${o.mode} ${o.seed} at ${o.at} turn ${o.turn}: ${o.end === null ? 'never ended' : 'ended ' + o.end + ' s'} (${o.endWhy}), on plan ${o.onPlan}% (was ${o.startOnPlan}%), within 0.25 ${o.near}%` +
-    (o.water !== null ? `, water ${o.water}%` : '') + (skipped.length ? `\n    skipped: ${skipped.join(', ')}` : '') + (st.length ? `\n    stuck: ${st.join('; ')}` : '');
+    (o.water !== null ? `, water ${o.water}%` : '') + (o.zones ? `\n    off: ${offOf(o.zones)}` : '') + (skipped.length ? `\n    skipped: ${skipped.join(', ')}` : '') + (st.length ? `\n    stuck: ${st.join('; ')}` : '');
 }
 res.sort((a, b) => (a.scene + a.mode + a.seed).localeCompare(b.scene + b.mode + b.seed));
 const ok = res.filter((o) => !o.err);
@@ -364,17 +382,17 @@ const mean = (k, f = () => true) => { const v = ok.filter(f).map((o) => o[k]).fi
 const summary = {
   runs: res.length, failed: res.length - ok.length, ended: ok.filter((o) => o.end !== null).length,
   onPlan: mean('onPlan'), startOnPlan: mean('startOnPlan'), end: mean('end', (o) => o.end !== null),
-  byScene: Object.fromEntries(scenes.map((s) => [s, { onPlan: mean('onPlan', (o) => o.scene === s), end: mean('end', (o) => o.scene === s && o.end !== null) }])),
+  byScene: Object.fromEntries(scenes.map((s) => [s, { onPlan: mean('onPlan', (o) => o.scene === s), end: mean('end', (o) => o.scene === s && o.end !== null), under80: ok.filter((o) => o.scene === s && o.onPlan < 80).length, off: offOf(sumZones(ok.filter((o) => o.scene === s))) }])),
   byMode: Object.fromEntries(modes.map((m) => [m, { onPlan: mean('onPlan', (o) => o.mode === m), end: mean('end', (o) => o.mode === m && o.end !== null) }])),
 };
 if (JSONOUT) console.log(JSON.stringify({ summary, runs: res }));
 else console.log(`build all: ${summary.ended} of ${summary.runs} ended, on plan ${summary.onPlan}% (was ${summary.startOnPlan}%), mean end ${summary.end} s` +
-  Object.entries(summary.byScene).map(([s, v]) => `\n  ${s}: on plan ${v.onPlan}%, ends ${v.end} s`).join(''));
+  Object.entries(summary.byScene).map(([s, v]) => `\n  ${s}: on plan ${v.onPlan}%, ends ${v.end} s, ${v.under80} under 80%; ${v.off}`).join(''));
 if (FRAMES) {
   fs.writeFileSync(path.join(OUT, 'runs.json'), JSON.stringify({ when: new Date().toISOString(), summary, runs: res }, null, 1));
   const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
   const cards = res.map((o) => o.err ? `<div class="c"><h3>${esc(o.scene)} ${esc(o.mode)} ${o.seed}</h3><p>failed</p></div>` :
-    `<div class="c"><h3>${esc(o.scene)}, ${esc(o.mode)}, seed ${o.seed}</h3><img src="${esc(o.png)}" loading="lazy"><p>${o.end === null ? 'Never ended' : 'Ended after ' + Math.round(o.end) + ' s'}: ${esc(o.endWhy)}. On plan ${o.onPlan}% (was ${o.startOnPlan}%).</p>` +
+    `<div class="c"><h3>${esc(o.scene)}, ${esc(o.mode)}, seed ${o.seed}</h3><img src="${esc(o.png)}" loading="lazy"><p>${o.end === null ? 'Never ended' : 'Ended after ' + Math.round(o.end) + ' s'}: ${esc(o.endWhy)}. On plan ${o.onPlan}% (was ${o.startOnPlan}%).${o.zones ? ' Off: ' + esc(offOf(o.zones)) + '.' : ''}</p>` +
     `<ul>${o.parts.map((p) => `<li>${esc(p.id)}: ${p.state === 'skip' ? 'skipped' : p.state}${p.start !== null ? ' ' + Math.round(p.start) + ' to ' + Math.round(p.end ?? 0) + ' s' : ''}${p.done !== undefined ? ', ' + p.done + '% done' : ''}${p.why ? ' (' + esc(p.why) + ')' : ''}</li>`).join('')}</ul>` +
     (o.stuck.length ? `<p>Stuck: ${o.stuck.slice(0, 4).map((e) => esc(`${e.who} ${e.secs} s, ${e.what}`)).join('; ')}</p>` : '') + `</div>`).join('\n');
   fs.writeFileSync(path.join(OUT, 'index.html'), `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
@@ -382,14 +400,13 @@ if (FRAMES) {
 <h2>Excavate build runs</h2><p>Each picture is a time-lapse seen from above: the sand and its machines on the left, the plan check on the right (green: within tolerance, orange: too high, blue: too low). ${summary.ended} of ${summary.runs} builds ended; on plan ${summary.onPlan}% on average (was ${summary.startOnPlan}% before the build).</p>
 ${cards}`);
 }
-if (MIN !== null && res.some((o) => o.err || o.end === null || o.onPlan < +MIN)) process.exit(1);
-// --gate (check.mjs, every push): every run ends, ends no further from the plan than it began, and a planned pool holds water
+if (MIN !== null && !argv.includes('--gate') && res.some((o) => o.err || o.end === null || o.onPlan < +MIN)) process.exit(1);
+// --gate (check.mjs, every push): every run ends, ends at least GATE_ON of its plan on target, and a planned pool holds
+// water. Row 77 (coordinator, Dec 16): a build that ends with most of its ground off the card is not finished
 if (argv.includes('--gate')) {
-  // the slack: the diggers still bite a full 0.4 m wherever the plan wants less (a lake's edge ends overdug: row 77, the
-  // floor asked of Vehicles), so a lake may end a little further from its plan than it began. Tighten once that lands
-  const GATE_SLACK = 10;
-  const bad = res.filter((o) => o.err || o.end === null || o.onPlan < o.startOnPlan - GATE_SLACK || (o.water !== null && o.water < 40));
-  const why = (o) => o.err ? 'failed to run' : o.end === null ? 'never ended' : o.onPlan < o.startOnPlan - GATE_SLACK ? `ended ${o.onPlan}% on plan, below the ${o.startOnPlan}% it began with` : `water ${o.water}%`;
+  const GATE_ON = +(flag('--min', null) ?? 80);
+  const bad = res.filter((o) => o.err || o.end === null || o.onPlan < GATE_ON || (o.water !== null && o.water < 40));
+  const why = (o) => o.err ? 'failed to run' : o.end === null ? 'never ended' : o.onPlan < GATE_ON ? `ended ${o.onPlan}% on plan, under ${GATE_ON}%${o.zones ? ' (' + offOf(o.zones) + ')' : ''}` : `water ${o.water}%`;
   console.log(`buildgate: ${res.map((o) => `${o.scene} ${o.mode} ${o.seed} ${o.end === null ? 'never ended' : Math.round(o.end) + ' s'}, ${o.onPlan}% on plan${o.water !== null ? ', water ' + o.water + '%' : ''}`).join('; ')}`);
   for (const o of bad) console.log(`FAIL ${o.scene} ${o.mode} ${o.seed}: ${why(o)}`);
   process.exit(bad.length ? 1 : 0);

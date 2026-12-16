@@ -47,11 +47,36 @@ const SCENES = Object.fromEntries(ALL.map((s) => [s.id, s.shape]));
 //   water  the water truck sprays it full;  pour: the cement mixer pours wet sand;  props: the flatbed brings rocks and
 //          the crane sets them down;  spring: water wells up;  trees: trees and bushes grow
 // kinds: zones whose kind of ground (and wetness) is laid when the part is done. budget: seconds before it gives up.
-export const RECIPES = Object.fromEntries(ALL.map((s) => [s.id, s.steps]));
+//   trim   (row 77, added to every scene here) the finish grade: once the earthwork is done a bulldozer or grader
+//          passes over the cells still off the plan and shapes them to its level, cutting the highs into its blade and
+//          spreading that into the lows (more from just outside the scene when the blade is empty), as a crew's
+//          GPS-guided dozer does last. Water, wetting and rolling wait for it.
+const EARTH = { dig: 1, spoil: 1, fill: 1, bring: 1, push: 1, grade: 1 };
+// (a pour comes after it too: the trimming machines would drive a castle's towers flat)
+const LATER = { water: 1, wet: 1, roll: 1, pour: 1 };
+function withTrim(steps) {
+  const earth = steps.filter((d) => EARTH[d.kind]);
+  if (!earth.length) return steps;
+  // (not the zones a mixer pours: a castle's towers are poured wet sand standing steeper than a blade could leave it,
+  // and sand heaped there runs down into the moat)
+  const poured = new Set(steps.filter((d) => d.kind === 'pour').flatMap((d) => d.zones || []));
+  const zones = [...new Set(earth.flatMap((d) => d.zones || []))].filter((z) => !poured.has(z));
+  const trim = { id: 'trim', kind: 'trim', zones, machines: ['bulldozer', 'grader', 'skidsteer'], n: 3,
+    after: earth.filter((d) => d.kind !== 'spoil').map((d) => d.id), budget: 150 };
+  const out = [];
+  let put = false;
+  for (const d of steps) {
+    if (!put && !EARTH[d.kind]) { out.push(trim); put = true; }
+    out.push(LATER[d.kind] ? { ...d, after: [...new Set([...(d.after || []), 'trim'])] } : d);
+  }
+  if (!put) out.push(trim);
+  return out;
+}
+export const RECIPES = Object.fromEntries(ALL.map((s) => [s.id, withTrim(s.steps)]));
 
 // the ghost's colours for each kind of part (soft, see-through)
 export const COLORS = {
-  dig: 0xff8a3d, spoil: 0xffd23f, fill: 0xffd23f, bring: 0xffd23f, push: 0xe9b36a, grade: 0xb7bdc4, roll: 0x6f7a85,
+  dig: 0xff8a3d, spoil: 0xffd23f, fill: 0xffd23f, bring: 0xffd23f, push: 0xe9b36a, grade: 0xb7bdc4, roll: 0x6f7a85, trim: 0xb7bdc4,
   water: 0x3fa7f0, pour: 0xf2a3c0, props: 0xffffff, trees: 0x3f9a3a, spring: 0x3fa7f0, wet: 0x7cc3ee,
 };
 const MEADOW = 0x8fd46a;

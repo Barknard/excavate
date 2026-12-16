@@ -85,7 +85,7 @@ const HIGH = 0.22;                 // a painted patch's spots this much over its
 const BUMPY = 0.45;                // ground that rises and falls more than this across a patch gets dug and spread
 const DRY = 0.22, WET = 0.5;       // mean moisture under DRY: the water truck wets it before rolling; over WET: no water
 // the order a quick build's parts start in, by kind (foreman.js orderParts): clearing, earthwork, water, roller, last touches
-const CLASS = { pre: 0, dig: 1, bring: 1, fill: 1, push: 1, grade: 1, pour: 1, spoil: 1, water: 2, wet: 2, spring: 2, roll: 3, props: 4, trees: 4 };
+const CLASS = { pre: 0, dig: 1, bring: 1, fill: 1, push: 1, grade: 1, pour: 1, spoil: 1, trim: 1.5, water: 2, wet: 2, spring: 2, roll: 3, props: 4, trees: 4 };
 // the picture on a card for each step of a plan (sitecards.js ACTS)
 const ACT = { spread: 'push', wet: 'wet', roll: 'roll', grade: 'grade', plow: 'plow', fell: 'fell', break: 'break', dig: 'dig', logs: 'logs' };
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);

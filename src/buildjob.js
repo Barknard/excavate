@@ -41,16 +41,21 @@ import { makePlan, Ghost, RECIPES, Z, TOL } from './buildplan.js';
 
 const TAU = Math.PI * 2;
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
-const MEASURE = { dig: 1, spoil: 1, fill: 1, bring: 1, water: 1 };
-const PASSES = { push: 1, grade: 1, roll: 1, pour: 1, wet: 1 };   // wet: the water truck damps the fill before the roller (foreman.js)
+const MEASURE = { dig: 1, spoil: 1, fill: 1, bring: 1, water: 1, trim: 1, pour: 1 };   // (row 77: pour too, so a tower is poured again until it stands)
+const PASSES = { push: 1, grade: 1, roll: 1, wet: 1 };   // wet: the water truck damps the fill before the roller (foreman.js)
 const WAIT_MAX = 18;      // seconds a part waits for a machine before it is skipped
 const STALL = 40;         // seconds without progress before a part gives up
 const STALL_START = 90;
 const SUPPORT = { dumptruck: 1, flatbed: 1, watertruck: 1, mixer: 1, logtruck: 1 };   // the preserve: they wait farther out (gather)   // the same before any of its machines has begun the work
 const WORKING = { digging: 1, working: 1, holding: 1, dumping: 1, loading: 1, pushing: 1, spraying: 1, pouring: 1, rolling: 1 };
 const CORE = { lake: 6.5, hill: 5.5, castle: 7, quarry: 5.5 };   // how far a scene's middle stays from the crane's base
-const ALL_MAX = 330;      // seconds the whole build may take
-const KEEP_FRAC = { dig: 0.12, fill: 0.22, bring: 0.22 };   // what may be left undone when a part ends
+const ALL_MAX = 720;      // seconds the whole build may take (row 77: parts still gaining run on, so a big card can take longer)
+const KEEP_FRAC = { dig: 0.08, fill: 0.12, bring: 0.12, trim: 0.06, pour: 0.12 };   // what may be left undone when a part ends
+const OVER_K = { dig: 1.6, trim: 2.5 };       // row 77: a measured part still gaining runs on past its budget, up to this many times it
+// the finish grade (row 77, kind trim): the blade shapes the cells within TRIM_R of the machine toward their plan level,
+// up to TRIM_RATE m a second; what it cuts it carries (its bank, m3) into the lows, and with an empty blade it takes up to
+// BORROW m3 a second from just outside the scene. BANK_MAX: what a blade holds before the rest is pushed off the scene
+const TRIM_R = 1.6, TRIM_RATE = 0.35, BORROW = 0.35, BANK_MAX = 3;
 const PAINT_R = { push: 1.3, grade: 1.25, roll: 1.05, pour: 1.2 };
 const SOLO_DIG = 12;      // a dig part shorter than this (m, along its long way) is one digger's job
 const GATHER_NEAR = 12;   // the preserve: a machine farther than this past the scene's edge (or outside the window) drives over first
@@ -59,7 +64,7 @@ const SURVEY_MAX = 45;    // seconds the pickup may take to look round the site 
 // the machines for the clearing steps the foreman puts first, and the picture each part shows on its card
 const PRE_KINDS = { plow: ['snowplow'], fell: ['feller'], break: ['rockbreaker'] };
 const ACT_OF = { dig: 'dig', bring: 'haul', fill: 'fill', push: 'push', grade: 'grade', roll: 'roll', water: 'water', wet: 'wet',
-  pour: 'pour', props: 'props', trees: 'trees', spring: 'spring' };
+  pour: 'pour', props: 'props', trees: 'trees', spring: 'spring', trim: 'grade' };
 
 function quiet(reg) {
   if (!reg) return reg;
@@ -448,6 +453,7 @@ export class BuildWork {
     const J = this.J;
     if (p.state === 'done' || p.state === 'skip') return;
     if (this.host.fleet.foreman) this.host.fleet.foreman.phaseEnd(J, p, state);   // before its machines are let go
+    if (p.kind === 'trim') this.trimEnd(p);
     p.state = state;
     for (const m of p.machines) { this.strip(m, true); J.owner.delete(m); }
     for (const m of p.helpers) { if (J.owner.get(m) === p) { this.strip(m, false); J.owner.delete(m); } }
@@ -501,7 +507,11 @@ export class BuildWork {
     // row 77: a part whose machines have not begun yet (still waking, or driving round the scene to their first spot)
     // gets longer before it counts as stalled: a slow start is not a stuck part
     if (!p.begun && (p.nDone > 0 || p.machines.some((m) => WORKING[m.state]))) p.begun = true;
-    const over = p.t > (d.budget || 150) || p.t - p.gainT > (p.begun ? STALL : STALL_START);
+    const stalled = p.t - p.gainT > (p.begun ? STALL : STALL_START);
+    // row 77: a measured part still making headway runs on past its budget (a slow fill that would get there was cut off
+    // at a third of the job); one that has not gained for a while, or is far over, ends
+    const over = MEASURE[p.kind] ? stalled || p.t > (d.budget || 150) * (OVER_K[p.kind] || 2) || (p.t > (d.budget || 150) && p.t - p.gainT > 12)
+      : p.t > (d.budget || 150) || stalled;
     const rem = p.cells.length - p.nDone;
     if (MEASURE[p.kind] && p.kind !== 'water') {
       const keep = Math.max(2, Math.round(p.cells.length * (KEEP_FRAC[p.kind] || 0.15)));
@@ -593,6 +603,7 @@ export class BuildWork {
         return true;
       }
       case 'water': return this.waterOrders(p, m, reg);
+      case 'trim': return this.trimOrders(p, m, reg);
       case 'pre': {
         // a clearing step over the whole scene: the snowplow, the feller buncher or the rock breaker (it takes only
         // the rock in it, and says no when there is none)
@@ -605,8 +616,8 @@ export class BuildWork {
       case 'grade': if (d.how === 'spiral') return this.spiralOrders(p, m); break;
       default: break;
     }
-    // grade (area), roll, pour: the machine's own passes over the cells
-    const all = regionOf(size, p.cells);
+    // grade (area), roll: the machine's own passes over the cells; pour: the cells still short
+    const all = p.kind === 'pour' ? reg : regionOf(size, p.cells);
     const ok = this.tagged(m, p, () => m.workArea(all));
     if (ok) quiet(m.area);
     return ok;
@@ -657,6 +668,39 @@ export class BuildWork {
     return true;
   }
 
+  // the finish grade's passes: lanes across the cells still off the plan, back and forth, the blade just off the ground
+  // (its own push would carry the sand off the scene's edge); the shaping under it is trimUnder
+  trimOrders(p, m, reg) {
+    const sand = this.host.sand, I = reg.info(), W = 2.0, lanes = new Map();
+    for (const c of reg.list) {
+      const x = reg.cx(c), z = reg.cz(c), a = (x - I.cx) * I.ax + (z - I.cz) * I.az, b = (x - I.cx) * I.bx + (z - I.cz) * I.bz;
+      const L = Math.round(b / W);
+      const e = lanes.get(L) || { lo: Infinity, hi: -Infinity, n: 0 };
+      if (a < e.lo) e.lo = a; if (a > e.hi) e.hi = a; e.n++;
+      lanes.set(L, e);
+    }
+    // the lanes from the side nearer the machine, at most 10 a round (the rest next round)
+    const pos = m.root.position, side = (pos.x - I.cx) * I.bx + (pos.z - I.cz) * I.bz;
+    const keys = [...lanes.keys()].filter((L) => lanes.get(L).n >= 2).sort((u, v) => (side > 0 ? v - u : u - v)).slice(0, 10);
+    if (!keys.length) return false;
+    const at = (a, L) => [I.cx + I.ax * a + I.bx * L * W, I.cz + I.az * a + I.bz * L * W];
+    const out = [];
+    let fwd = ((pos.x - I.cx) * I.ax + (pos.z - I.cz) * I.az) < 0;
+    for (const L of keys) {
+      const e = lanes.get(L), a0 = (fwd ? e.lo : e.hi) + (fwd ? -0.6 : 0.6), a1 = (fwd ? e.hi : e.lo) + (fwd ? 0.6 : -0.6);
+      for (const [a, end] of [[a0, false], [a1, true]]) {
+        const [x0, z0] = at(a, L), [x, z] = m.clampXZ(x0, z0, 0.5);
+        const o = new THREE.Vector3(x, sand.heightAt(x, z), z);
+        o.order = true; o.go = true; o.build = p; o.trim = end;   // the drive along the lane (to its end) is the blade's
+        out.push(o);
+      }
+      fwd = !fwd;
+    }
+    m.area = regionOf(sand.size, p.cells);
+    m.orders.push(...out);
+    kick(m);
+    return true;
+  }
   // orders that drive from (x, z) to `to` with the machine's tool down (bulldozer, grader)
   passOrders(p, m, passes) {
     const sand = this.host.sand, out = [];
@@ -855,6 +899,84 @@ export class BuildWork {
       }
     }
   }
+  // row 77, the finish grade: under a trimming machine's blade each sand cell of the scene eases toward its plan level.
+  // Mass is kept: a cut goes into the machine's blade (p.bank, m3), a low is filled from it, and an empty blade takes from
+  // a spot just outside the scene (p.borrow). A blade too full pushes the rest off the scene (trimEnd and here).
+  trimUnder(p, dt) {
+    const J = this.J, P = J.P, reg = J.sceneReg, n = reg.n, s = this.host.sand, a = s.dx * s.dx;
+    const R = TRIM_R, step = TRIM_RATE * dt, BK = BANK_MAX / a;
+    if (p.bank === undefined) { p.bank = 0; p.borrowed = 0; p.cut = 0; p.laid = 0; }
+    for (const m of p.machines) {
+      if (!this.mine(m.target, p)) continue;
+      const st = m.steps && m.steps[0], on = !!(st && st.k === 'drive' && m.target.trim);
+      // the blade down along a lane, up between them (only the look: bladeT is the blade's pose)
+      if (m.bladeT !== undefined) m.bladeT += ((on ? 0.12 : 1) - m.bladeT) * Math.min(1, dt * 3);
+      if (!on) continue;
+      const q = m.root.position;
+      const i0 = Math.max(0, Math.floor((q.x - R + reg.hx) / CELL)), i1 = Math.min(n - 1, Math.floor((q.x + R + reg.hx) / CELL));
+      const j0 = Math.max(0, Math.floor((q.z - R + reg.hz) / CELL)), j1 = Math.min(n - 1, Math.floor((q.z + R + reg.hz) / CELL));
+      let si0 = Infinity, sj0 = Infinity, si1 = -1, sj1 = -1, lows = 0;
+      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+        const c = j * n + i;
+        if (J.start[c] === J.start[c + 1] || !p.pos[c]) continue;
+        if (Math.hypot(reg.cx(c) - q.x, reg.cz(c) - q.z) > R) continue;
+        for (let u = J.start[c]; u < J.start[c + 1]; u++) {
+          const pc = J.ord[u], k = P.idx[pc];
+          if (s.w[k] > 0.02) continue;   // the blade does not work under water
+          const d = s.h[k] - P.hT[pc];
+          if (d > 0.02) {
+            const t = Math.min(d - 0.01, step);
+            if (p.bank + t > BK) continue;
+            s.h[k] -= t; s.lose(k, t); p.bank += t; p.cut += t;
+          } else if (d < -0.02) {
+            const t = Math.min(-d - 0.01, step);
+            lows += t;
+            if (p.bank < t) continue;
+            s.h[k] += t; s.cover(k, s.mat[k], t); s.pack[k] = 0; p.bank -= t; p.laid += t;
+          } else continue;
+          const si = k % s.n, sj = (k / s.n) | 0;
+          if (si < si0) si0 = si; if (si > si1) si1 = si; if (sj < sj0) sj0 = sj; if (sj > sj1) sj1 = sj;
+        }
+      }
+      if (si1 >= 0) s.wakeCells(si0, sj0, si1, sj1);
+      // an empty blade with lows still under it: the machine brings more from just outside the scene
+      if (lows > 0 && p.bank < lows) this.trimBorrow(p, BORROW * dt / a);
+      // a full blade with highs still under it: the rest goes off the scene
+      if (p.bank > BK * 0.95) this.trimSpill(p, m, p.bank - BK * 0.5);
+    }
+  }
+  // a spot just outside the scene (its edge on the side nearest the middle of the sandbox), from where the blade takes
+  trimSpot(p, far) {
+    const J = this.J, P = J.P, s = this.host.sand, I = J.sceneReg.info();
+    const R = Math.max(I.amax - I.amin, I.bmax - I.bmin) * 0.5 + 2.5;
+    let best = null, bs = -Infinity;
+    for (let k = 0; k < 16; k++) {
+      const a = k * TAU / 16, x = P.cx + Math.cos(a) * R, z = P.cz + Math.sin(a) * R;
+      if (!s.inside(x, z, 2) || J.sceneReg.contains(x, z, 1.2) || s.sample(s.w, x, z) > 0.03) continue;
+      // take from the highest ground round it, leave on the lowest (either way the ground round it gets flatter)
+      const h = s.heightAt(x, z), sc = (far ? -h : h) - Math.hypot(x, z) * 0.001;
+      if (sc > bs) { bs = sc; best = { x, z }; }
+    }
+    return best;
+  }
+  trimBorrow(p, vol) {
+    if (!p.borrow) p.borrow = this.trimSpot(p, false) || { x: this.J.P.cx, z: this.J.P.cz, none: true };
+    if (p.borrow.none) return;
+    const s = this.host.sand, got = s.cutBelow(p.borrow.x, p.borrow.z, 1.6, s.heightAt(p.borrow.x, p.borrow.z) - 0.6, vol);
+    p.bank += got; p.borrowed += got;
+    if (got < vol * 0.2) p.borrow = null;   // dug out here: the next spot round the scene
+  }
+  trimSpill(p, m, vol) {
+    if (vol <= 0) return;
+    if (!p.spill) p.spill = this.trimSpot(p, true);
+    if (!p.spill) return;
+    this.host.sand.addMound(p.spill.x, p.spill.z, 1.4, vol, 0.1);
+    p.bank -= vol; p.spilled = (p.spilled || 0) + vol;
+  }
+  trimEnd(p) {
+    if (p.bank > 0) this.trimSpill(p, null, p.bank);
+    for (const m of p.machines) if (m.bladeT !== undefined && m.bladeT < 1) m.bladeT = 1;
+  }
   // the water truck's spray, helped along so a lake fills in a minute or two rather than ten
   boostWater(p, dt) {
     const sand = this.host.sand;
@@ -962,6 +1084,7 @@ export class BuildWork {
         let ok;
         if (p.kind === 'dig') ok = P.curAt(c) <= P.T[c] + TOL;
         else if (p.kind === 'water') { const sf = P.surfAt(c); ok = sf >= P.WT[c] - 0.06 && sf - P.curAt(c) > 0.03; }   // water in it, not dry ground standing that high
+        else if (p.kind === 'trim') ok = Math.abs(P.curAt(c) - P.T[c]) <= TOL * 0.85;
         else ok = P.curAt(c) >= P.T[c] - TOL;
         if (ok && !p.done[q]) { p.done[q] = 1; p.nDone++; J.refresh = true; }
         else if (!ok && p.done[q] && p.kind !== 'dig') { p.done[q] = 0; p.nDone--; J.refresh = true; }
@@ -982,6 +1105,7 @@ export class BuildWork {
       for (const p of J.parts) if (p.state === 'run') {
         if (PASSES[p.kind]) this.paintUnder(p);
         if (p.kind === 'water') this.boostWater(p, dt);
+        if (p.kind === 'trim') this.trimUnder(p, dt);
       }
       J.tick -= dt;
       if (J.tick <= 0 && this.gathering(0.25 - J.tick)) J.tick = 0.25;   // (the preserve) machines still on their way over
