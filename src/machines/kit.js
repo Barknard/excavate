@@ -294,9 +294,9 @@ export const gridInside = (reg, spacing, cap) => reg.cover(spacing, cap, 0.6);
 // How heavy each machine is and how it sits on its springs (see Heft in ride.js). mass: its own weight (1 = middling);
 // load: extra weight when full; spread: tracks and wide drums spread the weight (1 = tyres); bounce: how lively the
 // springs are; lean: extra roll on side slopes; freq, damp: the springs when empty; ruts: heavy tyres groove soft
-// ground; slosh: a tank of water that surges about.
+// ground; slosh: a tank of water that surges about; heavy: tracks bridge lumps and the body never jumps (ride.js, row 82).
 export const HEFT = {
-  bulldozer: { mass: 1.7, spread: 2.4, track: true, bounce: 0.3, lean: 0.03, freq: 2.2, damp: 0.42 },
+  bulldozer: { mass: 1.7, spread: 2.4, track: true, bounce: 0.3, lean: 0.03, freq: 1.9, damp: 0.7, heavy: true },
   grader: { mass: 1.25, spread: 1.15, bounce: 0.85, lean: 0.12, freq: 2.5, damp: 0.33, ruts: true },
   loader: { mass: 1.4, load: 0.55, spread: 1.15, bounce: 0.9, lean: 0.12, freq: 2.6, damp: 0.32, ruts: true },
   skidsteer: { mass: 0.6, load: 0.3, spread: 0.9, bounce: 1.15, lean: 0.1, freq: 3.0, damp: 0.27, ruts: true },

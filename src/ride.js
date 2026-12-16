@@ -20,14 +20,20 @@
 //                               instead of following the slope, so nothing ever tips over (it is a toddler game)
 //   ride.gp, ride.gr            the slope of the ground itself (not capped, no body lean), for grip and speed
 //   ride.tune(freq, damp)       softer or stiffer springs
+//   heavy (option, row 82)      a big tracked machine: its tracks bridge lumps and its weight takes a moment to rise
+//                               over one, so the lift over a lump or a spill comes on at most HEAVY_UP a second, the
+//                               tilt follows the averaged footprint (smoothed over HEAVY_T), and it may press further
+//                               into loose sand before the body is shoved up (nothing jumps in one frame)
 const TILT_P = 0.5, TILT_R = 0.36;
 const KEEP_OUT = 0.08, LAG = 0.06;   // row 67: the most an end or a corner of the body may dip into the ground as it rocks (a full load squats it 0.05)
 // (row 67: at rest the underside may touch the ground this much before the body tips or lifts: a whisker of touch is
 // no clip, and moving the body for it changed how trucks climb, the cr_feller log truck)
 const TOUCH = 0.06;
+const HEAVY_UP = 0.4, HEAVY_DOWN = 0.8, HEAVY_T = 0.28, HEAVY_KEEP = 0.16, HEAVY_FOOT = 0.12, HEAVY_SHOVE = 0.6;
 
 export class Ride {
-  constructor(halfL, halfW, { samples = 5, freq = 2.4, damp = 0.38, pts = null } = {}) {
+  constructor(halfL, halfW, { samples = 5, freq = 2.4, damp = 0.38, pts = null, heavy = false } = {}) {
+    this.heavy = !!heavy; this.tyBase = 0; this.se = 0; this.sp = 0; this.sr = 0; this.hs = false;
     this.halfL = halfL; this.halfW = halfW;
     this.ls = [];
     for (let i = 0; i < samples; i++) this.ls.push(samples === 1 ? 0 : -halfL + (2 * halfL * i) / (samples - 1));
@@ -71,7 +77,7 @@ export class Ride {
       const l = P[i], sd = P[i + 1], v = this.gpt[j] = ground(x + fx * l + rx * sd, z + fz * l + rz * sd);
       lift = Math.max(lift, v - (a + b * l + c * sd) - P[i + 2]);
     }
-    this.ty = a + lift + this.oy;
+    this.ty = a + lift + this.oy; this.tyBase = a + this.oy;
     const tp = cp + this.op, tr = cr * (1 + this.lean) + this.or;
     this.tp = tp > this.maxP ? this.maxP : tp < -this.maxP ? -this.maxP : tp;
     this.tr = tr > this.maxR ? this.maxR : tr < -this.maxR ? -this.maxR : tr;
@@ -151,6 +157,7 @@ export class Ride {
 
   snap() {
     this.y = this.ty; this.pitch = this.tp; this.roll = this.tr;
+    this.se = this.ty - this.tyBase; this.sp = this.tp; this.sr = this.tr; this.hs = true;
     this.vy = this.vp = this.vr = 0;
   }
 
@@ -158,43 +165,61 @@ export class Ride {
     dt = Math.min(dt, 0.05);
     const n = Math.max(1, Math.ceil(dt * this.w / 0.35)), h = dt / n;
     const w2 = this.w * this.w, c = 2 * this.z * this.w;
+    // row 82: a heavy machine's aim, eased: the lift over lumps and spills (what the aim adds above the ground's own
+    // plane) rises and falls at a walking pace, and the tilt follows the footprint smoothed over HEAVY_T
+    let TY = this.ty, TP = this.tp, TR = this.tr;
+    if (this.heavy) {
+      if (!this.hs) { this.hs = true; this.se = this.ty - this.tyBase; this.sp = this.tp; this.sr = this.tr; }
+      const e = this.ty - this.tyBase - this.se, up = HEAVY_UP * dt, dn = HEAVY_DOWN * dt;
+      this.se += e > up ? up : e < -dn ? -dn : e;
+      const k = 1 - Math.exp(-dt / HEAVY_T);
+      this.sp += (this.tp - this.sp) * k; this.sr += (this.tr - this.sr) * k;
+      TY = this.tyBase + this.se; TP = this.sp; TR = this.sr;
+    }
     for (let i = 0; i < n; i++) {
-      this.vy += (w2 * (this.ty - this.y) - c * this.vy) * h; this.y += this.vy * h;
-      this.vp += (w2 * (this.tp - this.pitch) - c * this.vp) * h; this.pitch += this.vp * h;
-      this.vr += (w2 * (this.tr - this.roll) - c * this.vr) * h; this.roll += this.vr * h;
+      this.vy += (w2 * (TY - this.y) - c * this.vy) * h; this.y += this.vy * h;
+      this.vp += (w2 * (TP - this.pitch) - c * this.vp) * h; this.pitch += this.vp * h;
+      this.vr += (w2 * (TR - this.roll) - c * this.vr) * h; this.roll += this.vr * h;
     }
     // never sink into the sand by more than a whisker on the way down
-    if (this.y < this.ty - 0.06) { this.y = this.ty - 0.06; if (this.vy < 0) this.vy *= -0.3; }
+    if (this.y < TY - 0.06) { this.y = TY - 0.06; if (this.vy < 0) this.vy *= -0.3; }
     // row 67: nor rock or pitch so far on the springs (a knock, a bucketful dropped in the bed) that an end or a corner
     // of the body goes into the ground it last aimed over: the body rides up over it instead (the feet and wheels: below)
     if (this.under) {
       // (the springs may lag the ground's own tilt only a little: on a steep climb a lagging nose drives the blade or
       // bucket into the slope ahead)
-      const ep = this.pitch - this.tp, er = this.roll - this.tr;
-      if (ep > LAG) { this.pitch = this.tp + LAG; if (this.vp > 0) this.vp = 0; } else if (ep < -LAG) { this.pitch = this.tp - LAG; if (this.vp < 0) this.vp = 0; }
-      if (er > LAG) { this.roll = this.tr + LAG; if (this.vr > 0) this.vr = 0; } else if (er < -LAG) { this.roll = this.tr - LAG; if (this.vr < 0) this.vr = 0; }
+      const ep = this.pitch - TP, er = this.roll - TR;
+      if (ep > LAG) { this.pitch = TP + LAG; if (this.vp > 0) this.vp = 0; } else if (ep < -LAG) { this.pitch = TP - LAG; if (this.vp < 0) this.vp = 0; }
+      if (er > LAG) { this.roll = TR + LAG; if (this.vr > 0) this.vr = 0; } else if (er < -LAG) { this.roll = TR - LAG; if (this.vr < 0) this.vr = 0; }
       const U = this.under, G = this.ug, sp = Math.sin(this.pitch), cp = Math.cos(this.pitch), sr = Math.sin(this.roll), cr = Math.cos(this.roll);
       let w = 0;
       for (let i = 0, k = 0; i < G.length; i++, k += 3) {
         const d = G[i] - (this.y + U[k + 2] * cr * cp + U[k + 1] * sr * cp - U[k] * sp);
         if (d > w) w = d;
       }
-      if (w > KEEP_OUT) { this.y += w - KEEP_OUT; if (this.vy < 0) this.vy = 0; }
+      const ko = this.heavy ? HEAVY_KEEP : KEEP_OUT;
+      // (a heavy machine is shoved up at most HEAVY_SHOVE a second: the loose sand gives under it meanwhile)
+      if (w > ko) { this.y += this.heavy ? Math.min(w - ko, HEAVY_SHOVE * dt) : w - ko; if (this.vy < 0) this.vy = 0; }
     }
     // nor tip a corner into it while the body swings to a new tilt (it stopped on a slope, sand piled under one end):
     // the body rides up over the high corner and keeps swinging from there
     const tb = -Math.tan(this.pitch), tc = Math.tan(this.roll), { ls, halfW, g } = this;
     let lift = 0, k = 0;
-    for (const side of [halfW, -halfW]) for (const l of ls) lift = Math.max(lift, g[k++] + this.oy - (this.y + tb * l + tc * side) - 0.06);
+    const ft = this.heavy ? HEAVY_FOOT : 0.06;
+    for (const side of [halfW, -halfW]) for (const l of ls) lift = Math.max(lift, g[k++] + this.oy - (this.y + tb * l + tc * side) - ft);
     const P = this.pts;
-    if (P) for (let i = 0, j = 0; i < P.length; i += 3, j++) lift = Math.max(lift, this.gpt[j] + this.oy - (this.y + tb * P[i] + tc * P[i + 1]) - P[i + 2] - 0.06);
-    if (lift > 0) { this.y += lift; if (this.vy < 0) this.vy *= -0.3; }
+    if (P) for (let i = 0, j = 0; i < P.length; i += 3, j++) lift = Math.max(lift, this.gpt[j] + this.oy - (this.y + tb * P[i] + tc * P[i + 1]) - P[i + 2] - ft);
+    if (lift > 0) {
+      if (this.heavy) { this.y += Math.min(lift, HEAVY_SHOVE * dt); if (this.vy < 0) this.vy = 0; }
+      else { this.y += lift; if (this.vy < 0) this.vy *= -0.3; }
+    }
     return !this.settled();
   }
 
   settled() {
     return Math.abs(this.vy) < 2e-3 && Math.abs(this.vp) < 2e-3 && Math.abs(this.vr) < 2e-3 &&
-      Math.abs(this.ty - this.y) < 2e-3 && Math.abs(this.tp - this.pitch) < 2e-3 && Math.abs(this.tr - this.roll) < 2e-3;
+      Math.abs(this.ty - this.y) < 2e-3 && Math.abs(this.tp - this.pitch) < 2e-3 && Math.abs(this.tr - this.roll) < 2e-3 &&
+      (!this.heavy || (Math.abs(this.ty - this.tyBase - this.se) < 2e-3 && Math.abs(this.tp - this.sp) < 2e-3 && Math.abs(this.tr - this.sr) < 2e-3));
   }
 }
 
