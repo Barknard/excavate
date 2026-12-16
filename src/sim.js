@@ -1088,7 +1088,16 @@ export class Sand {
           let lo = hk;
           if (i > 0 && i < n - 1 && j > 0 && j < n - 1) {
             const kn = k - n, ks = k + n;
-            lo = Math.min(h[k - 1], h[k + 1], h[kn], h[ks], h[kn - 1], h[kn + 1], h[ks - 1], h[ks + 1]);
+            // (by hand: Math.min of eight was half of settle's time)
+            let a = h[k - 1], c = h[k + 1];
+            if (c < a) a = c;
+            c = h[kn]; if (c < a) a = c;
+            c = h[ks]; if (c < a) a = c;
+            c = h[kn - 1]; if (c < a) a = c;
+            c = h[kn + 1]; if (c < a) a = c;
+            c = h[ks - 1]; if (c < a) a = c;
+            c = h[ks + 1]; if (c < a) a = c;
+            lo = a;
             const drop = hk - lo - slack;
             if (drop < TAN_SLURRY * dx) continue;
             if (drop < TAN_LOOSE * dx && w[k] < 0.03 && w[k - 1] < 0.03 && w[k + 1] < 0.03 && w[kn] < 0.03 && w[ks] < 0.03 &&
@@ -1107,6 +1116,27 @@ export class Sand {
           // cell, so a heap gets spurs, gullies and lobes down its flanks instead of a smooth cone.
           const jit = JIT_MIN + (rough[k] * 0.45 + grit[k] * 0.55) * (JIT_SPAN / 255);
           const tD = (G_LD[g] + (G_TD[g] - G_LD[g]) * fp) * jit, tK = (G_LK[g] + (G_TK[g] - G_LK[g]) * fp) * jit, tS = (G_LS[g] + (G_TS[g] - G_LS[g]) * fp) * jit;
+          // a second quick test, exact: the gentlest angle this cell could rest at against any neighbour (the resting
+          // angle over the range of their mixed wetness, or the slurry angle if water stands by) can't be beaten by its
+          // drop to the lowest neighbour, so nothing below can slide. Most resting heap flanks stop here.
+          if (lo < hk) {
+            const mk = m[k];
+            let mn = mk, mx = mk, wa = w[k] > 0.03;
+            for (let q = 0; q < 8; q++) {
+              const i2 = i + NI[q], j2 = j + NJ[q];
+              if (i2 < 0 || j2 < 0 || i2 >= n || j2 >= n) continue;
+              const k2 = j2 * n + i2, m2 = m[k2];
+              if (m2 < mn) mn = m2; else if (m2 > mx) mx = m2;
+              if (w[k2] > 0.03) wa = true;
+            }
+            const a = (mk + mn) * 0.5, b = (mk + mx) * 0.5;
+            const fa = a < mP ? tD + (tK - tD) * a * iP : tK + (tS - tK) * (a - mP) * iQ;
+            const fb = b < mP ? tD + (tK - tD) * b * iP : tK + (tS - tK) * (b - mP) * iQ;
+            let tMin = fa < fb ? fa : fb;
+            if (a < mP && b > mP && tK < tMin) tMin = tK;
+            if (wa && tL < tMin) tMin = tL;
+            if (hk - lo - tMin * dx < (w[k] > 0.03 ? slack : slack * G_COH[g])) continue;
+          }
           for (let q = 0; q < 8; q++) {
             const i2 = i + NI[q], j2 = j + NJ[q];
             ex[q] = 0;
