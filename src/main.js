@@ -81,6 +81,7 @@ excavator.fleet = fleet;
 const crane = new TowerCrane({ sand, audio, particles, fleet, dotTexture: particles.dotTexture, home: { x: 3, z: -3 } });
 fleet.push(crane);
 createFleet({ sand, audio, particles, terrain, fleet, dotTexture: particles.dotTexture, around: HOME });
+particles.grains.setFleet(fleet);   // row 67: flung grains bounce off machine bodies from the first dig, not only after the first pour
 if (preserve) preserve.setupFleet(fleet);   // the preserve parks them all in rows in its yard
 for (const m of fleet) m.startHome = { ...m.home };
 const marker = new Marker(sand);
