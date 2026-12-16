@@ -37,6 +37,7 @@ const NEAR = 7;                    // standing trees and boulders this near a ma
 const CAND = NEAR + 2;             // each machine's list of what is round it reaches this far
 const REFRESH = 1.6;               // and is made again when the machine has gone this far
 const GRAVEL = 2;                  // sim.js ground kind
+const ROCK = 6;                    // (rock: its chips and grey dust when a boulder is knocked, row 69)
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const ease = (t) => t * t * (3 - 2 * t);
 
@@ -467,6 +468,10 @@ export class Destruction {
     this.sfx('creak', 0.8 + 0.3 * Math.min(1, s));
     this.sfx('rustle', 0.6);
     this.leaves(f, 0.55, 0.95, 4, 1.2);
+    // where it breaks at the foot: wood chips, bark and a puff of sawdust (a cactus: green bits) (row 69)
+    DUST_P.x = x; DUST_P.y = g0 + 0.3 * s; DUST_P.z = z;
+    if (T.log) this.particles.woodChips(DUST_P, Math.round(5 + 4 * Math.min(1.5, s)), s);
+    else this.particles.worked(DUST_P, 4, 8);
     return true;
   }
 
@@ -656,7 +661,7 @@ export class Destruction {
     const g = this.ground(t.x, t.z);
     DUST_P.x = t.x; DUST_P.y = t.y + t.spec.h * 0.6; DUST_P.z = t.z;
     this.particles.tapPuff(DUST_P);
-    this.particles.spray(DUST_P, 3, GRAVEL);
+    this.particles.spray(DUST_P, 3, ROCK);
     this.sfx('knock', 0.7);
     t.wob = 0.35;
     if (t.hits < this.need(t)) return;
@@ -667,6 +672,7 @@ export class Destruction {
     DUST_P.x = x; DUST_P.y = g + 0.1; DUST_P.z = z;
     this.particles.dust(DUST_P, kinds.length ? 3 : 2);
     this.particles.spray(DUST_P, kinds.length ? 8 : 6, GRAVEL);
+    this.particles.worked(DUST_P, 6, ROCK);
   }
   // a rock breaks into the given kinds, rolling out a little round where it lay (none: it just goes)
   crack(t, kinds) {
