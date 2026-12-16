@@ -22,6 +22,9 @@
 //   ride.tune(freq, damp)       softer or stiffer springs
 const TILT_P = 0.5, TILT_R = 0.36;
 const KEEP_OUT = 0.08, LAG = 0.06;   // row 67: the most an end or a corner of the body may dip into the ground as it rocks (a full load squats it 0.05)
+// (row 67: at rest the underside may touch the ground this much before the body tips or lifts: a whisker of touch is
+// no clip, and moving the body for it changed how trucks climb, the cr_feller log truck)
+const TOUCH = 0.06;
 
 export class Ride {
   constructor(halfL, halfW, { samples = 5, freq = 2.4, damp = 0.38 } = {}) {
@@ -77,7 +80,7 @@ export class Ride {
       const sp = Math.sin(this.tp), cp = Math.cos(this.tp), sr = Math.sin(this.tr), cr = Math.cos(this.tr);
       let w = 0, wi = -1;
       for (let i = 0, k = 0; i < n; i++, k += 3) {
-        const need = G[i] - (this.ty + U[k + 2] * cr * cp + U[k + 1] * sr * cp - U[k] * sp);
+        const need = G[i] - (this.ty + U[k + 2] * cr * cp + U[k + 1] * sr * cp - U[k] * sp) - TOUCH;
         if (need > w) { w = need; wi = i; }
       }
       this.uNeed = w; return wi;
