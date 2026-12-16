@@ -59,7 +59,7 @@ export class LoadHeap {
     for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) this.fl[j * nx + i] = this.floorFn ? this.floorFn(this.cx(i), this.cz(j)) : 0;
     this.total = 0; this.hx = 0; this.hz = this.l / 2; this.hasHit = false;
     this.leanX = 0; this.leanZ = 0; this.sx = 0; this.sz = 0; this.owe = 0; this.gx0 = 0; this.gz0 = 0; this.gX = 0; this.gZ = 0;
-    this.pv = 1; this.pr = 2.3; this.idle = 99; this.px = 0; this.pz = this.l / 2; this.ox = 0; this.oz = 0;
+    this.pv = 1; this.pr = 2.3; this.rk = 1; this.nc = 1; this.co = new Float32Array(8); this.fr = 0; this.lph = 0; this.idle = 99; this.px = 0; this.pz = this.l / 2; this.ox = 0; this.oz = 0;
     this.dirty = true; this.rng = o.seed || ((Math.imul(++SEEDS, 0x85ebca6b) ^ (Math.random() * 4294967296)) | 1);   // (its own dice, each game its own)
     // the mesh: (nx+1) x (nz+1) corners
     const V = (nx + 1) * (nz + 1);
@@ -105,10 +105,11 @@ export class LoadHeap {
     const tn = 0.9 + this.rnd() * 0.2;
     // its kind's angle of repose for a fresh heap: dry, damp (steepest), soaked (slumps)
     const lo = g.loose || [34, 44, 30], ang = moist < 0.5 ? lo[0] + (lo[1] - lo[0]) * moist * 2 : lo[1] + (lo[2] - lo[1]) * Math.min(1, (moist - 0.5) * 2);
-    const tA = Math.tan(ang * Math.PI / 180) * this.pv;
+    // (gravel rolls: its pieces run on past where sand would stop, so its heap lies lower and wider)
+    const tA = Math.tan(ang * Math.PI / 180) * this.pv * (1 - 0.4 * (g.roll || 0));
     // how far past that it holds before it gives (its cohesion: a dry sand bite keeps a soft hump, damp soil a lump)
     const cA = 0.012 * (g.coh || 2) * (0.5 + Math.min(1, moist) * 1.5);
-    const r = Math.max(this.dx, this.dz) * this.pr * (0.85 + this.rnd() * 0.3);
+    const r = Math.max(this.dx, this.dz) * this.pr * this.rk * (0.85 + this.rnd() * 0.3);
     const ci = (x + this.w / 2) / this.dx - 0.5, cj = z / this.dz - 0.5;
     const rc = Math.ceil(r / Math.min(this.dx, this.dz)) + 1;
     let sw = 0;
@@ -131,7 +132,7 @@ export class LoadHeap {
       this.wet[q] += (moist - this.wet[q]) * k;
       this.tn[q] += (tA - this.tn[q]) * k; this.ch[q] += (cA - this.ch[q]) * k;
       // clods: a few centimetres in a dry load, fist-sized lumps in a wet one (each deposit its own)
-      this.lump[q] = Math.min(0.025 + 0.07 * moist, this.lump[q] + a * (0.25 + moist) * this.rnd() * 3);
+      this.lump[q] = Math.min((0.025 + 0.07 * moist) * (g.lump || 1), this.lump[q] + a * (0.25 + moist) * (g.lump || 1) * this.rnd() * 3);
     }
     this.total += vol;
     this.dirty = true;
@@ -172,6 +173,14 @@ export class LoadHeap {
         // (not in a bucket with an open lip, a loader's: its bite comes in across the cutting edge, and its own dice,
         // loaderbase.js, already vary each scoop)
         if (this.wZ1 < 0.1 || this.wZ0 < 0.1) this.ox = this.oz = 0;
+        // (row 78, each kind its own look: what sticks together comes in as clods, each landing in its own spot, so a
+        // bucket of clay is two to four lumps, damp soil or wet sand one or two, dry sand and gravel one smooth heap)
+        const gm = GROUND[mat | 0] || GROUND[0], stick = Math.min(1, (gm.coh || 2) / 12 + Math.max(0, moist - 0.3));
+        this.nc = 1 + Math.floor(this.rnd() * (1 + 3 * stick * (gm.chunk || 0.5)));
+        if (this.nc > 4) this.nc = 4;
+        this.rk = this.nc > 1 ? 0.5 + 0.2 * this.rnd() : 1;
+        for (let c = 0; c < this.nc; c++) { this.co[c * 2] = (this.rnd() - 0.5) * this.w * 0.55; this.co[c * 2 + 1] = (this.rnd() - 0.5) * this.l * 0.5; }
+        if (this.total <= 1e-6) this.lph = this.rnd() * 6.283;   // (and its lumps in their own places)
       }
       this.idle = 0;
       let x = this.hx + this.ox, z = this.hz + this.oz;
@@ -183,6 +192,7 @@ export class LoadHeap {
       // (a little scatter round the hit: grains don't all land on one spot)
       x = Math.max(-this.w * 0.45, Math.min(this.w * 0.45, x + (this.rnd() - 0.5) * this.dx * 2));
       z = Math.max(this.l * 0.05, Math.min(this.l * 0.95, z + (this.rnd() - 0.5) * this.dz * 2));
+      if (this.nc > 1) { const c = ((this.fr++ / 4) | 0) % this.nc; x = Math.max(-this.w * 0.45, Math.min(this.w * 0.45, x + this.co[c * 2])); z = Math.max(this.l * 0.05, Math.min(this.l * 0.95, z + this.co[c * 2 + 1])); }
       this.add(d, x, z, moist, mat | 0);
       this.hasHit = false;
     } else { this.idle++; if (d < -1e-4) this.take(-d); }
@@ -304,7 +314,7 @@ export class LoadHeap {
       for (let b2 = -1; b2 <= 0; b2++) for (let a2 = -1; a2 <= 0; a2++) {
         const ii = i + a2, jj = j + b2; if (ii < 0 || jj < 0 || ii >= nx || jj >= nz) continue;
         const q = jj * nx + ii; f += F[q]; k++;
-        if (H[q] > 1e-4) { s += H[q] + L[q] * (0.5 + 0.5 * Math.sin(q * 12.9898) ); c++; r += this.col[q * 3]; gg += this.col[q * 3 + 1]; b += this.col[q * 3 + 2]; }
+        if (H[q] > 1e-4) { s += H[q] + L[q] * (0.5 + 0.5 * Math.sin(q * 12.9898 + this.lph)); c++; r += this.col[q * 3]; gg += this.col[q * 3 + 1]; b += this.col[q * 3 + 2]; }
       }
       const v = j * (nx + 1) + i, fl = f / k;
       // a corner on the heap's edge (some neighbours bare) sits lower, so the heap's rim slopes to the floor
