@@ -109,6 +109,7 @@ export class Audio {
     this.hose = this.noiseVoice('bandpass', 1900, 0.6, 'highpass', 500);
     this.trackT = 0; this.beepT = 0;
     this.ready = true;
+    this.loadSamples();
   }
 
   noiseVoice(t1, f1, q1, t2, f2) {
@@ -587,8 +588,45 @@ export class Audio {
     if (v < 0.04) return false;
     this.touchAt[k] = t + spec.gap * (0.8 + Math.random() * 0.4);
     this.touchEnds.push(t + spec.dur);
-    spec.play(this, t, v);
+    const recs = (SOUND_FILES.touch[k] || []).map((f) => this.samples[f]).filter(Boolean);
+    if (recs.length) this.playSlice(recs[Math.floor(Math.random() * recs.length)], t, v * (spec.rec || 0.5), spec.dur);
+    else spec.play(this, t, v);
     return true;
+  }
+
+  // ---------- real recordings (sounds/) ----------
+  // Fetched and decoded one at a time after the first tap, smallest job first, so start-up stays quick on the iPad;
+  // until a file has loaded (or if it never does, e.g. offline before the first visit), the code-made sound plays.
+  // this.samples[path] = { buf, level } where level evens out how loud each recording is (SOUND_LEVEL).
+  loadSamples() {
+    this.samples = this.samples || {};
+    if (this.samplesStarted || typeof fetch !== 'function') return;
+    this.samplesStarted = true;
+    const files = [...new Set([...Object.values(SOUND_FILES.machine), ...Object.values(SOUND_FILES.touch).flat()])].filter(Boolean);
+    const base = (typeof document !== 'undefined' && document.baseURI) || '';
+    const next = (i) => {
+      if (i >= files.length) return;
+      const f = files[i];
+      fetch(base ? new URL(f, base).href : f).then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(r.status)))
+        .then((ab) => new Promise((res, rej) => { const p = this.ctx.decodeAudioData(ab, res, rej); if (p && p.then) p.then(res, rej); }))
+        .then((buf) => { this.samples[f] = { buf, level: SOUND_LEVEL[f] || 1 }; })
+        .catch(() => { /* keep the code-made sound */ })
+        .then(() => setTimeout(() => next(i + 1), 60));
+    };
+    next(0);
+  }
+
+  // one short piece of a recording (a material being worked): a random stretch with soft edges and a little pitch
+  // wobble, so the same file never sounds the same twice
+  playSlice(rec, t, v, dur) {
+    const c = this.ctx, b = rec.buf;
+    const len = Math.min(b.duration, Math.max(0.15, dur));
+    const off = Math.random() * Math.max(0, b.duration - len);
+    const s = c.createBufferSource(); s.buffer = b; s.playbackRate.value = 0.9 + Math.random() * 0.2;
+    const g = c.createGain(); const a = Math.max(0.001, v * rec.level);
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(a, t + 0.015);
+    g.gain.setValueAtTime(a, t + len * 0.6); g.gain.exponentialRampToValueAtTime(0.0001, t + len);
+    s.connect(g).connect(this.master); s.start(t, off); s.stop(t + len + 0.05);
   }
 
   // a band of noise whose centre glides from f0 to f1 (squelch, splash, creak); v is the peak level
@@ -774,7 +812,19 @@ export class Audio {
       out.gain.linearRampToValueAtTime(gain * 0.12, t + 0.4);
       out.gain.linearRampToValueAtTime(gain * 0.42, t + 0.9);
       out.gain.linearRampToValueAtTime(gain * 0.26, t + 1.6);
-      st.n = { out, body, clat, lp, whine, wbp, wg, rum, rg, x, turbo, tg, settle: t + 1.7 };
+      // a real recording of this kind of machine (sounds/, SOUND_FILES.machine), when it has loaded: it carries the
+      // sound and the code-made diesel drops underneath it as body
+      let smp = null, sg = null;
+      const rec = id && A.samples[SOUND_FILES.machine[id]];
+      if (rec) {
+        smp = c.createBufferSource(); smp.buffer = rec.buf; smp.loop = true;
+        sg = c.createGain(); sg.gain.value = 0;
+        smp.connect(sg).connect(A.master);
+        smp.start(t + 0.5, Math.random() * Math.max(0, rec.buf.duration - 0.1));
+        sg.gain.setValueAtTime(0, t + 0.5); sg.gain.linearRampToValueAtTime(gain * rec.level * 0.8, t + 1.6);
+        cg.gain.value *= 0.3;
+      }
+      st.n = { out, body, clat, lp, whine, wbp, wg, rum, rg, x, turbo, tg, smp, sg, rec, settle: t + 1.7 };
       st.last.fill(-1);
       return true;
     };
@@ -794,7 +844,8 @@ export class Audio {
           r.linearRampToValueAtTime(0.5 * pitch, t + 0.6); r.linearRampToValueAtTime(0.18 * pitch, t + 1.4);
         }
         for (const g of [n.out.gain, n.wg.gain, n.rg.gain]) { g.cancelScheduledValues(t); g.setValueAtTime(g.value, t); g.linearRampToValueAtTime(0, t + 1.4); }
-        for (const s of [n.body, n.clat, n.whine, n.rum, n.turbo]) { if (s) try { s.stop(t + 1.6); } catch (e) { /* already stopped */ } }
+        if (n.sg) { n.sg.gain.cancelScheduledValues(t); n.sg.gain.setValueAtTime(n.sg.gain.value, t); n.sg.gain.linearRampToValueAtTime(0, t + 1.4); n.smp.playbackRate.linearRampToValueAtTime(0.7, t + 1.4); }
+        for (const s of [n.body, n.clat, n.whine, n.rum, n.turbo, n.smp]) { if (s) try { s.stop(t + 1.6); } catch (e) { /* already stopped */ } }
         if (n.x) n.x.stop(t);
         setTimeout(() => { try { n.out.disconnect(); n.wg.disconnect(); n.rg.disconnect(); } catch (e) { /* ignore */ } }, 1900);
       },
@@ -812,7 +863,11 @@ export class Audio {
         const g = gain * (0.24 + 0.16 * r + 0.08 * st.work);
         const L = st.last;
         if (Math.abs(rate - L[0]) > 0.01) { L[0] = rate; set(n.body.playbackRate, rate, 0.35); set(n.clat.playbackRate, rate, 0.35); set(n.whine.frequency, 140 * rate, 0.3); }
-        if (Math.abs(g - L[1]) > 0.004) { L[1] = g; set(n.out.gain, g, 0.25); }
+        if (Math.abs(g - L[1]) > 0.004) {
+          L[1] = g;
+          if (n.sg) { set(n.out.gain, g * 0.45, 0.25); set(n.sg.gain, g * n.rec.level * 2.6, 0.25); set(n.smp.playbackRate, 0.9 + r * 0.22, 0.35); }
+          else set(n.out.gain, g, 0.25);
+        }
         const f = lpBase + r * 500 + st.work * 300;
         if (Math.abs(f - L[2]) > 8) { L[2] = f; set(n.lp.frequency, f, 0.25); if (n.tg) set(n.tg.gain, gain * 0.004 * r * r, 0.4); }
         if (n.x) n.x.update(t, gain, r, st.work, st.move);
@@ -960,6 +1015,13 @@ const VOICE_GUESS = {
   'tracks:1.12:0.45': 'rockbreaker', 'diesel:1.1:0.4': 'roller', 'small:1.35:0.4': 'skidsteer', 'big:0.86:0.48': 'snowplow',
   'big:0.85:0.5': 'wheelloader', 'tracks:1:0.46': 'feller',
 };
+
+// ---------- real recordings (sounds/, credited in sounds/CREDITS.md and sources.md) ----------
+// machine: kind -> one loop file; touch: material kind -> files to take slices from. Empty until the files are in;
+// everything above falls back to the code-made sounds for anything not listed or not loaded.
+const SOUND_FILES = { machine: {}, touch: {} };
+// per-file loudness trim (1 = as processed); the files are already levelled when they are made, this is fine tuning
+const SOUND_LEVEL = {};
 
 // ---------- row 69: what each material sounds like when worked ----------
 // gap: least seconds between two of the same kind; dur: how long one lasts (for the TOUCH_MAX count). Levels are
