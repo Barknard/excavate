@@ -50,7 +50,7 @@
 //   showPlan(cards, boss) -> plan, plan (the cards shown now, or null; .cards [{ m, act, state, who }] for tests)
 import { Region } from './region.js';
 import { SiteCards } from './sitecards.js';
-import { isFree, greet, areasOf, YIELD, depotOf, depotDump, areaKind, DEPOT_TAKE } from './team.js';
+import { isFree, greet, areasOf, YIELD, depotOf, depotDump, areaKind, pileKind, pileHasEnough, pileStocked } from './team.js';
 import { GROUND } from './materials.js';
 import { dropFor, sandSpots, showAuto, hideAuto, pileAxes } from './teamup.js';   // the team's unload flag, planted by the child (jobring.js Drop spot)
 import { overlapAt, hit } from './contact.js';
@@ -67,10 +67,9 @@ const WAIT_MAX = 8;                // seconds a machine waits at the swing zone'
 const LOAD_T = 22;                 // seconds to load a dump truck (three excavator scoops)
 const TRUCK_V = 1.8;               // a dump truck's usual speed on site, units per second
 const MAX_TRUCKS = 3;
-const KEEP_T = 1.5;
+const KEEP_T = 1.5;               // seconds between the foreman's looks for machines standing about in the crew's way
 const STOCK_T = 4;        // how often the depot's piles are looked at (row 62)
-const STOCK_FULL = 4;     // a restocked pile is topped up to this many truckloads (DEPOT_TAKE each)
-const SHORT_HAUL = 10;   // a pile closer than this to the digger: no extra truck for a wait (they only jam the rim)                // seconds between the foreman's looks for machines standing about in the crew's way
+const SHORT_HAUL = 10;   // a pile closer than this to the digger: no extra truck for a wait (they only jam the rim)
 const SEP = SWING_R * 2;           // two diggers on one site keep this far apart (each its own face, swings never meet)
 const SNOW = 4, MUD = 5, ROCK = 6, RED_ROCK = 7;   // sim.js ground kinds
 // the machines each step of a plan (and the spread, wet and roll after a dig or a fill) is given to
@@ -570,10 +569,11 @@ export class Foreman {
       if (R && (R.dig.area || (R.dig.orders && R.dig.orders.some((o) => o.area)) || (R.dig.target && R.dig.target.area))) continue;   // still digging
       P._restock = null;
       const a = D.amount(P);
-      if (a < DEPOT_TAKE) P.low = true;
+      if (!pileHasEnough(D, P, a)) P.low = true;
       if (!P.low) continue;
-      if (a >= DEPOT_TAKE * STOCK_FULL) { P.low = false; continue; }
-      const mat = GROUND.findIndex((g) => g.name === P.kind);
+      if (pileStocked(D, P, a)) { P.low = false; continue; }
+      const mat = pileKind(P);
+      if (GROUND[mat] && GROUND[mat].name === 'rock') continue;   // rock comes from the rock breaker, not a digger
       if (mat < 0 || (P._noGround || 0) > this.now) continue;
       const spot = this.groundOf(mat, P, D);
       if (!spot) { P._noGround = this.now + 30; continue; }
@@ -583,7 +583,7 @@ export class Foreman {
       if (!dig.workArea(poly)) continue;
       P._restock = { dig, at: this.now };
       this.stats.restocks = (this.stats.restocks || 0) + 1;
-      this.phase('depot', 'restock ' + P.kind);
+      this.phase('depot', 'restock ' + (P.name || P.kind));
     }
   }
   // where to dig more of ground kind mat for pile P: ground of that kind a little way from the yard, high and dry,

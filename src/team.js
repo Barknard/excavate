@@ -96,6 +96,23 @@ export function areasOf(fleet) {
 export const DEPOT_TAKE = 30;    // a pile needs at least this much on it (about one truckload) to be taken from
 const DEPOT_REACH = 70;          // a pile farther than this from the work is not worth the drive
 export const kindName = (mat) => (GROUND[mat] && GROUND[mat].name) || 'sand';
+// a pile's ground kind (the world lane's piles give a number, with a name beside it; a name alone works too)
+export function pileKind(P) {
+  if (typeof P.kind === 'number') return P.kind;
+  const n = P.kind || P.name;
+  const k = GROUND.findIndex((g) => g.name === n);
+  return k >= 0 ? k : 0;
+}
+// enough on a pile to take from, and when a restocked pile is full again: by its share of what it was laid with
+// where the depot says (depot.full), else by truckloads
+export function pileHasEnough(D, P, a = D.amount(P)) {
+  const f = D.full ? D.full(P) : 0;
+  return f > 0 ? a >= f * 0.15 : a >= DEPOT_TAKE;
+}
+export function pileStocked(D, P, a = D.amount(P)) {
+  const f = D.full ? D.full(P) : 0;
+  return f > 0 ? a >= f * 0.6 : a >= DEPOT_TAKE * 4;
+}
 export function depotOf(fleet) {
   const D = fleet && fleet.depot;
   return D && D.piles && D.piles.length && typeof D.amount === 'function' ? D : null;
@@ -105,10 +122,9 @@ const usable = (sand, P, x, z, reach = DEPOT_REACH) => sand.inside(P.x, P.z, 2) 
 export function depotPileFor(fleet, sand, mat, x, z) {
   const D = depotOf(fleet);
   if (!D) return null;
-  const name = kindName(mat);
   let best = null, bd = Infinity;
   for (const P of D.piles) {
-    if (P.kind !== name || !usable(sand, P, x, z)) continue;
+    if (pileKind(P) !== mat || !usable(sand, P, x, z)) continue;
     const d = Math.hypot(P.x - x, P.z - z);
     if (d < bd) { bd = d; best = P; }
   }
@@ -126,7 +142,7 @@ export function areaKind(sand, area) {
 // three spots on a pile's near side, where a truck tips its load (the pile grows outward from there)
 function pileSpots(sand, P, fx, fz) {
   let ux = fx - P.x, uz = fz - P.z; const d = Math.hypot(ux, uz) || 1; ux /= d; uz /= d;
-  const r = Math.max(1.2, P.r * 0.5), lim = sand.size / 2 - 2.5;
+  const r = Math.max(1.2, P.r * 0.5), lim = (sand.bound ?? sand.size / 2) - 2.5;
   const c = { x: P.x + ux * r, z: P.z + uz * r };
   return [0, 2.4, -2.4].map((o) => ({ x: Math.max(-lim, Math.min(lim, c.x - uz * o)), z: Math.max(-lim, Math.min(lim, c.z + ux * o)), cells: null, depot: P }));
 }
@@ -140,13 +156,13 @@ export function depotDump(fleet, sand, mat, x, z) {
 export function depotTake(fleet, sand, x, z, mat = -1, keep = [], shun = null, reach = DEPOT_REACH) {
   const D = depotOf(fleet);
   if (!D) return null;
-  const want = mat >= 0 ? kindName(mat) : null;
+  const want = mat >= 0 ? mat : -1;
   let best = null, bs = Infinity;
   for (const P of D.piles) {
-    if (!usable(sand, P, x, z, reach) || (want && P.kind !== want)) continue;
-    const a = D.amount(P);
-    if (!(a >= DEPOT_TAKE)) { P.low = true; continue; }
-    const sc = Math.hypot(P.x - x, P.z - z) + (!want && P.kind !== 'sand' ? 25 : 0);
+    const k = pileKind(P);
+    if (!usable(sand, P, x, z, reach) || (want >= 0 && k !== want) || k === GROUND.findIndex((g) => g.name === 'rock')) continue;
+    if (!pileHasEnough(D, P)) { P.low = true; continue; }
+    const sc = Math.hypot(P.x - x, P.z - z) + (want < 0 && k !== 0 ? 25 : 0);
     if (sc < bs) { bs = sc; best = P; }
   }
   if (!best) return null;
