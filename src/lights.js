@@ -6,7 +6,7 @@
 //   brake lights   red, on when it slows down or stops (and for a moment after it stops), a faint tail glow while it runs
 //   reverse lights white, on while it backs up; they light the ground behind it
 //   the top light  the rotating amber beacon (beacon.js), or, on the site manager's pickup, a full-width amber light bar
-//                  whose segments sweep out from the middle and back (beacon.js LightBar)
+//                  whose 6 sections strobe each on its own random beat (beacon.js LightBar)
 // A machine's model only marks where its lamps sit (markers, kit.js): 'lamp0', 'lamp1'... (headlights), 'brake0'...,
 // 'rev0'..., and 'beaconAt' or 'lightBar'. A new machine gets all four kinds of light just by adding the markers;
 // VehicleLights finds them, adds the lenses and glows, and drives them. Speed, braking and backing up are read from the
@@ -352,7 +352,7 @@ function drawLamps(scene) {
     for (const L of V.lamps) {
       if (!shown(L.m, scene)) continue;
       const e = L.m.matrixWorld.elements;
-      if (L.round) { if (nr >= B.round.instanceMatrix.count) B.round = growLens(B.round, nr + 1); putLens(B.round, nr++, e, L); }
+      if (L.lens === false) { /* a glow alone (the light bar's sections) */ } else if (L.round) { if (nr >= B.round.instanceMatrix.count) B.round = growLens(B.round, nr + 1); putLens(B.round, nr++, e, L); }
       else { if (nf >= B.flat.instanceMatrix.count) B.flat = growLens(B.flat, nf + 1); putLens(B.flat, nf++, e, L); }
       if (L.op <= 0.01) continue;
       if (ng >= B.cap) {
@@ -423,8 +423,9 @@ export class VehicleLights {
     // the top light: the site pickup's light bar, or the rotating beacon
     const bar = model.getObjectByName('lightBar'), bm = model.getObjectByName('beaconAt');
     if (bar) {
-      this.top = new LightBar({ dotTexture, width: bar.userData.w || 1.4, n: bar.userData.n || 8, occ });
+      this.top = new LightBar({ dotTexture, width: bar.userData.w || 1.4, n: bar.userData.n || 6, occ });
       bar.add(this.top.group);
+      for (const L of this.top.glows) this.lamps.push(L);   // (its section glows, drawn in the shared batch)
     } else {
       this.top = new Beacon({ dotTexture, scale: beaconScale, drop: bm ? bm.position.y : 2, occ });
       (bm || mount || model).add(this.top.group);
