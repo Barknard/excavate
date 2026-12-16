@@ -621,7 +621,7 @@ export class BuildWork {
     if (cr) { near.push({ x: cr.home.x, z: cr.home.z }); for (let k = 0; k < 6; k++) near.push({ x: cr.home.x + 3 * Math.cos(k * TAU / 6), z: cr.home.z + 3 * Math.sin(k * TAU / 6) }); }
     const trips = drops.length < 3 ? 2 : 1;
     for (const dr of drops) for (let k = 0; k < trips; k++) {
-      const s = sourceSpot(sand, this.host.fleet, dr.x, dr.z, { r0: 3.2, r1: 13, step: 0.75, avoid, keep: [m], shun: near.length ? used.concat(near) : used });
+      const s = sourceSpot(sand, this.host.fleet, dr.x, dr.z, { r0: 3.2, r1: 13, step: 0.75, avoid, keep: [m], shun: near.length ? used.concat(near) : used, reach: 26 });
       if (!s) continue;
       used.push(s);
       const [x, z] = m.clampXZ(s.x, s.z, 0.5);

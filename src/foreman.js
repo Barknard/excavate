@@ -50,7 +50,8 @@
 //   showPlan(cards, boss) -> plan, plan (the cards shown now, or null; .cards [{ m, act, state, who }] for tests)
 import { Region } from './region.js';
 import { SiteCards } from './sitecards.js';
-import { isFree, greet, areasOf, YIELD } from './team.js';
+import { isFree, greet, areasOf, YIELD, depotOf, depotDump, areaKind, pileKind, pileHasEnough, pileStocked } from './team.js';
+import { GROUND } from './materials.js';
 import { dropFor, sandSpots, showAuto, hideAuto, pileAxes } from './teamup.js';   // the team's unload flag, planted by the child (jobring.js Drop spot)
 import { overlapAt, hit } from './contact.js';
 
@@ -66,8 +67,9 @@ const WAIT_MAX = 8;                // seconds a machine waits at the swing zone'
 const LOAD_T = 22;                 // seconds to load a dump truck (three excavator scoops)
 const TRUCK_V = 1.8;               // a dump truck's usual speed on site, units per second
 const MAX_TRUCKS = 3;
-const KEEP_T = 1.5;
-const SHORT_HAUL = 10;   // a pile closer than this to the digger: no extra truck for a wait (they only jam the rim)                // seconds between the foreman's looks for machines standing about in the crew's way
+const KEEP_T = 1.5;               // seconds between the foreman's looks for machines standing about in the crew's way
+const STOCK_T = 4;        // how often the depot's piles are looked at (row 62)
+const SHORT_HAUL = 10;   // a pile closer than this to the digger: no extra truck for a wait (they only jam the rim)
 const SEP = SWING_R * 2;           // two diggers on one site keep this far apart (each its own face, swings never meet)
 const SNOW = 4, MUD = 5, ROCK = 6, RED_ROCK = 7;   // sim.js ground kinds
 // the machines each step of a plan (and the spread, wet and roll after a dig or a fill) is given to
@@ -169,6 +171,7 @@ export class Foreman {
     for (let i = this.chains.length - 1; i >= 0; i--) if (this.chainTick(this.chains[i])) this.chains.splice(i, 1);
     this.planTick();
     if ((this.keepT = (this.keepT || 0) - TICK) <= 0) { this.keepT = KEEP_T; this.keepClear(); }
+    if ((this.stockT = (this.stockT || 0) - TICK) <= 0) { this.stockT = STOCK_T; this.restock(); }
     this.stats.ticks++;
     if (t0) this.stats.ms += performance.now() - t0;
     return false;   // the foreman never keeps the picture drawing by itself
@@ -486,6 +489,9 @@ export class Foreman {
     const A = d.area;
     if (!A) return null;
     const I = A.info(), s = this.sand, avoid = areasOf(this.fleet);
+    // the yard's supply depot: the sand goes back onto the pile of its kind (gravel to gravel, soil to soil)
+    const dep = depotDump(this.fleet, s, areaKind(s, A), I.cx, I.cz);
+    if (dep) { showAuto(d, pileAxes(dep[0].x, dep[0].z, I.cx, I.cz)); return dep; }
     const rad = Math.max(I.amax - I.amin, I.bmax - I.bmin) / 2;
     const lim = (s.bound ?? s.size / 2) - 3;
     let best = null, bs = -Infinity;
@@ -551,6 +557,56 @@ export class Foreman {
   // a machine standing about (free, or a quick build's machine with nothing to do yet) inside the crews' work: it is
   // radioed ("scoot over") and drives to a spot clear of the swing, the loading spots, the line and the haul lane, on
   // firm ground near where it is. One machine per look, so the site never shuffles all at once.
+  // ------------------------------------------------------------------ the supply depot (row 62)
+  // A pile that ran low (someone wanted to take from it and it had too little, team.js depotTake) or is nearly gone:
+  // a free digger digs a patch of that kind of ground near the yard, and its trucks (the crew, whose dump spot is
+  // that pile, dumpSpots) bring it back, until the pile holds a few truckloads again. One digger per pile at a time.
+  restock() {
+    const D = depotOf(this.fleet);
+    if (!D) return;
+    for (const P of D.piles) {
+      const R = P._restock;
+      if (R && (R.dig.area || (R.dig.orders && R.dig.orders.some((o) => o.area)) || (R.dig.target && R.dig.target.area))) continue;   // still digging
+      P._restock = null;
+      const a = D.amount(P);
+      if (!pileHasEnough(D, P, a)) P.low = true;
+      if (!P.low) continue;
+      if (pileStocked(D, P, a)) { P.low = false; continue; }
+      const mat = pileKind(P);
+      if (GROUND[mat] && GROUND[mat].name === 'rock') continue;   // rock comes from the rock breaker, not a digger
+      if (mat < 0 || (P._noGround || 0) > this.now) continue;
+      const spot = this.groundOf(mat, P, D);
+      if (!spot) { P._noGround = this.now + 30; continue; }
+      const dig = this.pick(['excavator', 'backhoe'], spot.x, spot.z);
+      if (!dig) continue;
+      const h = 2.2, poly = [{ x: spot.x - h, z: spot.z - h }, { x: spot.x + h, z: spot.z - h }, { x: spot.x + h, z: spot.z + h }, { x: spot.x - h, z: spot.z + h }];
+      if (!dig.workArea(poly)) continue;
+      P._restock = { dig, at: this.now };
+      this.stats.restocks = (this.stats.restocks || 0) + 1;
+      this.phase('depot', 'restock ' + (P.name || P.kind));
+    }
+  }
+  // where to dig more of ground kind mat for pile P: ground of that kind a little way from the yard, high and dry,
+  // clear of painted areas, the depot's piles and machines
+  groundOf(mat, P, D) {
+    const s = this.sand, avoid = areasOf(this.fleet), lim = (s.bound ?? s.size / 2) - 4;
+    let best = null, bs = -Infinity;
+    for (let r = Math.max(8, P.r + 6); r <= 34; r += 2) for (let k = 0; k < 20; k++) {
+      const x = P.x + Math.cos(k / 20 * Math.PI * 2 + r) * r, z = P.z + Math.sin(k / 20 * Math.PI * 2 + r) * r;
+      if (Math.abs(x) > lim || Math.abs(z) > lim || !s.inside(x, z, 3)) continue;
+      if (s.materialAt(x, z) !== mat) continue;
+      if (s.sample && s.w && s.sample(s.w, x, z) > 0.02) continue;   // under water
+      let bad = false;
+      for (const ar of avoid) if (ar.contains(x, z, 3)) { bad = true; break; }
+      if (!bad) for (const Q of D.piles) if (Math.hypot(Q.x - x, Q.z - z) < Q.r + 4) { bad = true; break; }
+      if (!bad) for (const m of this.fleet) if (m.root && Math.hypot(m.root.position.x - x, m.root.position.z - z) < (m.radius || 2) + 2.5) { bad = true; break; }
+      if (bad) continue;
+      const sc = s.heightAt(x, z) - r * 0.05;
+      if (sc > bs) { bs = sc; best = { x, z }; }
+    }
+    return best;
+  }
+
   keepClear() {
     if (!this.crews.size) return;
     const F = this.footprint();
