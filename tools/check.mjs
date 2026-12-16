@@ -88,7 +88,7 @@ export class WebGLRenderer { constructor() { this.shadowMap = {}; this.pr = 1; t
     let calls = 0, tris = 0;
     const walk = (o) => { if (!o.visible) return;
       if ((o.isMesh || o.isLine || o.isPoints || o.isSprite) && o.geometry && (o.frustumCulled === false || o.isInstancedMesh || fr.intersectsObject(o))) {
-        const g = o.geometry, n = Array.isArray(o.material) ? Math.max(1, g.groups.length) : 1; calls += n;
+        const g = o.geometry, n = Array.isArray(o.material) ? Math.max(1, g.groups.length) : 1; calls += n; if (globalThis.__drawGroups) { let q = o; while (q.parent && q.parent !== scene) q = q.parent; const key = q.userData?.kind ? 'machine:' + q.userData.kind : (q.name || q.type); globalThis.__drawGroups[key] = (globalThis.__drawGroups[key] || 0) + n; }
         if (o.isMesh) { const c = g.index ? g.index.count : (g.attributes.position ? g.attributes.position.count : 0); tris += c / 3 * (o.isInstancedMesh ? o.count : 1); } }
       for (const k of o.children) walk(k); };
     walk(scene); this.info.render.calls = calls; this.info.render.triangles = Math.round(tris); } }\n`);
@@ -239,10 +239,17 @@ run(2); const tb = Date.now(); run(5); out.busyMs = +((Date.now() - tb) / 300).t
   out.heavyMs = +((cu.user + cu.system) / 1000 / 360).toFixed(2); out.heavyWorst = Math.round(worst);
   // after the timing: what a real renderer would draw (close, far and in between), and how the fleet spent the time
   globalThis.__countDraws = true;
+  if (process.env.DUMPSCENE) globalThis.__drawGroups = {};
   let calls = [], tris = 0;
   for (let i = 0; i < 30; i++) { tick(); const ri = (X.renderer || X.playlog?.renderer)?.info?.render; if (ri) { calls.push(ri.calls); tris = Math.max(tris, ri.triangles); } }
   out.draws = calls.length ? Math.max(...calls) : null; out.tris = tris;
   const sm = X.playlog?.summary?.(); if (sm) out.shares = sm.machines;
+  if (process.env.DUMPSCENE) { let sc = X.fleet[0].root; while (sc.parent) sc = sc.parent; const g = {}; const lbl = (o) => o.name || o.userData?.kind || o.userData?.id || o.type;
+    const fleetRoots = new Set(X.fleet.map((m) => m.root));
+    for (const top of sc.children) { const key = fleetRoots.has(top) ? 'machine:' + (top.userData?.kind || '') : lbl(top);
+      const e = (g[key] ||= { tops: 0, nodes: 0, auto: 0, meshes: 0, vis: 0 }); e.tops++;
+      top.traverse((o) => { e.nodes++; if (o.matrixAutoUpdate) e.auto++; if (o.isMesh || o.isPoints || o.isLine || o.isInstancedMesh) { e.meshes++; let v = true; for (let q = o; q; q = q.parent) if (!q.visible) { v = false; break; } if (v) e.vis++; } }); }
+    for (const k in globalThis.__drawGroups) globalThis.__drawGroups[k] = Math.round(globalThis.__drawGroups[k] / 30); (await import('fs')).writeFileSync(process.env.DUMPSCENE, JSON.stringify({ g, draws: globalThis.__drawGroups }, null, 1)); }
   for (const m of X.fleet) if (!Number.isFinite(m.root.position.x)) out.nan.push(m.kind);
 }
 console.log(JSON.stringify(out));
@@ -254,7 +261,7 @@ process.exit(0);
   };
   // the heavy scene is chaotic: one seed can swing by several ms from a small change elsewhere, so the gate takes
   // the mean of HEAVY_SEEDS boots (run side by side; each is timed by its own CPU use)
-  const goAsync = (...a) => new Promise((done) => { const ch = spawn(process.execPath, [runner, ...a], { cwd: RUN }); let o = '', e = '';
+  const goAsync = (...a) => new Promise((done) => { const ch = spawn(process.execPath, [...(process.env.CPUPROF ? ["--cpu-prof", "--cpu-prof-dir=" + process.env.CPUPROF] : []), runner, ...a], { cwd: RUN }); let o = '', e = '';
     ch.stdout.on('data', (d) => { o += d; }); ch.stderr.on('data', (d) => { e += d; });
     ch.on('close', () => { try { done(JSON.parse(o.trim().split('\n').pop())); } catch { done({ err: String(e || o).slice(-2500) }); } }); });
   let res = go();
