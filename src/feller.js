@@ -34,6 +34,9 @@
 //  m.canWorkAt(x, z) -> bool              a standing tree (or wood lying) near (x, z): the brush paints orange there,
 //                                         grey elsewhere (input.js, paint.js); a patch with nothing to cut or gather is
 //                                         no job at all (workArea false: the paint fades and it stays put)
+//  m.tapTargets(x, z, R, job) -> [t]      what a tap near (x, z) could mean (row 40, input.js workTap): the standing trees
+//                                         (not with Stack lit) and the wood lying within R, as { x, y, z, h, r, tree | log }
+//  m.workOn(t) -> bool                    one of those tapped: drive there and cut it (or put it on the deck)
 //  m.deckLogs() -> [toy]                  the logs lying on its deck now
 //  m.busy (read only)                     true while it has trees or logs to do, holds a log, or its truck is hauling
 //  m.autoHaul = true                      false: the foreman calls callTruck itself
@@ -635,6 +638,23 @@ export class Feller extends Machine {
     return this.command(_v.set(x, 0, z), 'fell');
   }
   stackLog(t) { return !!t && this.command(_v.set(t.x, 0, t.z), 'stack'); }
+  // a tap on a tree (or a log) with the feller picked (row 40, input.js workTap): what is near the tap, for the input to
+  // match against where the finger touched the screen, from foot to top
+  tapTargets(x, z, R, job = 'fell') {
+    const out = [];
+    if (job !== 'stack') for (const T of this.treesAround(x, z, R)) {
+      const D = TREES[T.kind] || TREES.pine;
+      out.push({ x: T.x, y: this.ground(T.x, T.z), z: T.z, h: D.top * T.s, r: Math.max(0.5, D.top * T.s * 0.22), tree: T });
+    }
+    const on = this.deck ? this.deck.logs : null;
+    for (const t of this.woodNear(x, z, R)) if (!(on && on.includes(t))) out.push({ x: t.x, y: t.y, z: t.z, h: t.spec.h + 0.15, r: t.spec.r, log: t });
+    return out;
+  }
+  workOn(t) {
+    if (!t) return false;
+    if (t.tree) return this.alive(t.tree) && this.fellTree(t.tree);
+    return !!t.log && t.log.st === 'out' && this.stackLog(t.log);
+  }
 
   // a tap: what it is about is found when the order starts (a tree at the spot, else wood lying there)
   command(w, mode = 'fell') {
