@@ -14,7 +14,7 @@
 // with a page (index.html) that shows them all with their numbers.
 //
 //   node tools/buildrun.mjs [scene ...] [--modes sandbox,preserve] [--seeds 1,2,3] [--secs 1200] [--jobs 4]
-//                           [--out <dir>] [--noframes] [--json] [--min <on plan %>]
+//                           [--out <dir>] [--noframes] [--json] [--min <on plan %>] [--gate]
 // Default: every scene, both places, seeds 1 to 3, frames to /mnt/project-files/excavate/buildruns/ (or ./buildruns
 // when that folder is missing). --min: exit 1 if any run ends with less than that share on plan, never ends, or fails
 // (the short check on every push uses it). Needs Node 18+ and nothing else (the game loads with a stand-in for three,
@@ -137,6 +137,8 @@ if (argv[0] === '--one') {
   const out = (o) => { fs.writeFileSync(OUTF, JSON.stringify({ ...res, ...o })); process.exit(0); };
   if (!X.builder.build(SCENE, area, { go: true })) out({ err: 'the build did not start' });
   const W = X.builder.work, J = W.J, P = J.P, RN = P.RN;
+  const GMS = J.gather ? J.gather.ms.slice() : [];
+  if (process.env.PROBE_OWN) process.stderr.write(`gather: ${J.gather ? J.gather.ms.map((m) => m.kind).join(' ') : 'none'}; fleet: ${X.fleet.filter((m) => m.root).map((m) => `${m.kind}@${Math.round(Math.hypot(m.root.position.x - P.cx, m.root.position.z - P.cz))}${m.parked ? 'P' : ''}`).join(' ')}\n`);
   res.at = [+P.cx.toFixed(1), +P.cz.toFixed(1)];
   const onPlan = () => {
     let ok = 0, near = 0, miss = 0;
@@ -234,6 +236,7 @@ if (argv[0] === '--one') {
     return `${SCENE} ${pre ? 'preserve' : 'sandbox'} ${seed}  ${mm}:${String(ss).padStart(2, '0')}  on plan ${Math.round(op.ok)}%${endT !== null ? '  ended' : ''}`;
   };
   let nextFrame = 0;
+  const PROBE = +(process.env.PROBE || 0);
   for (let k = 0; t < END; k++) {
     run(DT); t = +(t + DT).toFixed(2);
     if (W.J !== J && !J.ending && gone === null) { gone = t; endWhy = 'the build was dropped (' + (W.J ? 'another build' : 'nothing building') + ')'; }
@@ -276,6 +279,22 @@ if (argv[0] === '--one') {
       if (FR) endPic = picture(lab());
       const left = [...parts.values()].filter((R) => R.state !== 'done' && R.state !== 'skip');
       endWhy = endWhy || (J.t > 330 ? 'out of time (the build may take 330 s)' : left.length ? 'cancelled' : 'every part done or skipped');
+    }
+    if (process.env.TRACK && t % 2 === 0 && t >= +(process.env.TRACK_FROM || 0) && endT === null) for (const m of X.fleet) if (m.kind === process.env.TRACK && J.owner.has(m)) {
+      const q = m.root.position, dv = m.drive, st = m.steps && m.steps[0];
+      const nb = X.fleet.filter((o) => o !== m && o.root && Math.hypot(o.root.position.x - q.x, o.root.position.z - q.z) < 7).map((o) => `${o.kind}:${o.state}@${o.root.position.x.toFixed(1)},${o.root.position.z.toFixed(1)}`).join(' ');
+      process.stderr.write(`  near{${nb}}\n`);
+      process.stderr.write(`  ${t}s ${m.kind} ${m.state} at ${q.x.toFixed(1)},${q.z.toFixed(1)} h ${(m.heading || 0).toFixed(2)} drive ${dv ? dv.x.toFixed(1) + ',' + dv.z.toFixed(1) + (dv.aside ? ' aside' : '') : '-'} target ${m.target ? m.target.x.toFixed(1) + ',' + m.target.z.toFixed(1) : '-'} step ${st ? st.k + (st.hold ? ' hold' : '') + (st.queue ? ' queue' : '') : '-'} plan ${P.cx.toFixed(1)},${P.cz.toFixed(1)}\n`);
+    }
+    if (PROBE && t % PROBE === 0 && endT === null) {
+      // a line of what each part and zone is doing (stderr; PROBE=seconds between lines)
+      const zs = {};
+      for (const c of P.list) { const zn = ZNAME[P.ZN[c]] || '?', e = zs[zn] || (zs[zn] = [0, 0, 0]); e[0]++; e[1] += P.curAt(c) - P.T[c]; e[2] += P.surfAt(c) - P.curAt(c); }
+      const ps = J.parts.filter((p) => p.state === 'run').map((p) => `${p.id}:${p.cells.length ? Math.round(p.nDone / p.cells.length * 100) : '-'}%${p.kind === 'water' ? ` add ${Math.round(p.added)}/${Math.round(p.need)}` : ''} [${p.machines.map((m) => m.kind + ':' + m.state).join(',')}]`);
+      const own = [...J.owner.keys()].filter((m) => m.root).map((m) => `${m.kind}:${m.state}@${Math.round(Math.hypot(m.root.position.x - P.cx, m.root.position.z - P.cz))}m${S.inside && !S.inside(m.root.position.x, m.root.position.z, 0) ? '(out)' : ''}${X.fleet.travel && X.fleet.travel.driving && X.fleet.travel.driving(m) ? '(trip)' : ''}`);
+      if (process.env.PROBE_OWN) ps.push('own{' + own.join(' ') + '}');
+      if (process.env.PROBE_OWN) ps.push('gath{' + GMS.map((m) => `${m.kind}:${m.state}@${Math.round(Math.hypot(m.root.position.x - P.cx, m.root.position.z - P.cz))}${X.fleet.travel && X.fleet.travel.driving && X.fleet.travel.driving(m) ? '(trip)' : ''}${J.owner.has(m) ? '(own)' : ''}${m.orders && m.orders.length ? '(ord' + m.orders.length + ')' : ''}${m.job ? '(job)' : ''}${m.helping ? '(help)' : ''}${m.area ? '(area)' : ''}`).join(' ') + '}');
+      process.stderr.write(`${t}s ${ps.join(' ')} | ${Object.entries(zs).map(([k, e]) => `${k} err ${(e[1] / e[0]).toFixed(2)} w ${(e[2] / e[0]).toFixed(2)}`).join(', ')}\n`);
     }
     if (FR && t >= nextFrame && endT === null) { frames.push(picture(lab())); nextFrame += FR; }
     if ((endT !== null && t > endT + 3) || (gone !== null && t > gone + 3)) break;
@@ -364,3 +383,14 @@ if (FRAMES) {
 ${cards}`);
 }
 if (MIN !== null && res.some((o) => o.err || o.end === null || o.onPlan < +MIN)) process.exit(1);
+// --gate (check.mjs, every push): every run ends, ends no further from the plan than it began, and a planned pool holds water
+if (argv.includes('--gate')) {
+  // the slack: the diggers still bite a full 0.4 m wherever the plan wants less (a lake's edge ends overdug: row 77, the
+  // floor asked of Vehicles), so a lake may end a little further from its plan than it began. Tighten once that lands
+  const GATE_SLACK = 10;
+  const bad = res.filter((o) => o.err || o.end === null || o.onPlan < o.startOnPlan - GATE_SLACK || (o.water !== null && o.water < 40));
+  const why = (o) => o.err ? 'failed to run' : o.end === null ? 'never ended' : o.onPlan < o.startOnPlan - GATE_SLACK ? `ended ${o.onPlan}% on plan, below the ${o.startOnPlan}% it began with` : `water ${o.water}%`;
+  console.log(`buildgate: ${res.map((o) => `${o.scene} ${o.mode} ${o.seed} ${o.end === null ? 'never ended' : Math.round(o.end) + ' s'}, ${o.onPlan}% on plan${o.water !== null ? ', water ' + o.water + '%' : ''}`).join('; ')}`);
+  for (const o of bad) console.log(`FAIL ${o.scene} ${o.mode} ${o.seed}: ${why(o)}`);
+  process.exit(bad.length ? 1 : 0);
+}

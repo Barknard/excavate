@@ -408,6 +408,15 @@ if (!FAST && !failed && !process.env.NOSTRESS && fs.existsSync(path.join(GAME, '
   if (r.status === 0 && lines.length) ok('stress', lines.join('\n          '));
   else fail('stress', (lines.length ? lines.join('; ') : 'the stress scene did not run:\n' + String(r.stderr || out).slice(-2000)));
 }
+// 17 build: a lake laid at a random spot in the sandbox and in the preserve is built to the end, ends no further from
+// its plan than it began, and holds water (Lane C, row 77, tools/buildrun.mjs --gate; the full matrix is buildrun.mjs alone)
+if (!FAST && !failed && !process.env.NOBUILD && fs.existsSync(path.join(GAME, 'tools/buildrun.mjs'))) {
+  const r = spawnSync(process.execPath, [path.join(GAME, 'tools/buildrun.mjs'), 'lake', '--seeds', '1', '--secs', '600', '--noframes', '--jobs', '2', '--gate'], { cwd: GAME, encoding: 'utf8', timeout: 6 * 60 * 1000 });
+  const out = String(r.stdout || '');
+  const line = out.split('\n').find((l) => l.startsWith('buildgate:')) || '';
+  if (r.status === 0) ok('build', line.replace(/^buildgate: /, ''));
+  else fail('build', (out.split('\n').filter((l) => l.startsWith('FAIL') || l.startsWith('buildgate:')).join('; ') || 'the build check did not run:\n' + String(r.stderr || out).slice(-2000)));
+}
 fs.rmSync(RUN, { recursive: true, force: true });
 console.log(failed ? `\n${failed} stage(s) failed: do not push` : '\nall checks passed');
 process.exit(failed ? 1 : 0);

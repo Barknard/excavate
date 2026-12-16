@@ -45,6 +45,9 @@ const MEASURE = { dig: 1, spoil: 1, fill: 1, bring: 1, water: 1 };
 const PASSES = { push: 1, grade: 1, roll: 1, pour: 1, wet: 1 };   // wet: the water truck damps the fill before the roller (foreman.js)
 const WAIT_MAX = 18;      // seconds a part waits for a machine before it is skipped
 const STALL = 40;         // seconds without progress before a part gives up
+const STALL_START = 90;
+const SUPPORT = { dumptruck: 1, flatbed: 1, watertruck: 1, mixer: 1, logtruck: 1 };   // the preserve: they wait farther out (gather)   // the same before any of its machines has begun the work
+const WORKING = { digging: 1, working: 1, holding: 1, dumping: 1, loading: 1, pushing: 1, spraying: 1, pouring: 1, rolling: 1 };
 const CORE = { lake: 6.5, hill: 5.5, castle: 7, quarry: 5.5 };   // how far a scene's middle stays from the crane's base
 const ALL_MAX = 330;      // seconds the whole build may take
 const KEEP_FRAC = { dig: 0.12, fill: 0.22, bring: 0.22 };   // what may be left undone when a part ends
@@ -99,6 +102,7 @@ export class BuildWork {
     if (H.onChange) H.onChange(id);
     this.showX(true);
     if (place) this.showPlace(true);
+    else this.gather();   // built at once (go: true, the console, tests): the far machines drive over as after the check
     return true;
   }
 
@@ -298,6 +302,7 @@ export class BuildWork {
     const P = J.P, s = H.sand, want = new Map();
     for (const def of RECIPES[J.id]) for (const k of def.machines || []) want.set(k, Math.max(want.get(k) || 0, def.n || 1));
     if (RECIPES[J.id].some((d) => d.kind === 'dig')) want.set('dumptruck', Math.max(want.get('dumptruck') || 0, 2));   // the diggers' haulers
+    if (RECIPES[J.id].some((d) => d.kind === 'props')) want.set('flatbed', 1);   // it brings the rocks (runProps); off the window it never moves
     const far = [];
     for (const [k, n] of want) {
       const ms = H.fleet.filter((m) => m.kind === k && m.root && !m.parked && isFree(m))
@@ -315,7 +320,10 @@ export class BuildWork {
     far.forEach((m, q) => {
       const p = m.root.position, a0 = Math.atan2(p.z - P.cz, p.x - P.cx), a = a0 + (q - (far.length - 1) / 2) * 0.32;
       const half = s.size / 2 - 3, ox = s.ox || 0, oz = s.oz || 0;
-      const x = clamp(P.cx + Math.cos(a) * R, ox - half, ox + half), z = clamp(P.cz + Math.sin(a) * R, oz - half, oz + half);
+      // the trucks wait farther out than the diggers: a truck that is there first takes the digger's spot and the two
+      // wait on each other (row 77: the preserve's lake, a digger blocked for 90 s by its own trucks)
+      const r = R + (SUPPORT[m.kind] ? 6 : 0);
+      const x = clamp(P.cx + Math.cos(a) * r, ox - half, ox + half), z = clamp(P.cz + Math.sin(a) * r, oz - half, oz + half);
       if (H.farTrip(m, x, z)) sent.push(m);
     });
     if (sent.length) J.gather = { ms: sent, t: 0 };
@@ -490,7 +498,10 @@ export class BuildWork {
     for (const m of p.machines) { if (m.orders) for (const o of m.orders) if (o.build === p) left++; if (this.mine(m.target, p)) left++; }
     if (p.nDone > p.best || left < (p.left ?? Infinity)) { p.best = Math.max(p.best, p.nDone); p.gainT = p.t; }
     p.left = left;
-    const over = p.t > (d.budget || 150) || p.t - p.gainT > STALL;
+    // row 77: a part whose machines have not begun yet (still waking, or driving round the scene to their first spot)
+    // gets longer before it counts as stalled: a slow start is not a stuck part
+    if (!p.begun && (p.nDone > 0 || p.machines.some((m) => WORKING[m.state]))) p.begun = true;
+    const over = p.t > (d.budget || 150) || p.t - p.gainT > (p.begun ? STALL : STALL_START);
     const rem = p.cells.length - p.nDone;
     if (MEASURE[p.kind] && p.kind !== 'water') {
       const keep = Math.max(2, Math.round(p.cells.length * (KEEP_FRAC[p.kind] || 0.15)));
@@ -508,11 +519,15 @@ export class BuildWork {
       return;
     }
     if (p.kind === 'water') {
-      const full = p.nDone >= p.cells.length * 0.85 || p.added >= p.need * 1.6;
+      // row 77: the lake fills. Water still going in is progress (dry sand drinks some first), so the part runs past its
+      // budget while the truck keeps adding, up to twice the budget
+      if (p.added > (p.addSeen || 0) + 1) { p.addSeen = p.added; p.gainT = p.t; }
+      const full = p.nDone >= p.cells.length * 0.85 || p.added >= p.need * 2;
+      const wover = p.t > (d.budget || 150) * 2 || p.t - p.gainT > (p.begun ? STALL : STALL_START);
       const busy = p.machines.some((m) => this.busyWith(m, p));
-      if (full || over) { this.finishPart(p, 'done'); return; }
+      if (full || wover) { this.finishPart(p, 'done'); return; }
       if (!busy) {
-        if (!p.machines.length || p.round >= 4) { this.finishPart(p, 'done'); return; }
+        if (!p.machines.length || p.round >= 8) { this.finishPart(p, 'done'); return; }
         for (const m of p.machines) this.issue(p, m, []);
       }
       return;
@@ -556,6 +571,9 @@ export class BuildWork {
     const reg = regionOf(size, cells);
     switch (p.kind) {
       case 'dig': {
+        // row 77: the plan's level is the floor of the cut (the diggers that read it stop there instead of a full bite)
+        const P = J.P, SR = J.sceneReg;
+        reg.floorAt = (x, z) => { const c = SR.cellOf(x, z); return c >= 0 ? P.T[c] : NaN; };
         const ok = this.tagged(m, p, () => m.workArea(reg));
         if (!ok) return false;
         quiet(m.area);
@@ -840,7 +858,7 @@ export class BuildWork {
   // the water truck's spray, helped along so a lake fills in a minute or two rather than ten
   boostWater(p, dt) {
     const sand = this.host.sand;
-    if (p.added >= p.need * 1.6) return;
+    if (p.added >= p.need * 2) return;
     for (const m of p.machines) {
       if (!this.mine(m.target, p)) continue;
       const st = m.steps && m.steps[0];
@@ -853,7 +871,7 @@ export class BuildWork {
       let best = -1, bd = Infinity;
       for (const c of W.list) { const d = (W.cx(c) - P.x) ** 2 + (W.cz(c) - P.z) ** 2; if (d < bd) { bd = d; best = c; } }
       if (best < 0) continue;
-      const rate = clamp(p.need / 25, 15, 90) * dt;
+      const rate = clamp(p.need / 12, 20, 120) * dt;
       sand.addWater(W.cx(best), W.cz(best), 0.6, rate);
       p.added += rate;
     }
@@ -943,7 +961,7 @@ export class BuildWork {
         const q = p.mi++ % n, c = p.cells[q];
         let ok;
         if (p.kind === 'dig') ok = P.curAt(c) <= P.T[c] + TOL;
-        else if (p.kind === 'water') ok = P.surfAt(c) >= P.WT[c] - 0.06;
+        else if (p.kind === 'water') { const sf = P.surfAt(c); ok = sf >= P.WT[c] - 0.06 && sf - P.curAt(c) > 0.03; }   // water in it, not dry ground standing that high
         else ok = P.curAt(c) >= P.T[c] - TOL;
         if (ok && !p.done[q]) { p.done[q] = 1; p.nDone++; J.refresh = true; }
         else if (!ok && p.done[q] && p.kind !== 'dig') { p.done[q] = 0; p.nDone--; J.refresh = true; }
