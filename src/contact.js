@@ -38,7 +38,8 @@ const YIELD_BACK = 1.1;           // a machine that has waited this long and is 
 const YIELD_MAX = 6;              // waiting for a crossing machine ends after this long
 const CORNER = 0.35;           // the circles at a box's corners for the route planner (body())
 const HEAD_LOW = 2.3;             // a felling head whose pin is lower than this (above the machine's base) is in the way
-const HEAD_R = 0.55;              // and this wide round its pin
+const HEAD_R0 = 0.55;             // and this wide round its pin (a head with no tilt part)
+const HEAD_R = 0.62, HEAD_FWD = 0.2, HEAD_AXIS = [-0.3, -0.85];   // or two shapes this wide down the tilting head (its own frame)
 const HEAD_REACH = 4.4;           // the furthest a felling head reaches from the feller's middle
 
 // bodies, fitted to the models (see the head comment): two or three circles as wide as the body along its length
@@ -183,7 +184,7 @@ function place(F, x, z, h, out, from = 0, n = F.length) {
 // the shapes of a machine now, in its own frame: m._lp, 6 numbers each [zc, xc, r, hz, hx, turn] (a circle has hz = hx
 // = 0), the body first (m._np of them), then any low tool (the circles feet() adds); returns the count
 function shapes(m) {
-  const F = feet(m), L = m._lp || (m._lp = new Float64Array(96));
+  const F = feet(m), L = m._lp || (m._lp = new Float64Array(120));
   let k = 0;
   const B = BOX[m.kind];
   if (B) {
@@ -204,10 +205,15 @@ function shapes(m) {
   // the trees it is there to cut; left out when only the body counts (sideStep, standOff)
   const hd = m.fhang;
   if (hd && F !== m._body) {
-    const e = hd.matrixWorld.elements, p = m.root.position;
-    if (e[13] - p.y < HEAD_LOW) {
-      const dx = e[12] - p.x, dz = e[14] - p.z, h = m.heading || 0, s = Math.sin(h), c = Math.cos(h);
-      L[k++] = dx * s + dz * c; L[k++] = dx * c - dz * s; L[k++] = HEAD_R; L[k++] = 0; L[k++] = 0; L[k++] = 0;
+    // two round shapes down the head's own axis (ftilt), so it is as wide as the real head when it hangs and as long
+    // when it tips flat; it counts once either one hangs low
+    const t = m.ftilt, e = (t || hd).matrixWorld.elements, p = m.root.position, h = m.heading || 0, s = Math.sin(h), c = Math.cos(h);
+    const ys = t ? HEAD_AXIS : [0];
+    let low = false;
+    for (const y of ys) if (e[13] + e[5] * y + e[9] * HEAD_FWD - p.y < HEAD_LOW) low = true;
+    if (low) for (const y of ys) {
+      const dx = e[12] + e[4] * y + e[8] * HEAD_FWD - p.x, dz = e[14] + e[6] * y + e[10] * HEAD_FWD - p.z;
+      L[k++] = dx * s + dz * c; L[k++] = dx * c - dz * s; L[k++] = t ? HEAD_R : HEAD_R0; L[k++] = 0; L[k++] = 0; L[k++] = 0;
     }
   }
   return k / 6;
@@ -326,7 +332,9 @@ export function overlapAt(m, x, z, h, gap = 0, toolsOf = true) {
     if (dx > lim || dx < -lim || dz > lim || dz < -lim || dx * dx + dz * dz > lim * lim) continue;
     const no = placeS(o, op.x, op.z, o.heading || 0, WB, toolsOf);
     let s = 0;
-    for (let i = 0; i < n; i += 7) for (let j = 0; j < no; j += 7) s += pairDepth(WA, i, WB, j, gap);
+    // the deepest touch between the two, not the sum: a fitted box and the house turning on it are one contact, and
+    // the gap would count once for each of them
+    for (let i = 0; i < n; i += 7) for (let j = 0; j < no; j += 7) { const d = pairDepth(WA, i, WB, j, gap); if (d > s) s = d; }
     if (s > 0) { sum += s; if (s > best) { best = s; who = o; } }
   }
   let nl = -1;
@@ -366,6 +374,28 @@ export function blocked(m, nx, nz, nh) {
   if (who && who === m._asideFrom && next <= ASIDE_TOL && typeof m.makingWay === 'function' && m.makingWay()) return false;
   m.blocker = who;
   return true;
+}
+
+// how far m's tools (an arm, a bucket, a hanging felling head) press into the other machines' bodies as they stand now;
+// a machine at work holds its swing while this would grow (feller.js), so a head never swings into a passing truck
+export function toolPress(m) {
+  const p = m.root.position, n = placeS(m, p.x, p.z, m.heading || 0, WA, true), b0 = m._np * 7, R = m._reach;
+  hit.who = null; hit.depth = 0;
+  if (n <= b0) return 0;
+  let sum = 0;
+  for (const o of m.fleet || []) {
+    if (o === m || !o.root) continue;
+    const op = o.root.position;
+    feet(o);
+    const lim = R + o._reach, dx = op.x - p.x, dz = op.z - p.z;
+    if (dx > lim || dx < -lim || dz > lim || dz < -lim || dx * dx + dz * dz > lim * lim) continue;
+    const no = placeS(o, op.x, op.z, o.heading || 0, WB, false);
+    let d = 0;
+    for (let i = b0; i < n; i += 7) for (let j = 0; j < no; j += 7) d += pairDepth(WA, i, WB, j, 0);
+    if (d > hit.depth) { hit.depth = d; hit.who = o; }
+    sum += d;
+  }
+  return sum;
 }
 
 // would m's body stand on o if it were at (x, z) facing h (any heading tried when h is undefined)? a goal like that
