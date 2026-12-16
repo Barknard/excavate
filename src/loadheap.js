@@ -31,6 +31,9 @@ import { toonGradient } from './toon.js';
 import { GROUND } from './materials.js';
 
 const _c = new THREE.Color(), _hv = new THREE.Vector3();
+// slosh: a lean (push over g) under SLOSH_HOLD spills nothing; past it, this share of an edge's sand over the wall per
+// frame per unit of lean goes over (tools/world/loadheap.mjs: a full bucket's swing loses under 5%, a hard stop dumps)
+const SLOSH_HOLD = 0.05, SLOSH_K = 1.5;
 let MTL = null, SEEDS = 0;
 const DI = [1, -1, 0, 0, 1, 1, -1, -1], DJ = [0, 0, 1, -1, 1, -1, 1, -1];
 
@@ -216,13 +219,20 @@ export class LoadHeap {
     if (Math.abs(this.leanZ) < 0.02) this.leanZ = 0;
     if (this.total <= 0 || (!this.leanX && !this.leanZ)) return 0;
     const nx = this.nx, nz = this.nz, H = this.h, F = this.fl;
+    // only over the walls on the downhill side of the lean (the sand runs away from the push: +lean to -x / -z), and
+    // only as much as the lean is past what the heap shrugs off: a normal swing dribbles a little, a hard stop dumps
+    const fx = Math.min(0.35, Math.max(0, (Math.abs(this.leanX) - SLOSH_HOLD) * SLOSH_K));
+    const fz = Math.min(0.35, Math.max(0, (Math.abs(this.leanZ) - SLOSH_HOLD) * SLOSH_K));
+    if (!fx && !fz) return 0;
+    const iD = this.leanX > 0 ? 0 : nx - 1, jD = this.leanZ > 0 ? 0 : nz - 1;
     let out = 0, sx = 0, sz = 0;
     for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
-      if (i !== 0 && i !== nx - 1 && j !== 0 && j !== nz - 1) continue;
+      const f = (fx && i === iD ? fx : 0) + (fz && j === jD ? fz : 0);
+      if (!f) continue;
       const wt = j === 0 ? this.wZ0 : j === nz - 1 ? this.wZ1 : this.wX;
       const q = j * nx + i, over = F[q] + H[q] - wt;
       if (over <= 0) continue;
-      const m = Math.min(H[q], over * 0.5);
+      const m = Math.min(H[q], over * f);
       H[q] -= m; out += m; sx += this.cx(i) * m; sz += this.cz(j) * m;
     }
     if (out <= 0) return 0;

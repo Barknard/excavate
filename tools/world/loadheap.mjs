@@ -13,7 +13,7 @@ fs.cpSync(path.join(GAME, 'src'), path.join(RUN, 'src'), { recursive: true });
 fs.writeFileSync(path.join(RUN, 'package.json'), '{"type":"module"}');
 globalThis.document = { createElement: () => ({ getContext: () => new Proxy({}, { get: () => () => ({}) }), width: 0, height: 0 }) };
 globalThis.location = { search: '' };
-const { LoadHeap } = await import(pathToFileURL(path.join(RUN, 'src/loadheap.js')).href);
+const { LoadHeap, shellFloor } = await import(pathToFileURL(path.join(RUN, 'src/loadheap.js')).href);
 let seed = 7; const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
 const out = [], fails = [];
 const stat = (H, name) => {
@@ -48,13 +48,29 @@ for (let k = 0; k < 4; k++) {
   let load = 0; for (let f = 0; f < 40; f++) { H.hit((rnd() - 0.5) * 0.6, 0.15 + f / 40 * 0.45); load = v * (f + 1) / 40; H.sync(load, m, k === 2 ? 1 : 0); }
   H.draw(); rows.push(stat(H, 'bucket ' + (k + 1))); dump(H, 'bucket ' + (k + 1));
 }
-// slop: a hard stop while full: some goes over the front
+// slop: a hard stop while brim full: the load surges to the front and what tops the front wall goes over, there and
+// nowhere else (the sides and the tailgate keep theirs)
 {
-  const H = bed(); let load = 0; for (let f = 0; f < 80; f++) { H.hit((rnd() - 0.5), 1.5); load += 1.6; H.sync(load, 0.2, 0); }
-  let spilt = 0; for (let f = 0; f < 30; f++) { const v = H.slosh(0, f < 8 ? -14 : 0); spilt += v; load -= v; H.poured(v); H.sync(load, 0.2, 0); }
-  rows.push({ name: 'hard stop', in: 128, spilt: +spilt.toFixed(2), left: +H.total.toFixed(2) });
-  if (!(spilt > 0.5)) fails.push('a hard stop when full spilt nothing');
-  if (Math.abs(128 - spilt - H.total) > 0.5) fails.push('slop lost sand: ' + (128 - spilt - H.total).toFixed(2));
+  const H = bed(); let load = 0; for (let f = 0; f < 110; f++) { H.hit((rnd() - 0.5) * 1.6, 0.2 + rnd() * 2.6); load += 1.6; H.sync(load, 0.2, 0); }
+  const in0 = load, front = () => { let m = -9; for (let i = 0; i < 16; i++) m = Math.max(m, H.fl[21 * 16 + i] + H.h[21 * 16 + i]); return m; }, f0 = front();
+  let spilt = 0, szs = 0; for (let f = 0; f < 60; f++) { const v = H.slosh(0, f < 40 ? -14 : 0); if (v > 0) szs = Math.max(szs, H.sz); spilt += v; load -= v; H.poured(v); H.sync(load, 0.2, 0); }
+  rows.push({ name: 'hard stop', in: +in0.toFixed(1), spilt: +spilt.toFixed(2), left: +H.total.toFixed(2), frontBefore: +f0.toFixed(2), spiltAt: +szs.toFixed(2) });
+  if (!(spilt > 0.5)) fails.push('a hard stop when brim full spilt nothing');
+  if (spilt > 0 && szs < 2.5) fails.push('a hard stop spilt somewhere other than over the front');
+  if (Math.abs(in0 - spilt - H.total) > 0.5) fails.push('slop lost sand: ' + (in0 - spilt - H.total).toFixed(2));
+}
+// a full excavator bucket (its real shell, excavator.js) swung round and driven: a normal swing or drive dribbles a
+// little, never a fifth of the load (lane V counted 17 of 45 a bite before the lean only spilt downhill)
+{
+  const bkInY = shellFloor([[-0.08, 0.06], [0.03, 0.3], [0.25, 0.48], [0.52, 0.48], [0.74, 0.32], [0.86, 0.06], [0.9, -0.04]].map(([z, y]) => [0.42 + (z - 0.42) * 0.9, 0.18 + (y - 0.18) * 0.88]));
+  for (const [name, ax, az, secs] of [['bucket swing', 1.4, 0, 2.5], ['bucket swing back', -1.6, 0.4, 2.5], ['bucket jolt', 0, 2.2, 0.5]]) {
+    const H = new LoadHeap({ w: 0.7, l: 0.88, nx: 10, nz: 12, cap: 46, fullH: 0.36, wallH: 0.06, lip: 'z1', floor: (x, z) => -bkInY(z - 0.03) });
+    let load = 0; for (let f = 0; f < 60; f++) { H.hit((rnd() - 0.5) * 0.4, 0.3 + rnd() * 0.3); load += 0.75; H.sync(load, 0.3, 0); }
+    const in0 = load; let spilt = 0;
+    for (let f = 0; f < secs * 60; f++) { const v = H.slosh(ax, az); spilt += v; load -= v; H.poured(v); H.sync(load, 0.3, 0); }
+    rows.push({ name, in: in0, spilt: +spilt.toFixed(2), share: +(spilt / in0).toFixed(3) });
+    if (spilt / in0 > 0.05) fails.push(`${name} spilt ${(100 * spilt / in0).toFixed(1)}% of a full bucket (at most 5%)`);
+  }
 }
 // dump: tip and pour out from the lip end; what's left keeps a shape, then it empties
 {
