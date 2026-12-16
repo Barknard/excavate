@@ -137,6 +137,7 @@ export function watchScene(o) {
   s.onBeforeRender = function (renderer, scene, camera, target) {
     before.call(this, renderer, scene, camera, target);
     if (camera) frame(camera, scene);
+    drawLamps(scene);
   };
   return true;
 }
@@ -225,7 +226,15 @@ export function lampAt(parent, kind, i, [x, y, z], { dir = kind === 'lamp' ? 1 :
 }
 const markers = (model, kind) => { const out = []; let m; while ((m = model.getObjectByName(kind + out.length))) out.push(m); return out; };
 
-// ---------------------------------------------------------------- shared pieces
+// ---------------------------------------------------------------- the lamps drawn: three draws for the whole fleet
+// Every lens and every glow of every vehicle is drawn by one shared batch per scene, not one mesh or sprite each (with
+// twenty machines a sprite per lamp was about thirty more draw calls at dusk, and the lenses of a few machines drew
+// one by one too). Just before each draw (the same onBeforeRender as the lamp pool, matrices fresh) the batch walks
+// every vehicle's lamp markers once: a marker that is drawn (it and every parent visible, in this scene) puts its lens
+// into one of two instanced meshes (round headlight lenses, flat brake and reverse lenses; unlit, tinted per lamp) and,
+// while its glow shows, a glow into one instanced quad that turns to face the camera (soft dot, added light, the same
+// look as the old sprites, fog included). Nothing is added to the machines' own models, so their merged meshes are
+// a little smaller too.
 let G = null;
 function geos() {
   if (G) return G;
@@ -236,50 +245,163 @@ function geos() {
   };
   return G;
 }
-function glow(dotTexture, color, size, at, parent) {
-  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: dotTexture, color, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending }));
-  sp.scale.setScalar(size);
-  sp.position.copy(at);
-  sp.visible = false;
-  sp.renderOrder = 4;
-  parent.add(sp);
-  return sp;
+const ALL_VL = new Set();                      // every VehicleLights
+const BATCH = new WeakMap();                   // scene -> its batch
+let DOT = null;                                // the glows' soft dot (every vehicle passes the same particles texture)
+const GLOW_VS = `
+attribute vec4 aPos;
+attribute vec4 aCol;
+varying vec2 vUv;
+varying vec4 vCol;
+#include <fog_pars_vertex>
+void main() {
+	vUv = uv;
+	vCol = aCol;
+	vec4 mvPosition = viewMatrix * vec4( aPos.xyz, 1.0 );
+	mvPosition.xy += position.xy * aPos.w;
+	gl_Position = projectionMatrix * mvPosition;
+	#include <fog_vertex>
 }
-const setGlows = (list, op) => { for (const sp of list) { sp.visible = op > 0.01; sp.material.opacity = op; } };
+`;
+const GLOW_FS = `
+uniform sampler2D map;
+varying vec2 vUv;
+varying vec4 vCol;
+#include <fog_pars_fragment>
+void main() {
+	vec4 t = texture2D( map, vUv );
+	gl_FragColor = vec4( vCol.rgb * t.rgb, vCol.a * t.a );
+	#include <tonemapping_fragment>
+	#include <colorspace_fragment>
+	#include <fog_fragment>
+}
+`;
+const noRay = () => {};
+function lensMesh(geo, cap) {
+  const m = new THREE.InstancedMesh(geo, new THREE.MeshBasicMaterial({ color: 0xffffff }), cap);
+  m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  m.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3), 3);
+  m.instanceColor.setUsage(THREE.DynamicDrawUsage);
+  m.frustumCulled = false; m.raycast = noRay; m.count = 0; m.visible = false;
+  m.name = 'lampLenses'; m.userData.lamps = true;
+  return m;
+}
+function glowGeo(cap) {
+  const g = new THREE.InstancedBufferGeometry(), q = geos().rect;
+  g.index = q.index;
+  g.setAttribute('position', q.attributes.position);
+  g.setAttribute('uv', q.attributes.uv);
+  g.setAttribute('aPos', new THREE.InstancedBufferAttribute(new Float32Array(cap * 4), 4).setUsage(THREE.DynamicDrawUsage));
+  g.setAttribute('aCol', new THREE.InstancedBufferAttribute(new Float32Array(cap * 4), 4).setUsage(THREE.DynamicDrawUsage));
+  g.instanceCount = 0;
+  return g;
+}
+function makeBatch(scene) {
+  const S = geos();
+  const glow = new THREE.Mesh(glowGeo(32), new THREE.ShaderMaterial({
+    uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, { map: { value: null } }]),
+    vertexShader: GLOW_VS, fragmentShader: GLOW_FS,
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: true,
+  }));
+  glow.frustumCulled = false; glow.raycast = noRay; glow.renderOrder = 4; glow.visible = false;
+  glow.name = 'lampGlows'; glow.userData.lamps = true;
+  return { scene, round: lensMesh(S.head, 32), flat: lensMesh(S.rect, 32), glow, cap: 32 };
+}
+// grow an instanced mesh to hold n (a new buffer; the old one is let go)
+function growLens(m, n) {
+  let cap = m.instanceMatrix.count;
+  if (n <= cap) return m;
+  while (cap < n) cap *= 2;
+  const g = lensMesh(m.geometry, cap), p = m.parent;
+  g.instanceMatrix.array.set(m.instanceMatrix.array); g.instanceColor.array.set(m.instanceColor.array);
+  if (p) { p.remove(m); p.add(g); }
+  m.material.dispose(); m.dispose();
+  return g;
+}
+const _m = new THREE.Matrix4();
+// is o drawn (it and every parent visible) in this scene
+function shown(o, scene) {
+  while (o) { if (!o.visible) return false; if (o === scene) return true; o = o.parent; }
+  return false;
+}
+function putLens(mesh, i, e, L) {
+  const a = mesh.instanceMatrix.array, c = mesh.instanceColor.array, o = i * 16, sx = L.flip ? -L.sx : L.sx, sz = L.flip ? -L.sz : L.sz;
+  a[o] = e[0] * sx; a[o + 1] = e[1] * sx; a[o + 2] = e[2] * sx; a[o + 3] = 0;
+  a[o + 4] = e[4] * L.sy; a[o + 5] = e[5] * L.sy; a[o + 6] = e[6] * L.sy; a[o + 7] = 0;
+  a[o + 8] = e[8] * sz; a[o + 9] = e[9] * sz; a[o + 10] = e[10] * sz; a[o + 11] = 0;
+  a[o + 12] = e[12]; a[o + 13] = e[13]; a[o + 14] = e[14]; a[o + 15] = 1;
+  const k = i * 3, col = L.col;
+  c[k] = col.r; c[k + 1] = col.g; c[k + 2] = col.b;
+}
+function drawLamps(scene) {
+  let B = BATCH.get(scene);
+  if (!B) BATCH.set(scene, (B = makeBatch(scene)));
+  for (const m of [B.round, B.flat, B.glow]) if (m.parent !== scene) scene.add(m);
+  let nr = 0, nf = 0, ng = 0;
+  for (const V of ALL_VL) {
+    let top = V.host.root; while (top.parent) top = top.parent;
+    if (top !== scene) { if (top.isScene) ALL_VL.delete(V); continue; }   // a scene that is gone (a test's)
+    if (!V.host.root.visible) continue;
+    for (const L of V.lamps) {
+      if (!shown(L.m, scene)) continue;
+      const e = L.m.matrixWorld.elements;
+      if (L.round) { if (nr >= B.round.instanceMatrix.count) B.round = growLens(B.round, nr + 1); putLens(B.round, nr++, e, L); }
+      else { if (nf >= B.flat.instanceMatrix.count) B.flat = growLens(B.flat, nf + 1); putLens(B.flat, nf++, e, L); }
+      if (L.op <= 0.01) continue;
+      if (ng >= B.cap) {
+        let cap = B.cap; while (cap <= ng) cap *= 2;
+        const g = glowGeo(cap), old = B.glow.geometry;
+        g.attributes.aPos.array.set(old.attributes.aPos.array); g.attributes.aCol.array.set(old.attributes.aCol.array);
+        B.glow.geometry = g; old.dispose(); B.cap = cap;
+      }
+      const P = B.glow.geometry.attributes.aPos.array, Cc = B.glow.geometry.attributes.aCol.array, o = ng * 4, x = L.ox, y = L.oy, z = L.oz;
+      P[o] = e[0] * x + e[4] * y + e[8] * z + e[12]; P[o + 1] = e[1] * x + e[5] * y + e[9] * z + e[13]; P[o + 2] = e[2] * x + e[6] * y + e[10] * z + e[14];
+      P[o + 3] = L.size * Math.hypot(e[0], e[1], e[2]);
+      Cc[o] = L.gcol.r; Cc[o + 1] = L.gcol.g; Cc[o + 2] = L.gcol.b; Cc[o + 3] = L.op;
+      ng++;
+    }
+  }
+  for (const [m, n] of [[B.round, nr], [B.flat, nf]]) {
+    m.count = n; m.visible = n > 0;
+    if (n) {
+      m.instanceMatrix.clearUpdateRanges(); m.instanceMatrix.addUpdateRange(0, n * 16); m.instanceMatrix.needsUpdate = true;
+      m.instanceColor.clearUpdateRanges(); m.instanceColor.addUpdateRange(0, n * 3); m.instanceColor.needsUpdate = true;
+    }
+  }
+  const gg = B.glow.geometry;
+  gg.instanceCount = ng; B.glow.visible = ng > 0;
+  B.glow.material.uniforms.map.value = DOT;
+  if (ng) for (const k of ['aPos', 'aCol']) { const at = gg.attributes[k]; at.clearUpdateRanges(); at.addUpdateRange(0, ng * 4); at.needsUpdate = true; }
+}
+const setGlows = (list, op) => { for (const L of list) L.op = op; };
 
 // ---------------------------------------------------------------- one vehicle's lights
 const HEAD_ON = [1.0, 0.96, 0.76], HEAD_OFF = [0.42, 0.41, 0.36];
 export class VehicleLights {
   constructor(host, { model, mount = null, dotTexture = null, beaconScale = 1, occ = null } = {}) {
     this.host = host;
-    const S = geos();
     this.on = 0; this.brake = 0; this.rev = 0; this.spd = 0; this.hold = 0; this.px = null; this.pz = 0; this.hooked = false;
-    // headlights: a round lens and a soft glow at each marker; one light between them
-    const heads = markers(model, 'lamp');
-    this.headMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(...HEAD_OFF) });
-    this.headGlow = [];
-    for (const lm of heads) {
-      const dir = lm.userData.dir || 1;
-      const lens = new THREE.Mesh(S.head, this.headMat);
-      if (dir < 0) lens.rotation.y = Math.PI;
-      lens.scale.setScalar(lm.userData.s || 1);
-      lm.add(lens);
-      this.headGlow.push(glow(dotTexture, 0xfff2c0, 0.5 * (lm.userData.s || 1), new THREE.Vector3(0, 0, 0.04 * dir), lm));
-    }
-    // brake and reverse lights: a flat lens over the housing at each marker
-    const rect = (list, mat, col, size) => list.map((m) => {
-      const dir = m.userData.dir || -1;
-      const lens = new THREE.Mesh(S.rect, mat);
-      lens.scale.set(m.userData.w || 0.1, m.userData.h || 0.07, 1);
-      if (dir < 0) lens.rotation.y = Math.PI;
-      m.add(lens);
-      return glow(dotTexture, col, size, new THREE.Vector3(0, 0, 0.03 * dir), m);
-    });
-    const brakes = markers(model, 'brake'), revs = markers(model, 'rev');
-    this.brakeMat = new THREE.MeshBasicMaterial({ color: 0x5a1610 });
-    this.revMat = new THREE.MeshBasicMaterial({ color: 0x8c8b86 });
-    this.brakeGlow = rect(brakes, this.brakeMat, 0xff3a24, 0.34);
-    this.revGlow = rect(revs, this.revMat, 0xfff6e6, 0.34);
+    // headlights: a round lens and a soft glow at each marker; one light between them. Brake and reverse lights: a
+    // flat lens over the housing at each marker, and a glow. Each is a record the shared batch draws (drawLamps).
+    if (dotTexture) DOT = dotTexture;
+    this.lamps = [];
+    this.headCol = new THREE.Color(...HEAD_OFF);
+    this.brakeCol = new THREE.Color(0x5a1610);
+    this.revCol = new THREE.Color(0x8c8b86);
+    const lamp = (m, round, col, glowHex, size, off) => {
+      const dir = m.userData.dir || (round ? 1 : -1), s = m.userData.s || 1;
+      const L = {
+        m, round, flip: dir < 0, col, gcol: new THREE.Color(glowHex), op: 0, ox: 0, oy: 0, oz: off * dir,
+        sx: round ? s : m.userData.w || 0.1, sy: round ? s : m.userData.h || 0.07, sz: round ? s : 1, size: round ? size * s : size,
+      };
+      this.lamps.push(L);
+      return L;
+    };
+    const heads = markers(model, 'lamp'), brakes = markers(model, 'brake'), revs = markers(model, 'rev');
+    this.headGlow = heads.map((m) => lamp(m, true, this.headCol, 0xfff2c0, 0.5, 0.04));
+    this.brakeGlow = brakes.map((m) => lamp(m, false, this.brakeCol, 0xff3a24, 0.34, 0.03));
+    this.revGlow = revs.map((m) => lamp(m, false, this.revCol, 0xfff6e6, 0.34, 0.03));
+    ALL_VL.add(this);
     // the light they cast: one for the headlights, one for the tail (brake red and reverse white mixed)
     const mid = (list) => { const v = new THREE.Vector3(); for (const m of list) v.add(m.position); return v.divideScalar(list.length); };
     if (heads.length) {
@@ -329,13 +451,13 @@ export class VehicleLights {
     this.on = on;
     this.motion(dt, on);
     const dark = LAMPS.dark;
-    this.headMat.color.setRGB(HEAD_OFF[0] + (HEAD_ON[0] - HEAD_OFF[0]) * on, HEAD_OFF[1] + (HEAD_ON[1] - HEAD_OFF[1]) * on, HEAD_OFF[2] + (HEAD_ON[2] - HEAD_OFF[2]) * on);
+    this.headCol.setRGB(HEAD_OFF[0] + (HEAD_ON[0] - HEAD_OFF[0]) * on, HEAD_OFF[1] + (HEAD_ON[1] - HEAD_OFF[1]) * on, HEAD_OFF[2] + (HEAD_ON[2] - HEAD_OFF[2]) * on);
     setGlows(this.headGlow, 0.45 * on * (1 + 0.5 * dark));
     // the tail lamps glow a little whenever it runs, bright red when braking
     const br = this.brake, rv = this.rev, tail = on * (0.25 + 0.2 * dark);
     const red = Math.max(tail, br);
-    this.brakeMat.color.setRGB(0.35 + 0.65 * red, 0.09 + 0.13 * red, 0.06 + 0.08 * red);
-    this.revMat.color.setRGB(0.55 + 0.45 * rv, 0.54 + 0.46 * rv, 0.52 + 0.45 * rv);
+    this.brakeCol.setRGB(0.35 + 0.65 * red, 0.09 + 0.13 * red, 0.06 + 0.08 * red);
+    this.revCol.setRGB(0.55 + 0.45 * rv, 0.54 + 0.46 * rv, 0.52 + 0.45 * rv);
     setGlows(this.brakeGlow, 0.62 * br + 0.22 * tail * dark);
     setGlows(this.revGlow, 0.6 * rv);
     if (this.headL) this.headL.i = on;
