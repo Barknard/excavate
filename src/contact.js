@@ -231,6 +231,17 @@ function placeS(m, x, z, h, out, tools = true) {
   }
   return k;
 }
+// o's shapes where it stands now, kept for the frame: every machine near it asks, several times a frame (ahead looks
+// four steps on, then the move rule); made again if it moved since. The array is left in PW.
+let PW = null;
+function placeHere(o, tools) {
+  const C = o._wc || (o._wc = {}), key = tools === true ? 't' : tools === false ? 'b' : 'f';
+  const c = C[key] || (C[key] = { f: -1, x: NaN, z: NaN, h: NaN, n: 0, w: new Float64Array(168) });
+  const p = o.root.position, h = o.heading || 0;
+  if (c.f !== FRAME || c.x !== p.x || c.z !== p.z || c.h !== h) { c.n = placeS(o, p.x, p.z, h, c.w, tools); c.f = FRAME; c.x = p.x; c.z = p.z; c.h = h; }
+  PW = c.w;
+  return c.n;
+}
 // circles [x, z, r, ...] as world shapes
 function circlesS(W, n, out) {
   let k = 0;
@@ -330,11 +341,11 @@ export function overlapAt(m, x, z, h, gap = 0, toolsOf = true) {
     feet(o);
     const lim = R + o._reach + gap, dx = op.x - x, dz = op.z - z;
     if (dx > lim || dx < -lim || dz > lim || dz < -lim || dx * dx + dz * dz > lim * lim) continue;
-    const no = placeS(o, op.x, op.z, o.heading || 0, WB, toolsOf);
+    const no = placeHere(o, toolsOf), W = PW;
     let s = 0;
     // the deepest touch between the two, not the sum: a fitted box and the house turning on it are one contact, and
     // the gap would count once for each of them
-    for (let i = 0; i < n; i += 7) for (let j = 0; j < no; j += 7) { const d = pairDepth(WA, i, WB, j, gap); if (d > s) s = d; }
+    for (let i = 0; i < n; i += 7) for (let j = 0; j < no; j += 7) { const d = pairDepth(WA, i, W, j, gap); if (d > s) s = d; }
     if (s > 0) { sum += s; if (s > best) { best = s; who = o; } }
   }
   let nl = -1;
