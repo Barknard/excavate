@@ -184,15 +184,43 @@ export function boxPoints(obj, skip = new Set()) {
   return out;
 }
 // how far up the points (flat, in obj's frame, obj's world matrix up to date) must go to be r clear of every other
-// machine's body (0: they are clear)
-const _w = new THREE.Vector3();
+// machine's body (0: they are clear); sunk.who is that machine. The part is carried into each nearby hull's frame once
+// (one matrix product per hull), not point by point
+const _ph = new THREE.Matrix4();
 export function liftFor(self, obj, pts, r = 0.1) {
   let need = 0;
-  const e = obj.matrixWorld.elements;
-  for (let i = 0; i < pts.length; i += 3) {
-    const x = pts[i], y = pts[i + 1], z = pts[i + 2];
-    _w.set(e[0] * x + e[4] * y + e[8] * z + e[12], e[1] * x + e[5] * y + e[9] * z + e[13], e[2] * x + e[6] * y + e[10] * z + e[14]);
-    need = Math.max(need, sinkInto(self, _w.x, _w.y, _w.z, r));
+  sunk.who = null;
+  const fleet = self.fleet;
+  if (!fleet || !pts.length) return 0;
+  const W = obj.matrixWorld.elements, px = W[12], pz = W[14];
+  // (the part's own reach from its origin, once)
+  let ext = obj._ptsExt;
+  if (ext === undefined || obj._ptsFor !== pts) {
+    ext = 0;
+    for (let i = 0; i < pts.length; i += 3) ext = Math.max(ext, Math.hypot(pts[i], pts[i + 1], pts[i + 2]));
+    obj._ptsExt = ext; obj._ptsFor = pts;
+  }
+  for (const o of fleet) {
+    if (o === self || !o.root) continue;
+    const q = o.root.position, R = (o._hulls ? o._hullR : 8) + ext + r;
+    if (Math.abs(q.x - px) > R || Math.abs(q.z - pz) > R) continue;
+    for (const { obj: h, g } of hullsOf(o)) {
+      _ph.copy(h.matrixWorld).invert().multiply(obj.matrixWorld);
+      const e = _ph.elements, c = g.cell;
+      for (let i = 0; i < pts.length; i += 3) {
+        const x = pts[i], y = pts[i + 1], z = pts[i + 2];
+        const lx = e[0] * x + e[4] * y + e[8] * z + e[12], ly = e[1] * x + e[5] * y + e[9] * z + e[13], lz = e[2] * x + e[6] * y + e[10] * z + e[14];
+        const i0 = Math.max(0, Math.floor((lx - r - g.x0) / c)), i1 = Math.min(g.nx - 1, Math.floor((lx + r - g.x0) / c));
+        if (i0 > i1) continue;
+        const j0 = Math.max(0, Math.floor((lz - r - g.z0) / c)), j1 = Math.min(g.nz - 1, Math.floor((lz + r - g.z0) / c));
+        for (let j = j0; j <= j1; j++) for (let k = j * g.nx + i0, kk = j * g.nx + i1; k <= kk; k++) {
+          // (a column the point is under, like a crane's jib, is no matter: only one it would sink into from above)
+          if (ly < g.lo[k] - r) continue;
+          const d = g.hi[k] + r - ly;
+          if (d > need) { need = d; sunk.who = o; }
+        }
+      }
+    }
   }
   return need;
 }
