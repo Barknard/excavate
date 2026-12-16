@@ -552,9 +552,12 @@ if (SCENE === 'sandbox-work') {
   // set down, and checked: it must not already be in a tree, a boulder or another machine (else the clip is the
   // scene's, not the machine's); up to a dozen spots are tried
   const place = (m, c, off) => {
+    // no open spot: it goes back where it was (left on the last spot tried, it stood in a tree for the rest of the run)
+    const p0 = m.root.position.clone(), h0 = m.heading;
+    const back = () => { m.root.position.copy(p0); m.heading = h0; if (m.steps) m.steps.length = 0; frame(); return null; };
     for (let k = 0; k < 12; k++) {
       const at = standBy(m, c, off);
-      if (!at) return null;
+      if (!at) return back();
       m.root.position.set(at.sx, S.heightAt(at.sx, at.sz), at.sz); m.heading = at.h;
       if (m.steps) m.steps.length = 0;
       if (X.preserve && X.preserve.cam) X.preserve.cam.follow = m;
@@ -565,7 +568,7 @@ if (SCENE === 'sandbox-work') {
       PROBE = { d: 0 }; look(m); const d = PROBE.d; PROBE = null;
       if (d === 0) return at;
     }
-    return null;
+    return back();
   };
   const pick = (list) => { const L = list.filter((c) => !used.some((u) => Math.hypot(u.x - c.x, u.z - c.z) < 12)); const c = L[Math.floor(rnd() * L.length)] || list[0]; if (c) used.push(c); return c; };
   const byKind = (k) => X.fleet.filter((m) => m.kind === k && m.root);
