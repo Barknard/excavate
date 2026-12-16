@@ -99,6 +99,7 @@ export class TruckBase extends Machine {
         const z = this.dumpZone[this.dumpNext++ % this.dumpZone.length];
         const p = new THREE.Vector3(z.x, this.ground(z.x, z.z), z.z); p.order = true; p.area = true; p.haul = true;
         if (z.cells) p.cells = z.cells;
+        p.pullOut = !!this.atHelper;   // loaded beside a digger: drives out forward first (plan)
         this.atHelper = null; this.helpTries = 0;
         this.orders.push(p);
         if (this.job) this.job.tries = (this.job.tries || 0) + 1;   // a load on its way (counted off when it lands)
@@ -123,7 +124,21 @@ export class TruckBase extends Machine {
     // (the lead-in point only from further off: a truck waiting in the foreman's line a few metres away drives straight in)
     const pos0 = this.root.position;
     if (spot.pre && !(this.job && this.job.side && Math.hypot(spot.x - pos0.x, spot.z - pos0.z) < 7)) this.steps.push({ k: 'drive', x: spot.pre[0], z: spot.pre[1], tol: 0.6 });
-    this.steps.push({ k: 'drive', x: spot.x, z: spot.z, tol: 0.4 });
+    // beside a digger the truck backs in, bed first under the arm, so it drives out forward when full (row 49: on site the
+    // truck swings past and reverses in; the route plans the swing, nav.js); a bucket machine's truck just drives up
+    if (spot.bed) this.steps.push(...this.approachRear(spot, spot.bed));
+    else this.steps.push({ k: 'drive', x: spot.x, z: spot.z, tol: 0.4 });
+  }
+  // backed in beside a digger and loaded: drive out forward a little before heading off (row 49, as on site), when the
+  // way ahead is clear; else the route to the tip plans its own way out
+  pullOut(d) {
+    return { k: 'call', fn() {
+      const [fx, fz] = this.fwd(), p = this.root.position;
+      for (const t of [0.8, 1.6, d]) if (this.collides(p.x + fx * t, p.z + fz * t, this.heading)) return;
+      const [x, z] = this.clampXZ(p.x + fx * d, p.z + fz * d, 0.5);
+      if (Math.hypot(x - p.x - fx * d, z - p.z - fz * d) > 0.2) return;   // the sandbox's edge ahead
+      this.steps.unshift({ k: 'drive', x, z, tol: 0.3, noRoute: true });
+    } };
   }
   findDigger() {
     // the friend on its team first, whatever it is doing right now
@@ -183,7 +198,11 @@ export class TruckBase extends Machine {
     // the middle) stays in reach
     const lat = back ? 3.0 : 3.2;
     const [x, z] = this.clampXZ(E.x + sx * lat, E.z + sz * lat, 0.5);
-    return { x, z, pre: this.clampXZ(x - dx * 3.5, z - dz * 3.5, 0.5) };
+    // beside an excavator (x, z) is where the bed goes: the truck backs it in there (bed: how far the bed sits behind the
+    // truck's middle). A backhoe walks on along its trench between loads: its truck keeps the drive-up spot (it comes in
+    // backing already, and a bed backed in beside the trench ahead is in the backhoe's way)
+    if (back) return { x, z, pre: this.clampXZ(x - dx * 3.5, z - dz * 3.5, 0.5) };
+    return { x, z, bed: Math.max(0.3, -this.spec.bed[2]), pre: this.clampXZ(x - dx * 3.5, z - dz * 3.5, 0.5) };
   }
   planArea(poly) {
     const spots = gridInside(poly, 2.2, 6);
@@ -204,7 +223,9 @@ export class TruckBase extends Machine {
     if (h.kind === 'backhoe') {
       // its arm swings from a pivot behind the cab and tips no further than this (else the sand goes on the ground)
       const px = e.x - Math.sin(h.heading) * 1.62, pz = e.z - Math.cos(h.heading) * 1.62;
-      return Math.hypot(b.x - px, b.z - pz) < 4.3;
+      // (3.4: the bucket tips 3 m out at most; a bed further off, after the backhoe stepped on along its trench, got its
+      // load dropped short, back into the trench, so the truck pulls up again)
+      return Math.hypot(b.x - px, b.z - pz) < 3.4;
     }
     // an excavator tips into a bed under 4.5 m from its swing (any further and the sand lands beside the truck)
     return Math.hypot(b.x - e.x, b.z - e.z) < (BUCKETERS.includes(h.kind) ? 12 : 4.3);

@@ -1,12 +1,23 @@
 // The light over the sandbox: bright day, then a slow golden hour, then dusk.
 // There is no clock on screen. The only sign that play time is ending is the sky warming up.
+// Row 55: the day's light follows the season (season.js, picked once at load): summer is the light it always was; a
+// winter day is a low, pale sun in a cool sky with the snow throwing light back up; autumn is a warm, lower sun;
+// spring a fresh, bright one. Only the daytime light changes: every season ends in the same golden hour and dusk.
 import * as THREE from 'three';
+import { season } from './season.js';
 
+const DAY = {
+  summer: { sun: '#fff3df', sunI: 2.2, elev: 55, sky: '#dfeeff', ground: '#c9b48a', hemiI: 1.4, bg: '#bfe3f5', tint: '#ffffff' },
+  spring: { sun: '#fff8e8', sunI: 2.15, elev: 50, sky: '#e2f2ff', ground: '#b9c08a', hemiI: 1.42, bg: '#c4e8f7', tint: '#fbfff8' },
+  autumn: { sun: '#ffe2b8', sunI: 2.05, elev: 40, sky: '#eee4d4', ground: '#bf9a6a', hemiI: 1.35, bg: '#cde0ea', tint: '#fff6ea' },
+  winter: { sun: '#f3f6ff', sunI: 1.9, elev: 30, sky: '#e8f0fb', ground: '#e6edf5', hemiI: 1.6, bg: '#d6e6f2', tint: '#f4f8ff' },
+};
 const KEYS = {
-  day:    { sun: '#fff3df', sunI: 2.2, elev: 55, sky: '#dfeeff', ground: '#c9b48a', hemiI: 1.4, bg: '#bfe3f5', tint: '#ffffff' },
+  day:    DAY[season.now] || DAY.summer,
   golden: { sun: '#ffc46b', sunI: 2.0, elev: 25, sky: '#ffd9a8', ground: '#b08060', hemiI: 1.1, bg: '#f6c98f', tint: '#fff0d8' },
   dusk:   { sun: '#ff7a4a', sunI: 0.6, elev: 6,  sky: '#5a5f9a', ground: '#3a2f3a', hemiI: 0.9, bg: '#4a4f7e', tint: '#b9b2d8' },
 };
+if (season.now === 'winter') KEYS.golden.elev = 18;   // the winter sun is already low: its golden hour sits lower still
 for (const k of Object.values(KEYS)) for (const f of ['sun', 'sky', 'ground', 'bg', 'tint']) k[f] = new THREE.Color(k[f]);
 
 const WARM = 120;     // seconds of golden light before the end

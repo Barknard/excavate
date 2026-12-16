@@ -141,6 +141,7 @@ export class DumpTruck extends TruckBase {
     }
     const p = new THREE.Vector3(z.x, this.ground(z.x, z.z), z.z); p.order = true; p.area = true; p.haul = true;
     if (z.cells) p.cells = z.cells;
+    p.pullOut = !!this.atHelper;   // loaded beside a digger: drives out forward first (plan)
     this.orders.push(p);
     this.atHelper = null; this.helpTries = 0;
   }
@@ -303,6 +304,7 @@ export class DumpTruck extends TruckBase {
   // the grains themselves, each laying its sand where it lands (grains.js), so it grows as the stream runs.
   plan(o) {
     return [
+      ...(o.pullOut ? [this.pullOut(2.4)] : []),
       ...this.approachRear(o, 2.75),
       { k: 'anim', dur: 2.4, fn(k, dt) { this.tilt = ease(k) * 0.95; this.pour(dt); this.work = 0.8; return 0.85; } },
       { k: 'anim', dur: 8, fn(k, dt, s) { this.pour(dt); if (s.t > 1.2 && this.load <= 0) s.t = s.dur; this.work = 0.6; return 0.7; } },

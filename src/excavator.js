@@ -30,6 +30,7 @@ function loadKind(o, k, vol) {
 const L1 = 2.7;   // boom pin to pin
 const L2 = 1.7;   // stick pin to bucket pin
 const P0 = new THREE.Vector3(-0.1, 0.95, 0.85); // boom foot pin, in the upper body's frame
+const BOOM_MAX = 1.4;   // the boom's highest angle over level (rad, about 80 degrees)
 const UPPER_Y = 0.68;
 const TRACK_X = 0.95, TRACK_R = 0.3, TRACK_A = 1.28;
 const CAPACITY = 46; // bucket volume in sand-cell units (a big, satisfying scoop)
@@ -445,7 +446,7 @@ export class Excavator {
   }
 
   // ======================= helpers =======================
-  ground(x, z) { return this.sand.inside(x, z) ? this.sand.heightAt(x, z) : 0; }
+  ground(x, z) { return this.sand.heightAt(x, z); }   // (out in the preserve too: the hills there, not y 0)
 
   restPose() {
     // bucket resting on the sand in front of the tracks
@@ -472,7 +473,9 @@ export class Excavator {
     D = Math.hypot(tz, ty);
     const base = Math.atan2(ty, tz);
     const c = Math.min(1, Math.max(-1, (L1 * L1 + D * D - L2 * L2) / (2 * L1 * D)));
-    const a1 = base + Math.acos(c);
+    // the boom stops short of upright (row 66: raised further it leans back into the cab); a pose that would need more
+    // holds the boom there and points the stick at it, so the bucket comes out a little further
+    const a1 = Math.min(base + Math.acos(c), BOOM_MAX);
     const ex = L1 * Math.cos(a1), ey = L1 * Math.sin(a1);
     const s = Math.atan2(ty - ey, tz - ex);
     return [a1, s];
@@ -524,7 +527,7 @@ export class Excavator {
       let lift = 0;
       if (sand) for (const q of [TEETH, CUTTER, BUCKET_BACK]) {
         const w = this.pointOnBucket(q);
-        const g = this.sand.inside(w.x, w.z) ? this.ground(w.x, w.z) : 0;
+        const g = this.ground(w.x, w.z);
         lift = Math.max(lift, g + 0.06 - w.y);
       }
       // nor into its own tracks (row 66: a curled bucket dragged in close came into the front of the tracks)
@@ -664,7 +667,7 @@ export class Excavator {
   }
 
   clampInside(world) {
-    const p = world.clone();
+    const p = world.clone ? world.clone() : new THREE.Vector3(world.x, world.y || 0, world.z);   // the foreman sends a plain {x, y, z}
     const m = 0.3, s = (this.sand.bound ?? this.sand.size / 2) - m;
     p.x = Math.max(-s, Math.min(s, p.x)); p.z = Math.max(-s, Math.min(s, p.z));
     return p;

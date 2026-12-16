@@ -20,6 +20,15 @@ import * as THREE from 'three';
 import { toon, OUTLINE_COLOR } from './toon.js';
 import { B, G, hash2 } from './biomes.js';
 import { CHUNK, NCX, NCZ, MAP_X0, MAP_Z0, MAP_X1, MAP_Z1, YARD, WATER } from './chunks.js';
+import { season } from './season.js';
+
+// Row 55: the plants follow the season, picked once at load (season.js; summer is the look they always had). Winter:
+// the leafy trees stand bare with snow along their branches, the pines on snowy ground carry snow, the bushes are
+// snow-capped and there are no flowers on the snow (the jungle, the desert and the beach have no winter: chunks.js
+// lays no snow there, and their plants stay as they are). Autumn: the leafy trees turn gold, orange and red, the bushes
+// rust, the flowers thin out. Spring: fresh green with blossom, and many more flowers in the meadow.
+const SEASON = season.now;
+const SNOW = 0xf3f7fb;   // the snow skin's colour (materials.js)
 
 const TAU = Math.PI * 2;
 const SMALL_SPAN = 64;     // zoomed out wider than this, the small kinds hide
@@ -121,6 +130,22 @@ export class Kit {
 }
 
 const BARK = 0x7a4e2c, BARK2 = 0x6b4a2e;
+// row 55: the leafy trees' and the bushes' three greens by season
+const LEAF = { summer: [0x5aa845, 0x6bbb52, 0x4f9a3e], spring: [0x6cbc52, 0x86cf66, 0x5fae48], autumn: [0xe58a2e, 0xd2582c, 0xe8b23c] };
+const BUSH = { summer: [0x4f9a42, 0x5fae4c, 0x478c3b], spring: [0x5fae4c, 0x76c25c, 0x52a044], autumn: [0xb8662e, 0xcf7f36, 0xa5552a], winter: [0x4a7444, 0x557f4c, 0x41683c] };
+// a bare winter crown: the trunk carries on up and forks into branches, each with a line of snow on top
+function bareCrown(k) {
+  k.add(cyl(0.07, 0.12, 1.0), BARK, 0, 1.85, 0);
+  for (let i = 0; i < 6; i++) {
+    const a = i * 2.2 + 0.4, up = 0.5 + (i % 3) * 0.18, L = 0.85 - (i % 3) * 0.14, y = 1.3 + (i % 3) * 0.3;
+    const tilt = Math.PI / 2 - up, d = [Math.cos(a) * Math.sin(tilt), Math.cos(tilt), Math.sin(a) * Math.sin(tilt)];
+    const br = cyl(0.03, 0.06, L, 5).rotateZ(-tilt).rotateY(-a);
+    k.add(br, BARK, d[0] * L / 2, y + d[1] * L / 2, d[2] * L / 2);
+    const sn = cyl(0.04, 0.05, L * 0.7, 5).rotateZ(-tilt).rotateY(-a);
+    k.add(sn, SNOW, d[0] * L * 0.55, y + d[1] * L * 0.55 + 0.05, d[2] * L * 0.55, { ol: false });
+  }
+  k.add(ball(0.11, 6, 3), SNOW, 0, 2.36, 0, { s: [1, 0.5, 1], ol: false });
+}
 function pineModel(k, snow) {
   k.add(cyl(0.12, 0.17, 0.9), BARK, 0, 0.45, 0);
   const tiers = [[1.0, 1.3, 1.25], [0.78, 1.1, 1.95], [0.55, 0.95, 2.55]];
@@ -143,11 +168,21 @@ const KINDS = {
   leafy: {
     model(k) {
       k.add(cyl(0.13, 0.19, 1.4), BARK, 0, 0.7, 0);
-      k.add(ball(0.85), 0x5aa845, 0, 1.85, 0);
-      k.add(ball(0.6), 0x6bbb52, 0.48, 1.6, 0.22);
-      k.add(ball(0.55), 0x4f9a3e, -0.42, 1.7, -0.25);
+      if (SEASON === 'winter') { bareCrown(k); return; }
+      const [a, b, c] = LEAF[SEASON] || LEAF.summer;
+      k.add(ball(0.85), a, 0, 1.85, 0);
+      k.add(ball(0.6), b, 0.48, 1.6, 0.22);
+      k.add(ball(0.55), c, -0.42, 1.7, -0.25);
+      if (SEASON === 'spring') for (let i = 0; i < 12; i++) {   // blossom
+        const t = i * 2.4, v = Math.cos(i * 0.9) * 0.75, r = Math.sqrt(1 - v * v) * 0.86;
+        k.add(ball(0.08, 5, 3), i % 3 ? 0xffb3cf : 0xfff4f8, Math.cos(t) * r, 1.85 + v * 0.86, Math.sin(t) * r, { ol: false });
+      }
     }, thick: 0.045,
-    far(k) { k.add(cyl(0.15, 0.18, 1.4, 4), BARK, 0, 0.7, 0); k.add(ball(0.95, 5, 3), 0x5aa845, 0, 1.85, 0); },
+    far(k) {
+      k.add(cyl(0.15, 0.18, 1.4, 4), BARK, 0, 0.7, 0);
+      if (SEASON === 'winter') { k.add(cyl(0.05, 0.12, 1.1, 4), BARK, 0, 1.9, 0); k.add(cone(0.7, 0.9, 5), 0x8a6a4c, 0, 2.1, 0, { s: [1, 1, 1] }); return; }
+      k.add(ball(0.95, 5, 3), (LEAF[SEASON] || LEAF.summer)[0], 0, 1.85, 0);
+    },
   },
   bigtree: {
     model(k) {
@@ -195,9 +230,15 @@ const KINDS = {
   },
   bush: {
     model(k) {
-      k.add(ball(0.42), 0x4f9a42, 0, 0.3, 0, { s: [1, 0.8, 1] });
-      k.add(ball(0.32), 0x5fae4c, 0.36, 0.22, 0.12, { s: [1, 0.8, 1] });
-      k.add(ball(0.3), 0x478c3b, -0.3, 0.22, -0.16, { s: [1, 0.8, 1] });
+      const [a, b, c] = BUSH[SEASON] || BUSH.summer;
+      k.add(ball(0.42), a, 0, 0.3, 0, { s: [1, 0.8, 1] });
+      k.add(ball(0.32), b, 0.36, 0.22, 0.12, { s: [1, 0.8, 1] });
+      k.add(ball(0.3), c, -0.3, 0.22, -0.16, { s: [1, 0.8, 1] });
+      if (SEASON === 'winter') {   // snow on top of each ball
+        k.add(ball(0.36, 6, 3), SNOW, 0, 0.5, 0, { s: [1, 0.4, 1], ol: false });
+        k.add(ball(0.27, 6, 3), SNOW, 0.36, 0.36, 0.12, { s: [1, 0.4, 1], ol: false });
+        k.add(ball(0.25, 6, 3), SNOW, -0.3, 0.35, -0.16, { s: [1, 0.4, 1], ol: false });
+      }
     }, thick: 0.03, small: true,
   },
   reeds: {
@@ -242,6 +283,7 @@ GROW[B.CANYON] = [['boulder', 0.07], ['pebbles', 0.04], ['cactus', 0.012]];
 GROW[B.DESERT] = [['cactus', 0.04], ['pebbles', 0.012], ['boulder', 0.008]];
 GROW[B.BEACH] = [['palm', 0.09], ['pebbles', 0.01]];
 GROW[B.SWAMP] = [['reeds', 0.22], ['bush', 0.05], ['leafy', 0.03]];
+if (SEASON === 'spring') { GROW[B.MEADOW][0][1] = 0.17; GROW[B.FOREST][3][1] = 0.03; }
 const TALL = new Set(['pine', 'snowpine', 'leafy', 'bigtree', 'palm']);
 const ROCKY = new Set(['boulder', 'pebbles']);
 // a boulder's colour by area: grey on the mountain, red in the canyon, sandy in the desert
@@ -300,6 +342,12 @@ export class Flora {
       if (pick === 'snowpine' && g === G.SNOW && hash2(gx * 3.1, gz * 1.3, seed + 313) < 0.6) continue;
       if (pick === 'palm' && g !== G.SAND) continue;
       if (pick === 'reeds' && g === G.SNOW) continue;
+      // row 55: the season's changes (summer leaves all as it was)
+      if (SEASON === 'winter') {
+        if (g === G.SNOW && (pick === 'flowers' || pick === 'reeds')) continue;            // nothing blooms in the snow
+        if (pick === 'pine' && g === G.SNOW) pick = 'snowpine';                             // snow on the pines
+        if (pick === 'leafy' && q === B.JUNGLE) pick = 'bigtree';                           // the jungle has no winter
+      } else if (SEASON === 'autumn' && pick === 'flowers' && hash2(gx * 1.7, gz * 2.3, seed + 315) < 0.65) continue;
       if (!pick) continue;
       const h4 = hash2(gx * 2.3, gz * 6.1, seed + 309);
       let s = TALL.has(pick) ? 0.78 + h4 * 0.5 : 0.75 + h4 * 0.6;
@@ -308,6 +356,8 @@ export class Flora {
       const tint = ROCKY.has(pick) ? ROCK_TINT[q] : null;
       if (tint) { c[0] = tint[0]; c[1] = tint[1]; c[2] = tint[2]; }
       const v = 0.92 + hash2(gx, gz, seed + 311) * 0.14;   // a little difference between neighbours
+      // row 55 autumn: each leafy tree turns its own way, some redder, some more golden
+      if (SEASON === 'autumn' && pick === 'leafy') { const t = hash2(gx * 4.1, gz * 1.9, seed + 317); if (t < 0.33) { c[1] = 0.78; c[2] = 0.8; } else if (t > 0.66) { c[0] = 1.02; c[1] = 1.12; c[2] = 0.9; } }
       lists[pick].push({ x, z, y: st.heightAt(x, z), s, yaw: h4 * TAU * 7, c: [c[0] * v, c[1] * v, c[2] * (0.94 + (v - 0.92))] });
     }
     return lists;

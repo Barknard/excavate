@@ -68,15 +68,16 @@ export class Bulldozer extends Machine {
     b.addT(box(0.9, 0.13, 0.02), m.hazard, 0, 0.88, -1.39);
     for (const sx of [-1, 1]) b.add(box(0.12, 0.08, 0.03), LR, sx * 0.38, 1.04, -1.39, 0, 0, 0, false);
     tailLamps(b, root, 0.38, 1.04, -1.405, 0.12, 0.08, 'in');                       // brake and reverse lights (lights.js)
-    // rear ripper: brackets, arms, beam and three shanks
+    // rear ripper: brackets, arms, beam and three shanks, carried raised (tips clear of the ground: it only rips when
+    // lowered, and this one never is)
     for (const sx of [-1, 1]) {
       b.add(box(0.12, 0.32, 0.26), DK, sx * 0.35, 0.55, -1.3);
       b.add(box(0.1, 0.1, 0.55), Y, sx * 0.35, 0.47, -1.55, 0.45, 0, 0);
     }
     b.add(rbox(0.95, 0.16, 0.18, 0.04), Y, 0, 0.36, -1.8);
     for (const x of [-0.35, 0, 0.35]) {
-      b.add(box(0.08, 0.5, 0.12), DK, x, 0.16, -1.84, -0.15, 0, 0);
-      b.add(cyl(0.05, 0.14, 6, 0.012).rotateX(-2.4), ST, x, -0.08, -1.8);
+      b.add(box(0.08, 0.5, 0.12), DK, x, 0.44, -1.84, -0.15, 0, 0);
+      b.add(cyl(0.05, 0.14, 6, 0.012).rotateX(-2.4), ST, x, 0.2, -1.8);
     }
     FD.dozerBody(b);
     b.build(root);

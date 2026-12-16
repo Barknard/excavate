@@ -36,6 +36,7 @@ export class StopSign {
       e.preventDefault(); e.stopPropagation();
       if (!this.machine) return;
       b.classList.add('pressed'); setTimeout(() => b.classList.remove('pressed'), 160);
+      this.machine.stoppedAt = performance.now();   // input.js: the patches it had waiting are forgotten
       this.onStop(this.machine);
     };
     b.addEventListener('pointerdown', press);
