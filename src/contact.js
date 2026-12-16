@@ -126,6 +126,49 @@ function place(F, x, z, h, out, from = 0, n = F.length) {
   return k;
 }
 
+// Fresh pour (row 48, Eddie: "fresh pour is no-drive for every machine until it sets"): each cell of wet cement the
+// pump lays is a no-drive spot for SET_S seconds. All of them together are one fixed pseudo prop (kind 'pour') in the
+// props list below, so driving (blocked), route planning (obstacleDiscs) and spot picking go round it like a boulder.
+//   freshPour(fleet, x, z)  a cell of fresh pour at (x, z) (its middle); poured again: the clock starts again
+//   freshAt(fleet, x, z)    true while (x, z) is on a cell that has not set yet
+export const SET_S = 45, POUR_R = 0.36;
+const nowS = () => (globalThis.performance ? performance.now() : Date.now()) / 1000;
+const pourKey = (x, z) => ((Math.round(x / 0.5) + 4096) << 13) | (Math.round(z / 0.5) + 4096);
+export function freshPour(fleet, x, z) {
+  if (!fleet) return;
+  const F = fleet._fresh || (fleet._fresh = { cells: new Map(), dirty: true, next: Infinity, ob: null });
+  F.cells.set(pourKey(x, z), { x, z, t: nowS() + SET_S });
+  F.dirty = true;
+}
+export function freshAt(fleet, x, z) {
+  const F = fleet && fleet._fresh, c = F && F.cells.get(pourKey(x, z));
+  return !!c && c.t > nowS();
+}
+function freshProp(fleet) {
+  const F = fleet._fresh;
+  if (!F || !F.cells.size) return null;
+  const t = nowS();
+  if (t >= F.next) F.dirty = true;
+  if (F.dirty) {
+    F.dirty = false; F.next = Infinity;
+    const o = F.ob || (F.ob = { prop: true, fixed: true, kind: 'pour', root: { position: { x: 0, z: 0 } }, heading: 0, radius: POUR_R, w: [] });
+    let k = 0, sx = 0, sz = 0;
+    for (const [key, c] of F.cells) {
+      if (c.t <= t) { F.cells.delete(key); continue; }
+      F.next = Math.min(F.next, c.t);
+      o.w[k++] = c.x; o.w[k++] = c.z; o.w[k++] = POUR_R; sx += c.x; sz += c.z;
+    }
+    o.w.length = k;
+    const n = k / 3;
+    if (!n) return null;
+    o.root.position.x = sx / n; o.root.position.z = sz / n;
+    let ext = 0;
+    for (let j = 0; j < k; j += 3) ext = Math.max(ext, Math.hypot(o.w[j] - o.root.position.x, o.w[j + 1] - o.root.position.z) + POUR_R);
+    o.ext = Math.max(1, ext);
+  }
+  return F.cells.size ? F.ob : null;
+}
+
 // the fixed things lying out on the sand, once a frame: pseudo machines { root.position, radius, heading, prop }
 let propF = -1;
 const propList = [];
@@ -136,6 +179,8 @@ function props(fleet) {
   let ex = fleet._props;
   if (ex === undefined) { const cr = fleet.find((m) => m.kind === 'crane'); ex = cr ? cr.props : undefined; if (ex) fleet._props = ex; }
   if (fleet.obstacles) fleet.obstacles(propList);   // the Nature Preserve: standing trees and boulders near the machines
+  const fp = freshProp(fleet);
+  if (fp) propList.push(fp);
   if (!ex || !ex.toys) return propList;
   for (const t of ex.toys) {
     const P = t.discs || PROPS[t.k];   // a prop may carry its own discs (the preserve's boulders come in many sizes)

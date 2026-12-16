@@ -1,5 +1,5 @@
 // The cement mixer's pour picker: what its drum pours, as big picture buttons on the job ring (jobring.js) round the
-// picked mixer. Each picture is the mixer's grey chute pouring onto a heap of that stuff, so no words are needed:
+// picked mixer. Each picture is the mixer's pump boom pouring from its hose onto a heap of that stuff, so no words are needed:
 //   cement  the drum's own wet mix (the default, what it always poured)
 //   sand, soil (with a sprout), gravel (pebbles), clay (a smooth orange heap), rock (chunky grey blocks): poured as
 //           that kind of ground, stacking on top of whatever is there (rock lies as a heap of coarse rubble)
@@ -20,11 +20,13 @@ export const POUR_COLORS = {
 
 const O = '#2a2118';
 const wrap = (body) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><g stroke="${O}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round">${body}</g></svg>`;
-// the drum's striped back end and the chute, tipped down toward the middle
-const CHUTE = `<path d="M-4 -2 L16 -2 Q20 9 10 15 L-4 13 Z" fill="#ee7a22"/><path d="M3 -2 Q8 6 2 13" fill="none" stroke="#f1efe8" stroke-width="3"/>
-  <path d="M8 13 L33 22 L30 29 L5 20 Z" fill="#9aa3ab"/><path d="M10 15.5 L31 23.5" stroke="#d7dde2" stroke-width="1.6"/><path d="M28 21 L33 22 L30 29 L26 28 Z" fill="#f2b705"/>`;
-// the stream from the chute's lip to the top of the heap: an outline under the colour
-const stream = (c, w = 6) => `<path d="M31 27 Q35 32 35 41" fill="none" stroke-width="${w + 3.4}"/><path d="M31 27 Q35 32 35 41" fill="none" stroke="${c}" stroke-width="${w}"/>`;
+// the pump's yellow boom reaching in from the top left with its knuckle up, and the black end hose hanging from its tip
+const CHUTE = `<path d="M-6 11 L14 2 L31 13" fill="none" stroke-width="9.4"/><path d="M-6 11 L14 2 L31 13" fill="none" stroke="#f2b705" stroke-width="5.4"/>
+  <path d="M-4 13.5 L12 6.4" stroke="#d99a00" stroke-width="1.6"/><path d="M16 6 L29 14.5" stroke="#d99a00" stroke-width="1.4"/>
+  <circle cx="14" cy="2.6" r="3" fill="#3a3e45" stroke-width="1.6"/><circle cx="31" cy="13" r="2.6" fill="#3a3e45" stroke-width="1.6"/>
+  <path d="M31 15 L31 25" stroke-width="5.2"/><path d="M31 15 L31 25" stroke="#3a3e45" stroke-width="2.6"/><rect x="28.6" y="24" width="4.8" height="3.4" rx="1" fill="#9aa3ab" stroke-width="1.4"/>`;
+// the stream from the hose's mouth to the top of the heap: an outline under the colour
+const stream = (c, w = 6) => `<path d="M31 27 Q31.5 34 33 41" fill="none" stroke-width="${w + 3.4}"/><path d="M31 27 Q31.5 34 33 41" fill="none" stroke="${c}" stroke-width="${w}"/>`;
 const heap = (c, hi) => `<path d="M6 61 Q19 39 35 39 Q50 39 61 61 Z" fill="${c}"/><path d="M20 50 Q27 44 34 43" fill="none" stroke="${hi}" stroke-width="2.4"/>`;
 
 export const POUR_PICS = {
