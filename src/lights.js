@@ -6,7 +6,7 @@
 //   brake lights   red, on when it slows down or stops (and for a moment after it stops), a faint tail glow while it runs
 //   reverse lights white, on while it backs up; they light the ground behind it
 //   the top light  the rotating amber beacon (beacon.js), or, on the site manager's pickup, a full-width amber light bar
-//                  whose 6 sections strobe each on its own random beat (beacon.js LightBar)
+//                  whose 6 sections flash in a real bar's patterns, its light jumping side to side (beacon.js LightBar)
 // A machine's model only marks where its lamps sit (markers, kit.js): 'lamp0', 'lamp1'... (headlights), 'brake0'...,
 // 'rev0'..., and 'beaconAt' or 'lightBar'. A new machine gets all four kinds of light just by adding the markers;
 // VehicleLights finds them, adds the lenses and glows, and drives them. Speed, braking and backing up are read from the
@@ -20,8 +20,9 @@
 // sums per lit lamp per frame; on the GPU: a short loop per lit pixel over the slots in use (it stops at the first
 // empty one).
 //
-// Photosensitive rule: every change is smooth; the beacons turn at 0.8 a second and the light bar's sweep passes each
-// segment at most about once a second.
+// Photosensitive rule: the beacons turn at 0.8 a second and every change of their light is smooth; the light bar's
+// light on the scene flashes once a burst, at most about 2.5 bursts a second (beacon.js LightBar), only its small
+// lenses flash faster.
 //
 // API:
 //   addLamp({ obj, at, dir, color, power, kind, reach, cone: [edge, core] (degrees, omit: all round), spill, occ })
