@@ -22,6 +22,11 @@
 //   (spill and drop take one more, last argument: what catches the grains in the air, a truck's bed or a bucket,
 //    see grains.js; the grains' sand then goes into that load instead of onto the ground)
 //   fines(p, n, wet, mat)                           a few fine specks falling with a pour of real grains (for show)
+// Row 69: what the worked ground adds by itself, by kind and wetness (worked(p, n, mat); spray and pour call it):
+//   dry sand, soil, clay and red rock: a puff of dust in their own colour; damp ground: no dust (it holds together);
+//   soupy sand, mud and slick clay: wet clods thrown up; snow: a white powder puff; gravel: extra stones and a little
+//   grit; rock: grey chips and rock dust; grass: torn green bits and dark soil; standing water: a splash and a ring.
+//   woodChips(p, n, s): pale chips and sawdust where a tree is cut or pushed over (fell.js).
 // Kinds of ground: spray, trickle, pour, spill and drop read p.mat (optional, an index into GROUND in sim.js) for
 // what the sand is made of; it tints the grains and specks and is laid down where real sand lands. Without it
 // they take the look of the ground under p.
@@ -29,6 +34,7 @@ import * as THREE from 'three';
 import { softDotTexture } from './toon.js';
 import { Grains } from './grains.js';
 import { WaterFx } from './waterfx.js';
+import { feelOf } from './materials.js';
 
 const MAX = 1400;
 // kinds
@@ -41,6 +47,12 @@ const C_FINE = [C_SAND, [0.55, 0.4, 0.28], [0.68, 0.66, 0.62], [0.82, 0.55, 0.37
 const C_FINE_WET = [C_SAND_WET, [0.4, 0.28, 0.19], [0.52, 0.5, 0.47], [0.6, 0.38, 0.24], [0.8, 0.84, 0.9], [0.3, 0.22, 0.15], [0.44, 0.44, 0.46], [0.55, 0.3, 0.2], [0.34, 0.42, 0.22]];
 const C_DUST = [0.9, 0.82, 0.66], C_DUST_LIGHT = [0.97, 0.92, 0.8];
 const C_SMOKE_LIGHT = [0.84, 0.83, 0.82];
+// dust per kind of ground: the plain dust mixed halfway to the kind's own speck colour (row 69)
+const C_DUSTK = C_FINE.map((c) => c.map((v, q) => (C_DUST[q] + v) * 0.5));
+const C_DUSTK_LIGHT = C_FINE.map((c) => c.map((v, q) => (C_DUST_LIGHT[q] * 2 + v) / 3));
+const C_SNOW = [0.97, 0.98, 1.0], C_WOOD = [0.86, 0.72, 0.5], C_BARK = [0.45, 0.33, 0.22], C_SAWDUST = [0.93, 0.85, 0.68];
+const C_TURF = [0.38, 0.55, 0.24];
+const SAND_K = 0, SOIL_K = 1, GRAVEL_K = 2, CLAY_K = 3, SNOW_K = 4, MUD_K = 5, ROCK_K = 6, RED_K = 7, GRASS_K = 8;
 const C_WATER = [0.62, 0.86, 0.95], C_WATER_LIGHT = [0.8, 0.94, 1.0], C_MIST = [0.9, 0.97, 1.0];
 // a gentle breeze toward the right of the screen, slowly breathing in strength
 const WIND_X = 0.17, WIND_Z = -0.11;
@@ -90,6 +102,7 @@ export class Particles {
     this.peak = new Float32Array(MAX);      // full opacity for this particle
     this.spin = new Float32Array(MAX);
     this.tmp = [0, 0, 0];
+    this._feel = {};
     this.next = 0;            // no free slot below this one
     this.hi = -1;             // the highest slot in use
     this.alive = 0;
@@ -176,7 +189,8 @@ export class Particles {
 
   rnd(a) { return (Math.random() - 0.5) * a; }
 
-  ground(x, z) { return this.sand.inside(x, z) ? this.sand.surfaceAt(x, z) : 0; }
+  // the ground or water as drawn (row 67); 0 outside the sandbox (the preserve has its far ground there)
+  ground(x, z) { const s = this.sand; return s.far || s.inside(x, z) ? s.drawnAt(x, z, true) : 0; }
 
   // sand flicked up by teeth or a blade: mostly big chunky grains, with a few fine specks between them
   // the kind of ground for p: mat if given, else p.mat, else -1 (unknown: the look of the ground under p)
@@ -188,6 +202,7 @@ export class Particles {
     this.grains.chips(p.x, p.y + 0.05, p.z, Math.max(1, Math.round(n * 0.7)), 0.2, 1.7, g);
     const fine = Math.round(n * 0.35);
     for (let k = 0; k < fine; k++) this.spawn(GRAIN, p.x, p.y + 0.05, p.z, this.rnd(1.6), 1 + Math.random() * 1.4, this.rnd(1.6), 0.1 + Math.random() * 0.06, 1.2, c, 0, 1, 0.05);
+    this.worked(p, n, g);
   }
   trickle(p, n, mat) {
     const g = this.kindOf(p, mat);
@@ -201,7 +216,10 @@ export class Particles {
     this.grains.drop(p.x, p.y, p.z, 0, wet, Math.max(1, Math.round(n * 0.6)), 0.5, g);
     const fine = Math.round(n * 0.4);
     for (let k = 0; k < fine; k++) this.spawn(GRAIN, p.x + this.rnd(0.5), p.y + this.rnd(0.15), p.z + this.rnd(0.5), this.rnd(0.3), -0.5 - Math.random(), this.rnd(0.3), 0.11 + Math.random() * 0.07, 2, c, 0, 1, 0.05);
-    if (Math.random() < 0.4 && wet < 0.6 && g !== 2) this.dust({ x: p.x, y: groundY + 0.1, z: p.z }, 1);   // gravel makes no dust
+    // dust where a dry load lands, in the load's own colour (gravel makes none, a wet load none, snow a white puff)
+    const gk = g < 0 ? this.sand.materialAt(p.x, p.z) : g;
+    if (gk === SNOW_K) { if (Math.random() < 0.5) this.powder({ x: p.x, y: groundY + 0.05, z: p.z }, 1); }
+    else if (Math.random() < 0.4 && wet < 0.6 && gk !== GRAVEL_K && gk !== MUD_K) this.dust({ x: p.x, y: groundY + 0.1, z: p.z }, 1, gk);
   }
   // real sand thrown as grains: the caller has already taken vol out of the world, and it lands where the grains do
   spill(p, vol, moist, n, speed = 2, up = 3, dirx = 0, dirz = 0, mat, to = null) { this.grains.fling(p.x, p.y, p.z, vol, moist, n, speed, up, dirx, dirz, this.kindOf(p, mat), to); }
@@ -212,12 +230,72 @@ export class Particles {
   }
 
   // Layered billows: a wide faint base puff that hugs the ground, and often a brighter one that rises over it.
-  dust(p, n) {
+  // g (optional): the kind of ground it rises from, which tints it (row 69)
+  dust(p, n, g = -1) {
+    const c0 = g >= 0 && g < C_DUSTK.length ? C_DUSTK[g] : C_DUST, c1 = g >= 0 && g < C_DUSTK.length ? C_DUSTK_LIGHT[g] : C_DUST_LIGHT;
     for (let k = 0; k < n; k++) {
       const x = p.x + this.rnd(0.3), y = p.y + 0.05, z = p.z + this.rnd(0.3);
-      this.spawn(DUST, x, y, z, this.rnd(0.5), 0.1 + Math.random() * 0.12, this.rnd(0.5), 0.3 + Math.random() * 0.12, 2.0 + Math.random() * 0.6, C_DUST, 0.4, 0.24, 0.05);
-      if (Math.random() < 0.55) this.spawn(DUST, x + this.rnd(0.18), y + 0.1, z + this.rnd(0.18), this.rnd(0.35), 0.28 + Math.random() * 0.2, this.rnd(0.35), 0.18 + Math.random() * 0.08, 1.5 + Math.random() * 0.5, C_DUST_LIGHT, 0.34, 0.3, 0.04);
+      this.spawn(DUST, x, y, z, this.rnd(0.5), 0.1 + Math.random() * 0.12, this.rnd(0.5), 0.3 + Math.random() * 0.12, 2.0 + Math.random() * 0.6, c0, 0.4, 0.24, 0.05);
+      if (Math.random() < 0.55) this.spawn(DUST, x + this.rnd(0.18), y + 0.1, z + this.rnd(0.18), this.rnd(0.35), 0.28 + Math.random() * 0.2, this.rnd(0.35), 0.18 + Math.random() * 0.08, 1.5 + Math.random() * 0.5, c1, 0.34, 0.3, 0.04);
     }
+  }
+  // snow kicked up: a bright powder puff that bursts out low and settles quickly
+  powder(p, n) {
+    for (let k = 0; k < n; k++) {
+      const a = Math.random() * 6.283, sp = 0.3 + Math.random() * 0.4;
+      this.spawn(DUST, p.x + this.rnd(0.2), p.y + 0.06, p.z + this.rnd(0.2), Math.cos(a) * sp, 0.25 + Math.random() * 0.25, Math.sin(a) * sp, 0.22 + Math.random() * 0.1, 0.9 + Math.random() * 0.4, C_SNOW, 0.45, 0.5, 0.02);
+    }
+  }
+
+  // Row 69: what the ground being worked at p adds by itself (see the top). n: how hard it is worked (a spray's n);
+  // g: the kind being worked, or -1 for the ground under p. Its wetness is the ground's there (or soaked under water).
+  worked(p, n, g = -1) {
+    const s = this.sand;
+    if (!s.inside(p.x, p.z)) return;
+    if (g < 0) g = s.materialAt(p.x, p.z);
+    const water = s.sample(s.w, p.x, p.z), y = p.y === undefined ? this.ground(p.x, p.z) : p.y;
+    const f = feelOf(g, water > 0.02 ? 1 : s.sample(s.m, p.x, p.z), undefined, this._feel), st = f.state;
+    const q = Math.max(1, Math.round(n * 0.35));
+    if (water > 0.03) {   // working in standing water: it splashes, whatever is under it
+      this.splash({ x: p.x, y: s.heightAt(p.x, p.z) + water, z: p.z }, Math.min(8, 2 + q));
+      if (this.waterfx) this.waterfx.ring(p.x, p.z, 0.08);
+    }
+    if (g === SNOW_K) { this.powder({ x: p.x, y, z: p.z }, Math.min(3, q)); return; }
+    if (g === GRAVEL_K) {
+      this.grains.chips(p.x, y + 0.05, p.z, Math.min(4, q), 0.2, 1.4, GRAVEL_K);
+      if (st === 'dry' && Math.random() < 0.25) this.dust({ x: p.x, y, z: p.z }, 1, GRAVEL_K);
+      return;
+    }
+    if (g === ROCK_K || g === RED_K) {
+      const c = C_FINE[g];
+      for (let k = 0; k < Math.min(5, q + 1); k++) this.spawn(GRAIN, p.x, y + 0.05, p.z, this.rnd(2.2), 1.4 + Math.random() * 1.4, this.rnd(2.2), 0.06 + Math.random() * 0.04, 1.2, c, 0, 1, 0.08);
+      if (st !== 'flooded' && water <= 0.03) this.dust({ x: p.x, y, z: p.z }, 1, g);
+      return;
+    }
+    if (g === GRASS_K) {   // torn turf: green bits that flutter down slowly, and dark soil under them
+      for (let k = 0; k < Math.min(5, q + 1); k++) this.spawn(GRAIN, p.x + this.rnd(0.3), y + 0.08, p.z + this.rnd(0.3), this.rnd(1), 1 + Math.random(), this.rnd(1), 0.07 + Math.random() * 0.04, 1.4, C_TURF, 0, 1, 0.08);
+      this.grains.chips(p.x, y + 0.05, p.z, Math.min(2, q), 0.5, 1.2, SOIL_K);
+      return;
+    }
+    if (g === MUD_K || st === 'soupy' || st === 'mud' || st === 'slick') {   // wet clods, thrown up heavy, no dust
+      const c = C_FINE_WET[g] || C_SAND_WET;
+      for (let k = 0; k < Math.min(5, q + 1); k++) this.spawn(GRAIN, p.x + this.rnd(0.2), y + 0.06, p.z + this.rnd(0.2), this.rnd(1.3), 1.3 + Math.random() * 1.1, this.rnd(1.3), 0.13 + Math.random() * 0.06, 1.4, c, 0, 1, 0.04);
+      return;
+    }
+    // dry ground of a dusty kind gives a puff in its own colour; damp ground holds together and gives none
+    if (st === 'dry') {
+      const odds = g === SAND_K ? 0.45 : g === SOIL_K ? 0.6 : g === CLAY_K ? 0.35 : 0.5;
+      if (Math.random() < odds * Math.min(1.5, n / 4)) this.dust({ x: p.x, y, z: p.z }, 1, g);
+    }
+  }
+
+  // a tree cut or pushed over at (p.x, p.z): pale wood chips and bark flicked out, and a puff of sawdust (row 69)
+  woodChips(p, n, sc = 1) {
+    for (let k = 0; k < n; k++) {
+      const a = Math.random() * 6.283, sp = (0.8 + Math.random() * 1.2) * Math.min(1.4, sc);
+      this.spawn(GRAIN, p.x + Math.cos(a) * 0.15 * sc, p.y, p.z + Math.sin(a) * 0.15 * sc, Math.cos(a) * sp, 1.2 + Math.random() * 1.2, Math.sin(a) * sp, 0.06 + Math.random() * 0.05, 1.3, k % 3 ? C_WOOD : C_BARK, 0, 1, 0.06);
+    }
+    this.spawn(DUST, p.x, p.y, p.z, this.rnd(0.3), 0.15, this.rnd(0.3), 0.22 * sc, 1.4, C_SAWDUST, 0.3, 0.32, 0.04);
   }
 
   // size ~0.12 is idling, ~0.35 is a hard push: the harder it works the darker and bigger the plume.
@@ -319,6 +397,9 @@ export class Particles {
         if (P[i3 + 1] < g) this.land(i, k, x, g, z);
       } else if (k === SETTLE) {
         this.alpha[i] = this.peak[i] * t;
+        // sand poured or pushed over it while it fades: it stays on top (row 67)
+        const g = this.ground(P[i3], P[i3 + 2]) + 0.01;
+        if (P[i3 + 1] < g) P[i3 + 1] = g;
         this.size[i] *= 1 - dt * 1.5;
       } else {
         // billows: drag, a slow rise, eased growth, and the breeze carrying them more as they age

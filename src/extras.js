@@ -16,6 +16,7 @@
 //   serialize() / load(saved)   rain.level (0..1, for tests)
 import * as THREE from 'three';
 import { toon, PartBuilder } from './toon.js';
+import { rubble } from './fell.js';   // row 61: a cracked rock's lost stone lies as gravel
 
 const AZ = Math.PI / 4;                                  // the camera's direction (as in main.js)
 const TO_CAM = [Math.sin(AZ), Math.cos(AZ)];             // on the ground, toward the viewer
@@ -122,6 +123,18 @@ function rockGeo(r, sy, sz, seed) {
   g.translate(0, -minY - 0.02, 0);
   return g;
 }
+// Row 61 follow-up: how much stone each sandbox rock holds (world units cubed), from its rockGeo shapes: an ellipsoid
+// r x r*sy x r*sz whose lower half is squashed to 0.6, so (4/3) pi r^3 sy sz 0.8. A rock the rock breaker cracks lays
+// what its pieces don't hold as gravel ground (fell.js rubble), so no stone is lost.
+const ellip = (r, sy, sz) => 4 / 3 * Math.PI * r * r * r * sy * sz * 0.8;
+const ROCK_VOL = {
+  pebble: ellip(0.27, 0.62, 0.8),
+  rock: ellip(0.42, 0.64, 0.78),
+  rock2: ellip(0.4, 0.72, 0.85) + ellip(0.22, 0.8, 0.9),
+  boulder: ellip(0.78, 0.74, 0.86) + ellip(0.2, 0.7, 0.8),
+  boulder2: ellip(0.7, 0.72, 0.92),
+};
+export const toyRockVolume = (k) => ROCK_VOL[k] || 0;
 const leafGeo = () => sph(1, 0.16, 0.025, 0.09, 10, 6);
 const PROPS = {
   pebble: { h: 0.27, r: 0.32, prop: true, sink: 0.04, hop: 0.7, make: () => built((pb, m) => pb.add(rockGeo(0.27, 0.62, 0.8, 1.3), m.rockGrey)) },
@@ -381,6 +394,8 @@ export class Extras {
     if (i < 0 || t.st !== 'out') return [];
     this.toys.splice(i, 1); this.group.remove(t.obj); t.st = 'gone';
     const s = this.sand, d = t.spec.r * 0.45;
+    const rest = toyRockVolume(t.k) - kinds.reduce((v, k) => v + toyRockVolume(k), 0);
+    if (rest > 0) rubble(s, t.x, t.z, t.spec.r * 0.9, rest);   // row 61: the stone the pieces don't hold stays as gravel
     return kinds.map((k, n) => {
       const a = t.yaw + (n + 0.5) / kinds.length * TAU, x = t.x + Math.sin(a) * d, z = t.z + Math.cos(a) * d;
       const p = this.addToy(k, x, z, Math.max(s.heightAt(x, z), t.y) + 0.05, t.yaw + n * 2.1, 'out');
