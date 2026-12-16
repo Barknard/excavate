@@ -1556,11 +1556,9 @@ export class Excavator {
     this.heap.hit(-v.x, v.z + 0.03);   // (its sand lies where it came in)
     return true;
   }
-  // the heap in the bucket (row 78): follows the load, slides the way the bucket hangs, and a quick swing or a jolt
-  // slops some over the edge as real grains (not while the teeth are in the ground or the bucket comes up out of it:
-  // the drag, the curl and a steady lift are not a jolt, and a curled bucket holds its load)
+  // the heap in the bucket (row 78): follows the load, slides the way the bucket hangs, and a hard swing or a jolt
+  // slops a little over the downhill lip as real grains (loadheap.js decides how much)
   heapStep(dt) {
-    if (this.state === 'digging' && this.phase >= 1 && this.phase <= 3) this.heap.vOk = 0;
     stepBucket(this, this.heap, dt);
   }
   takeGrain(vol, moist, mat) {
