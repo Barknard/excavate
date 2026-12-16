@@ -123,7 +123,7 @@ export class TruckBase extends Machine {
     // (the lead-in point only from further off: a truck waiting in the foreman's line a few metres away drives straight in)
     const pos0 = this.root.position;
     if (spot.pre && !(this.job && this.job.side && Math.hypot(spot.x - pos0.x, spot.z - pos0.z) < 7)) this.steps.push({ k: 'drive', x: spot.pre[0], z: spot.pre[1], tol: 0.6 });
-    this.steps.push({ k: 'drive', x: spot.x, z: spot.z, tol: 0.4 });
+    this.steps.push({ k: 'drive', x: spot.x, z: spot.z, tol: 0.4, face: spot.face });
   }
   findDigger() {
     // the friend on its team first, whatever it is doing right now
@@ -153,6 +153,7 @@ export class TruckBase extends Machine {
       const far = team ? (dig.kind === 'skidsteer' ? 5.8 : 6.6) : (dig.kind === 'skidsteer' ? 4.4 : 5.5);
       let vx = p.x - T.x, vz = p.z - T.z;
       const d = Math.hypot(vx, vz);
+      if (!Z) return this.vSpot(dig, T, far, p);
       let ux = vx, uz = vz, ul = d;
       if (Z) { ux = Z.x - T.x; uz = Z.z - T.z; ul = Math.hypot(ux, uz); }
       // already a short drive from the dig (on the right side): stay put (a truck that keeps shuffling only gets in the way)
@@ -184,6 +185,44 @@ export class TruckBase extends Machine {
     const lat = back ? 3.0 : 3.2;
     const [x, z] = this.clampXZ(E.x + sx * lat, E.z + sz * lat, 0.5);
     return { x, z, pre: this.clampXZ(x - dx * 3.5, z - dz * 3.5, 0.5) };
+  }
+  // Where a truck waits for a loader or skid steer (row 49, the V): beside the face it digs, a little back from it, its
+  // side turned toward where the loader backs out to. The loader then backs straight out of the pile and turns on to the
+  // truck, well under 90 degrees each way, and never has to come round behind itself.
+  vSpot(dig, T, far, p) {
+    const d = Math.hypot(p.x - T.x, p.z - T.z);
+    // the way the loader faces the dig: taken once for a dig and kept while its dig spot only creeps along the strip
+    // (a new spot a little on, or none at all while it backs out and tips), so the truck's spot does not swing about
+    let U = this.vDir;
+    if (U && U.m === dig) {
+      if (T === dig.root.position || dig.dockWith) T = U.at;
+      else if (Math.hypot(T.x - U.at.x, T.z - U.at.z) < 3.5) U.at = { x: T.x, z: T.z };
+      else U = null;
+    } else U = null;
+    // no dig spot yet (it is still setting off): about where its bucket will be, a little ahead of it
+    if (!U && T === dig.root.position) T = { x: T.x + Math.sin(dig.heading || 0) * 2.6, z: T.z + Math.cos(dig.heading || 0) * 2.6 };
+    if (!U) {
+      const e = dig.root.position;
+      let ux = T.x - e.x, uz = T.z - e.z, ul = Math.hypot(ux, uz);
+      if (ul < 1.2) { ux = Math.sin(dig.heading || 0); uz = Math.cos(dig.heading || 0); ul = 1; }
+      U = this.vDir = { m: dig, ux: ux / ul, uz: uz / ul, at: { x: T.x, z: T.z } };
+    }
+    const ux = U.ux, uz = U.uz;
+    // the side of the face the truck is on now (it keeps to it: no driving round the dig)
+    let sx = uz, sz = -ux;
+    if ((p.x - T.x) * sx + (p.z - T.z) * sz < 0) { sx = -sx; sz = -sz; }
+    const A = 0.35, vx = sx * Math.cos(A) - ux * Math.sin(A), vz = sz * Math.cos(A) - uz * Math.sin(A);
+    // already beside the face at about that distance, cab toward the face: it stays (it would only shuffle as the dig
+    // spot creeps on). Not when it is parked back level with where the loader digs from, or cab to the rear: the loader
+    // would line up for it right where it digs and turn round on the spot each time
+    const rx = p.x - T.x, rz = p.z - T.z, along = rx * ux + rz * uz;
+    if (d > far - 1.5 && d < far + 2.5 && (rx * vx + rz * vz) / d > 0.8 && along > -4.5 && Math.sin(this.heading) * ux + Math.cos(this.heading) * uz > 0.3) return { x: p.x, z: p.z };
+    const [x, z] = this.clampXZ(T.x + vx * far, T.z + vz * far, 0.5);
+    // its side toward the loader's back-out spot, cab toward the face (the bed then sits back by where the loader turns;
+    // parked the other way round the loader lines up for it right where it digs)
+    const bx = T.x - ux * 3.2, bz = T.z - uz * 3.2, nh = Math.atan2(bx - x, bz - z);
+    const f1 = nh + Math.PI / 2, f2 = nh - Math.PI / 2;
+    return { x, z, face: Math.sin(f1) * ux + Math.cos(f1) * uz > 0 ? f1 : f2 };
   }
   planArea(poly) {
     const spots = gridInside(poly, 2.2, 6);
