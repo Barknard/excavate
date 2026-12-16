@@ -17,7 +17,7 @@
 // keeping); every part of the world (the areas, the mountain, the lake, the river, the plants, rocks and animals)
 // draws from it.
 import * as THREE from 'three';
-import { ChunkStore, MAP_X0, MAP_X1, MAP_Z0, MAP_Z1, BASE, NCX, NCZ, YARD } from './chunks.js';
+import { ChunkStore, MAP_X0, MAP_X1, MAP_Z0, MAP_Z1, BASE, NCX, NCZ, YARD, CHUNK } from './chunks.js';
 import { HomeTaps } from './homescreen.js';
 import { SimWindow } from './simwindow.js';
 import { WindowTerrain, groundMaterials } from './windowterrain.js';
@@ -32,6 +32,10 @@ export const PRESERVE = typeof location !== 'undefined' && /[?&]preserve=1(&|$)/
 export const PRESERVE_SPAN = 130;     // the widest close view (world units across the screen's short side)
 const ICON_SPAN = 100;                // wider than this, machines show as icons
 const BOUND = 78;                     // machines stay this far each way from the world's middle
+// row 65 (reach): a touch nearer the window's edge than REACH_EDGE slides the window (so a brush there is not cut by
+// the window's wall), up to REACH_NOW slides at once in the touch's own frame; a held touch (pin) lets the window go
+// back to following the view once the view has been dragged PIN_LOOK units on from where it was
+const REACH_EDGE = 1.5, REACH_NOW = 2, PIN_LOOK = 6;
 const OUT = 1.5;                      // a machine this far past the window's edge waits (unless it is driving)
 const DRIVING = new Set(['driving', 'parking']);
 const RESTING = new Set(['ready', 'asleep', 'sleeping']);
@@ -370,6 +374,15 @@ export class Preserve {
     if (!cam) return null;
     const f = cam.follow;
     if (f && fl.includes(f)) return f.root.position;
+    // row 65: where a hand tool last touched beyond the window (reach), until the view is dragged away from there or
+    // a machine is given something newer to do
+    const pin = this.pin;
+    if (pin) {
+      let newer = false;
+      for (const m of fl) if (m.orderAt > pin.t && !RESTING.has(m.state)) { newer = true; break; }
+      if (newer || Math.hypot(cam.target.x - pin.cx, cam.target.z - pin.cz) > PIN_LOOK) this.pin = null;
+      else return pin;
+    }
     const sel = fl.find((m) => m.selected);
     if (sel && sel.root && !RESTING.has(sel.state)) return sel.root.position;
     // nobody followed or picked at work: the machine sent most recently, while it is still at it (so a machine working
@@ -379,6 +392,49 @@ export class Preserve {
     if (rec) return rec.root.position;
     if (cam.view === 'whole') return null;
     return cam.target;
+  }
+
+  // ---------------- row 65: is the ground under a touch ready? ----------------
+  // Eddie: the first touch after moving the view to a new part of the map did nothing until he waited a moment. The
+  // hand tools (shovel, water, bucket) work only on the sim window's ground (sand.inside), and the window was often
+  // somewhere else: it stays with the machine given a job most recently while that machine is at work (so the job
+  // never freezes), it lags a fast drag by up to a slide (one chunk, five frames), and zoomed out the screen shows far
+  // more than its 64 units. A touch beyond it was dropped, and only a later one, once the window had come over (the
+  // machine done, the slide done), worked. So input.js (Lane U's queue) asks here:
+  //   ready(x, z): the window holds that ground now (a touch there acts at once)
+  //   why(x, z): null when ready, else the reason for the play log: 'off-map' or 'window-loading'
+  //   reach(x, z): the touch's own call. Ready: true. Within a slide or two of the window: the window slides there
+  //     now, in this frame (one heavier frame, about 20 ms a slide on a laptop), and it is true. Farther (zoomed far
+  //     out): the window heads there at its usual pace, held there for the touch (focus, pin), and it is false: keep
+  //     the touch and act once ready() (about five frames a chunk).
+  ready(x, z) { return this.sand.inside(x, z, 0.05); }
+  onMap(x, z) { return Math.abs(x) < BOUND - 1 && Math.abs(z) < BOUND - 1; }
+  why(x, z) { return this.ready(x, z) ? null : this.onMap(x, z) ? 'window-loading' : 'off-map'; }
+  reach(x, z) {
+    const W = this.win, s = this.sand, cam = this.cam;
+    if (!this.onMap(x, z)) return this.ready(x, z);
+    if (s.inside(x, z, REACH_EDGE)) return true;
+    // hold the window here for this touch (and the ones after it), until the view moves on or a machine is sent
+    this.pin = { x, z, t: nowMs(), cx: cam ? cam.target.x : x, cz: cam ? cam.target.z : z };
+    // a slide under way finishes first (it may be heading the other way: the steps below allow for it)
+    let n = 0;
+    while (W.busy) { W.update(); n++; }
+    const steps = [];
+    let mx = W.midX, mz = W.midZ, c0x = W.cx0, c0z = W.cz0;
+    const lim = s.size / 2 - REACH_EDGE;
+    for (let k = 0; k < REACH_NOW && (Math.abs(x - mx) > lim || Math.abs(z - mz) > lim); k++) {
+      const ex = x - mx, ez = z - mz;
+      const sx = ex > lim && c0x + 4 < NCX ? 1 : ex < -lim && c0x > 0 ? -1 : 0;
+      const sz = ez > lim && c0z + 4 < NCZ ? 1 : ez < -lim && c0z > 0 ? -1 : 0;
+      if (!sx && !sz) break;   // the map ends that way: as near as it gets
+      if (sx && (!sz || Math.abs(ex) >= Math.abs(ez))) { steps.push(['x', sx]); mx += sx * CHUNK; c0x += sx; }
+      else { steps.push(['z', sz]); mz += sz * CHUNK; c0z += sz; }
+    }
+    const far = Math.abs(x - mx) > lim + REACH_EDGE || Math.abs(z - mz) > lim + REACH_EDGE;
+    if (far && !this.ready(x, z)) return false;   // too far for now: the window comes at its pace (pin)
+    for (const [ax, d] of steps) W.slideNow(ax, d);
+    if (steps.length || n) { this.floraDue = 1; if (this.wake) this.wake(); }
+    return this.ready(x, z);
   }
 
   // The river in the sim window, for sim.js (setRiver). It really runs here (live): its water comes in at its spring
