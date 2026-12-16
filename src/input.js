@@ -40,7 +40,7 @@
 import * as THREE from 'three';
 import { cursorFor, machineCursorId } from './cursors.js';
 import { GROUND } from './sim.js';
-import { PAINT_R } from './region.js';
+import { PAINT_R, DEEP_STEP } from './region.js';   // DEEP_STEP: each level past the first digs this much deeper (row 41)
 import { DepthGauge, LEVELS } from './depthgauge.js';
 import { assist } from './teamup.js';   // crew hook: right click / long press on another machine = assist (see assistPick)
 import { playlog } from './playlog.js';
@@ -81,8 +81,9 @@ const TOSS_KIND = {
 };
 const TREE_PROBE = [2.4, 1.5, 0.7, 0];   // heights up a tree (m) where the finger's line of sight is tried, crown first
 const TOSS_ANY = { e: 0.25, mu: 0.7, roll: false, arm: 0.9 };
-// the mouse wheel's depth: each level past the first digs this much deeper than a painted job always did
-export const DEEP_STEP = 0.3;
+// the mouse wheel's depth: each level past the first digs DEEP_STEP deeper than a painted job always did (region.js
+// keeps the one value; still exported from here for anything that read it here)
+export { DEEP_STEP };
 const WHEEL_NOTCH = 50;    // wheel travel (pixels) for one level
 // a tap on something a machine works (workTap, row 40): how far round the tap to look, and how near on screen (pixels)
 // the finger has to be to the thing, from its foot to its top
