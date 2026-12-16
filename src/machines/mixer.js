@@ -5,7 +5,7 @@ import * as D from '../detail.js';
 import * as FD from '../fleetdetail.js';
 import { BUCKETERS, YIELD, recruit, greet, helpOrder, letGo, areasOf, sourceSpot } from '../team.js';
 import { TRUCK_COMMON, TruckBase, truckChassis, truckWheels } from './truckbase.js';
-import { BL, CB, CH, DK, GR, OR, ST, TAU, WH, Y, box, clamp, cyl, ease, ladder, lampMarker, lerp, loadKind, marker, mat, pin, rails, rbox, rod, torus, HEFT } from './kit.js';
+import { BL, CB, CH, DK, GR, OR, ST, TAU, WH, Y, box, clamp, cyl, ease, ladder, lampMarker, tailMarkers, lerp, loadKind, marker, mat, pin, rails, rbox, rod, torus, HEFT } from './kit.js';
 import { LIM, _v } from './machine.js';
 
 // ------------------------------------------------------------------ cement mixer
@@ -102,7 +102,7 @@ export class MixerTruck extends TruckBase {
     b.build(root);
     marker(root, 'beaconAt', -0.55, c.roofY, 1.25);
     marker(root, 'exhaustAt', ...c.ex);
-    lampMarker(root, 0, c.l0); lampMarker(root, 1, c.l1);
+    lampMarker(root, 0, c.l0); lampMarker(root, 1, c.l1); tailMarkers(root, c.tail);
     truckWheels(root);
     // the drum, tilted up toward the back, with a two-colour spiral
     const drum = new THREE.Group(); drum.name = 'drum';

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import * as FD from '../fleetdetail.js';
 import { Machine } from './machine.js';
-import { BK, CB, CH, DK, LR, ST, TAU, Y, YD, axle, box, clamp, cyl, lamp, lampMarker, marker, mats, pin, rails, rbox, stack, torus, HEFT } from './kit.js';
+import { BK, CB, CH, DK, LR, ST, TAU, Y, YD, axle, box, clamp, cyl, lamp, lampMarker, tailLamps, marker, mats, pin, rails, rbox, stack, torus, HEFT } from './kit.js';
 
 // ======================================================================================================================
 //                                                    Road roller
@@ -35,6 +35,7 @@ export class RoadRoller extends Machine {
       b.add(box(0.12, 0.08, 0.03), LR, sx * 0.45, 1.05, -1.61, 0, 0, 0, false);
       b.add(box(0.5, 0.05, 0.8), Y, sx * 0.72, 1.07, -0.95);                       // fenders
     }
+    tailLamps(b, root, 0.45, 1.05, -1.625, 0.12, 0.08, 'in');                       // brake and reverse lights (lights.js)
     // operator platform under a canopy
     b.add(box(1.1, 0.06, 0.7), DK, 0, 1.06, -0.25);
     b.add(rbox(0.36, 0.4, 0.12, 0.04), BK, 0, 1.42, -0.5);
