@@ -28,7 +28,8 @@
 export const BLOCK = 16;
 
 // The kinds of ground and all their numbers live in materials.js (the one material table).
-import { GROUND } from './materials.js';
+import { GROUND, feelOf } from './materials.js';
+import { GroundQuery } from './ground.js';
 export { GROUND };
 export const GROUND_LAYER = 0.004;  // this much of a new kind landed on a cell (all at once or bit by bit) covers it
 const GROUND_SEED = 7;              // the starting patches are the same every fresh fill
@@ -285,6 +286,7 @@ export class Sand {
     this.slumpQ = new Float32Array(4 * 3); this.slumpN = 0;
     this.sedOut = 0;                       // ground the live river has carried out over the window's edge (bookkeeping, for tests)
     this.seeped = 0;                       // water that has soaked through walls so far (for tests)   // slumps found by settle, done after its sweep
+    this.ground = new GroundQuery(this);    // row 70: the terrain query for route planning (ground.js)
     this.dryMul = 1;                       // weather hook (weather.js): how many times faster wet ground dries (a sunny spell)
   }
 
@@ -469,15 +471,10 @@ export class Sand {
   // Pass out to fill an object of your own instead of a new one.
   groundFeel(x, z, out = {}) {
     const k = this.cellAt(x, z);
-    const G = GROUND[k < 0 ? 0 : this.mat[k]];
     let wet = k < 0 ? 0 : this.m[k];
     if (k >= 0 && this.w[k] > 0.02) wet = 1;
-    const t = wet <= 0.3 ? 0 : wet >= 0.8 ? 1 : (wet - 0.3) / 0.5;
-    out.firm = G.firm + (G.wetFirm - G.firm) * t;
-    out.grip = G.grip + (G.wetGrip - G.grip) * t;
-    // packed ground is a little firmer (machines go a touch quicker and sink less), freshly dug ground a little softer
-    if (k >= 0) out.firm = Math.min(1, Math.max(0, out.firm + 0.25 * (this.pack[k] - PACK_MID) / 255));
-    return out;
+    // (materials.js feelOf: packed ground is a little firmer, freshly dug ground a little softer)
+    return feelOf(k < 0 ? 0 : this.mat[k], wet, k < 0 ? undefined : this.pack[k], out);
   }
 
   // the nearest cell to world (x, z), or -1 outside the box
