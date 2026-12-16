@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import * as FD from '../fleetdetail.js';
 import { TRUCK_COMMON, TruckBase, truckChassis, truckWheels } from './truckbase.js';
-import { BL, CB, CH, DK, ST, WH, Y, box, cyl, ladder, lampMarker, marker, pin, rails, rod, sphere, tube, HEFT } from './kit.js';
+import { BL, CB, CH, DK, ST, WH, Y, box, cyl, ladder, lampMarker, tailMarkers, marker, pin, rails, rod, sphere, tube, HEFT } from './kit.js';
 import { _w } from './machine.js';
 
 // ------------------------------------------------------------------ water truck
@@ -39,7 +39,7 @@ export class WaterTruck extends TruckBase {
     b.build(root);
     marker(root, 'beaconAt', -0.55, c.roofY, 1.25);
     marker(root, 'exhaustAt', ...c.ex);
-    lampMarker(root, 0, c.l0); lampMarker(root, 1, c.l1);
+    lampMarker(root, 0, c.l0); lampMarker(root, 1, c.l1); tailMarkers(root, c.tail);
     truckWheels(root);
     return root;
   }

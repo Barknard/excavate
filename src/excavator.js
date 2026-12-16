@@ -1,7 +1,8 @@
 // The excavator: a detailed cartoon model, rigged boom, stick and bucket, and the little machine brain
 // that wakes up, drives, digs one scoop at a time, dumps beside itself and goes back to sleep.
 import * as THREE from 'three';
-import { Beacon } from './beacon.js';
+import { VehicleLights, lampAt } from './lights.js';
+import { tailMarkers } from './machines/kit.js';
 import { Ride, Heft, wade, trackSag, sagAt, SAG_N } from './ride.js';
 import { toon, addOutlineNormals, outlineMaterial, hazardTexture, grilleTexture, glassTexture } from './toon.js';
 import * as D from './detail.js';
@@ -180,7 +181,6 @@ export class Excavator {
       yellow: toon(YELLOW), yellowDk: toon(YELLOW_DK), dark: toon(DARK), black: toon(BLACK), steel: toon(STEEL),
       red: toon(RED), hazard: toon(0xffffff, { map: hazard }), grille: toon(0xffffff, { map: grille }),
       glass: toon(0xffffff, { map: glass }), rubber: toon(0x2b2d30),
-      light: new THREE.MeshBasicMaterial({ color: 0x6d6a5c }),
       beacon: new THREE.MeshBasicMaterial({ color: 0x8a5a1a }),
       sand: toon(0xe3c286),
     };
@@ -271,6 +271,10 @@ export class Excavator {
     up.add(rbox(2.3, 0.62, 2.2, 0.07), m.yellow, 0, 0.31, -0.15);                    // deck
     up.add(rbox(2.34, 0.78, 0.42, 0.12), m.yellow, 0, 0.42, -1.38);                   // counterweight
     up.add(box(2.1, 0.24, 0.02), m.hazard, 0, 0.5, -1.6, 0, 0, 0, false);              // hazard stripes on the back
+    for (const sx of [-1, 1]) {                                                        // brake (red) and reverse lamps above them
+      up.add(box(0.14, 0.07, 0.03), m.red, sx * 0.9, 0.68, -1.6, 0, 0, 0, false);
+      up.add(box(0.13, 0.08, 0.03), m.dark, sx * 0.72, 0.68, -1.6, 0, 0, 0, false);
+    }
     up.add(box(2.3, 0.05, 0.4), m.dark, 0, 0.82, -1.38);
     up.add(rbox(1.15, 0.26, 1.4, 0.06), m.yellow, -0.58, 0.74, -0.5);                 // engine hood
     up.add(box(0.02, 0.28, 0.75), m.grille, -1.16, 0.36, -0.55, 0, 0, 0, false);       // side grille
@@ -327,37 +331,17 @@ export class Excavator {
     up.add(rbox(0.16, 0.12, 0.1, 0.02), m.dark, cx + 0.32, 2.06, cz + 0.55);
     up.build(this.upper);
 
-    // lights that switch on when the digger wakes
-    const lightGeo = box(0.12, 0.08, 0.02);
-    for (const lx of [cx - 0.32, cx + 0.32]) {
-      const l = new THREE.Mesh(lightGeo, m.light);
-      l.position.set(lx, 2.06, cz + 0.61);
-      this.upper.add(l);
-    }
-    // its pool of light fades where it would fall under the digger itself (its footprint, as for the fleet's machines)
-    const shade = (x, z) => {
-      const p = this.root.position, h = this.heading, dx = x - p.x, dz = z - p.z;
-      const lx = dx * Math.cos(h) - dz * Math.sin(h), lz = dx * Math.sin(h) + dz * Math.cos(h);
-      const out = Math.max(Math.abs(lx - this.boxOffset.x) - this.halfSize.x, Math.abs(lz - this.boxOffset.z) - this.halfSize.z);
-      return Math.min(1, Math.max(0, (out + 0.1) / 0.8));
-    };
-    this.beacon = new Beacon({ dotTexture: this.particles.dotTexture, drop: 2.05, shade });
-    this.beacon.group.position.set(cx + 0.25, 2.055, cz - 0.3);
-    this.upper.add(this.beacon.group);
+    // its lights (lights.js): two work lights at the front of the roof, brake and reverse lights on the counterweight, the
+    // beacon; the beacon's light does not reach under the digger itself (its footprint, as for the fleet's machines)
+    for (const [k, lx] of [[0, cx - 0.32], [1, cx + 0.32]]) lampAt(this.upper, 'lamp', k, [lx, 2.06, cz + 0.612], { s: 1.15 });
+    tailMarkers(this.upper, { x: 0.9, y: 0.68, z: -1.615, w: 0.14, h: 0.07, rx: 0.72, rw: 0.11, rh: 0.065 });
+    lampAt(this.upper, 'beaconAt', '', [cx + 0.25, 2.055, cz - 0.3]);
+    this.vlights = new VehicleLights(this, { model: this.upper, dotTexture: this.particles.dotTexture,
+      occ: { obj: this.root, hx: this.halfSize.x * 0.92, hz: this.halfSize.z * 0.92, cx: this.boxOffset.x, cz: this.boxOffset.z } });
+    this.beacon = this.vlights.top;
     this.exhaustTip = new THREE.Object3D();
     this.exhaustTip.position.set(-0.75, 1.56, -0.68);
     this.upper.add(this.exhaustTip);
-
-    // soft glows (only visible when the lights are on)
-    const glowTex = this.particles.dotTexture;
-    this.glows = [];
-    for (const [gx, gy, gz, c, s] of [[cx - 0.32, 2.06, cz + 0.66, 0xfff2c0, 0.55], [cx + 0.32, 2.06, cz + 0.66, 0xfff2c0, 0.55], [cx + 0.25, 2.1, cz - 0.3, 0xffa531, 0.5]]) {
-      const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, color: c, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending }));
-      sp.scale.set(s, s, s);
-      sp.position.set(gx, gy, gz);
-      this.upper.add(sp);
-      this.glows.push(sp);
-    }
 
     // ----- boom -----
     this.boom = new THREE.Group();
@@ -962,12 +946,9 @@ export class Excavator {
 
     // lights and beacon
     const L = this.lights;
-    this.mats.light.color.setRGB(0.42 + 0.58 * L, 0.41 + 0.55 * L, 0.36 + 0.4 * L);
     const beat = 0.5 + 0.5 * Math.sin(time * 7);
     this.mats.beacon.color.setRGB(0.54 + 0.46 * L, 0.35 + (0.3 + 0.2 * beat) * L, 0.1 + 0.05 * L);
-    this.glows[0].material.opacity = this.glows[1].material.opacity = 0.55 * L;
-    this.glows[2].material.opacity = 0;
-    this.beacon.update(dt, time, L);
+    const lit = this.vlights.update(dt, time, L);   // its lamps still lit or fading keep it awake
 
     // light exhaust while working
     if (running && this.state !== 'waking' && Math.random() < dt * (1 + this.rpm * 5)) this.puff(1, 0.12 + this.rpm * 0.1);
@@ -976,8 +957,8 @@ export class Excavator {
     this.loadMesh.visible = this.load > 0.15;
     if (this.loadMesh.visible) { const s = Math.min(1, 0.15 + 0.88 * Math.sqrt(this.load / CAPACITY)); this.loadMesh.scale.set(s * 1.05, s * 0.55, s * 1.1); this.loadMesh.material = this.mats.looks[this.loadMat] || this.mats.sand; }
     const busy = this.state !== 'asleep' || this.shake > 0 || (this.ride && !this.ride.settled());
-    this.restful = !busy && this.lights <= 0;
-    return busy;
+    this.restful = !busy && this.lights <= 0 && !lit;
+    return busy || lit;
   }
 
   readyPose() { return { r: 2.45, y: 0.55, th: -2.4 }; }

@@ -3,6 +3,7 @@ import { GROUND } from '../sim.js';
 import { toon, hazardTexture, grilleTexture, glassTexture } from '../toon.js';
 import * as D from '../detail.js';
 import { inArea } from '../region.js';
+import { lampAt } from '../lights.js';
 
 // ------------------------------------------------------------------ palette
 export const Y = 0xf2b705, YD = 0xd99a00, DK = 0x3a3e45, BK = 0x1f2124, ST = 0xd7dce3, RD = 0xc8452f, RB = 0x2b2d30;
@@ -332,10 +333,36 @@ export function axle(root, name, xs, r, w, z, rim, opts = {}) {
   root.add(g);
   return g;
 }
+// lamp markers for VehicleLights (lights.js): it adds the lenses and glows there and drives them from the machine's state
+// a headlight (its lens centre, from lamp() above), pointing along +z (dir -1: along -z)
 export function lampMarker(root, i, [x, y, z], dir = 1, s = 1) {
-  const m = marker(root, 'lamp' + i, x, y, z);
-  m.userData.dir = dir; m.userData.s = s;
+  return lampAt(root, 'lamp', i, [x, y, z], { dir, s });
+}
+// brake (red) and reverse (white) light markers, both sides (x mirrored): the red lamp's centre x, y and the z of the face
+// it shines from (lenses sit just outside it), its size w, h; the reverse lamp at rx, ry with size rw, rh
+export function tailMarkers(root, { x, y, z, w = 0.1, h = 0.07, rx = x, ry = y, rw = w, rh = h, dir = -1 }) {
+  const f = z + dir * 0.004;
+  [1, -1].forEach((sx, i) => {
+    lampAt(root, 'brake', i, [sx * x, y, f], { dir, w, h });
+    lampAt(root, 'rev', i, [sx * rx, ry, f], { dir, w: rw, h: rh });
+  });
+}
+// the site pickup's full-width amber light bar (lights.js LightBar): its middle, on top of the rail it sits on
+export function lightBarMarker(root, [x, y, z], w = 1.4, n = 8) {
+  const m = marker(root, 'lightBar', x, y, z);
+  m.userData.w = w; m.userData.n = n;
   return m;
+}
+// rear lights for a machine that has red tail lamps (x, y, the face z, size w, h) but no reverse lamps: a small dark
+// housing for each white reverse lamp, beside the red one (at: 'below', 'above', 'in' or 'out'), and the markers
+export function tailLamps(b, root, x, y, z, w = 0.1, h = 0.07, at = 'below', dir = -1) {
+  const rw = w * 0.8, rh = h * 0.8, gap = 0.014;
+  let rx = x, ry = y;
+  if (at === 'below') ry = y - (h + rh) / 2 - gap - 0.01;
+  else if (at === 'above') ry = y + (h + rh) / 2 + gap + 0.01;
+  else rx = x + (at === 'out' ? 1 : -1) * ((w + rw) / 2 + gap + 0.01);
+  for (const sx of [-1, 1]) b.add(box(rw + 0.02, rh + 0.02, 0.03), DK, sx * rx, ry, z - dir * 0.015, 0, 0, 0, false);
+  tailMarkers(root, { x, y, z, w, h, rx, ry, rw, rh, dir });
 }
 
 // ======================================================================================================================
