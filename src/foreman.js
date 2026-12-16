@@ -52,6 +52,7 @@ import { Region } from './region.js';
 import { SiteCards } from './sitecards.js';
 import { isFree, greet, areasOf, YIELD } from './team.js';
 import { dropFor, sandSpots, showAuto, hideAuto, pileAxes } from './teamup.js';   // the team's unload flag, planted by the child (jobring.js Drop spot)
+import { overlapAt, hit } from './contact.js';
 
 const TICK = 0.25;                 // seconds between the foreman's looks at the site
 const SWING_R = 5.7;               // excavator reach (4.6) plus tail swing and a little room
@@ -65,6 +66,9 @@ const WAIT_MAX = 8;                // seconds a machine waits at the swing zone'
 const LOAD_T = 22;                 // seconds to load a dump truck (three excavator scoops)
 const TRUCK_V = 1.8;               // a dump truck's usual speed on site, units per second
 const MAX_TRUCKS = 3;
+const KEEP_T = 1.5;
+const SHORT_HAUL = 10;   // a pile closer than this to the digger: no extra truck for a wait (they only jam the rim)                // seconds between the foreman's looks for machines standing about in the crew's way
+const SEP = SWING_R * 2;           // two diggers on one site keep this far apart (each its own face, swings never meet)
 const SNOW = 4, MUD = 5, ROCK = 6, RED_ROCK = 7;   // sim.js ground kinds
 // the machines each step of a plan (and the spread, wet and roll after a dig or a fill) is given to
 const STEP_KINDS = { spread: ['bulldozer'], wet: ['watertruck'], roll: ['roller'], logs: ['logtruck'], grade: ['grader'],
@@ -164,6 +168,7 @@ export class Foreman {
     this.fillTick();
     for (let i = this.chains.length - 1; i >= 0; i--) if (this.chainTick(this.chains[i])) this.chains.splice(i, 1);
     this.planTick();
+    if ((this.keepT = (this.keepT || 0) - TICK) <= 0) { this.keepT = KEEP_T; this.keepClear(); }
     this.stats.ticks++;
     if (t0) this.stats.ms += performance.now() - t0;
     return false;   // the foreman never keeps the picture drawing by itself
@@ -213,7 +218,7 @@ export class Foreman {
       const z = C.build ? null : this.dumpSpots(d, lead);
       if (z) { lead.dumpZone = z; lead.dumpNext = 0; }
       C.zone = lead.dumpZone;
-      C.want = this.matchTrucks(d, C.zone);
+      C.want = this.matchTrucks(d, C.zone, C);
     }
     if (C.build && lead && lead.dumpZone && lead.dumpZone !== C.zone) C.zone = lead.dumpZone;   // the build moved its pile
     for (const t of C.trucks) if (C.zone && t !== lead && !t.job.build && t.dumpZone !== C.zone && !(t.hauling && t.hauling())) t.dumpZone = C.zone;
@@ -230,7 +235,7 @@ export class Foreman {
     if (C.actives.length < 2 && (!arriving || C.arriveT > 5)) {
       let best = null, bd = Infinity;
       for (const t of C.trucks) {
-        if (this.role(C, t) !== 'queue' || t.parked || asleep(t) || t.load >= t.fillAt() * 0.95) continue;
+        if (this.role(C, t) !== 'queue' || t.parked || asleep(t) || t.load >= t.fillAt() * 0.95 || this.now < (t._fmBench || 0)) continue;
         const q = t.root.position, dd = Math.hypot(q.x - p.x, q.z - p.z);
         if (dd < bd) { bd = dd; best = t; }
       }
@@ -240,6 +245,9 @@ export class Foreman {
         const k = (q.x - p.x) * S.x + (q.z - p.z) * S.z < 0 ? -1 : 1;
         let side = { x: S.x * k, z: S.z * k };
         if (other && other.job.side && other.job.side.x * side.x + other.job.side.z * side.z > 0) side = { x: -side.x, z: -side.z };
+        // a side whose loading spot is taken by something that stays put (the tower crane, a rock, a machine standing
+        // about, the other digger): the other side, if that one is open and nobody loads there
+        else if (!this.spotOpen(d, best, side) && (!other || !other.job.side) && this.spotOpen(d, best, { x: -side.x, z: -side.z })) side = { x: -side.x, z: -side.z };
         best.job.side = side;
         C.actives.push(best);
         // a truck on its way to the line: let it come straight in (its drive to the line is dropped)
@@ -262,15 +270,21 @@ export class Foreman {
       if (Math.hypot(q.x - w.x, q.z - w.z) > 0.5) { w.x = q.x; w.z = q.z; w.t = 0; continue; }
       if ((w.t += TICK) < 8) continue;
       w.t = 0; w.tries++;
-      if (w.tries === 1 && A.job.side) A.job.side = { x: -A.job.side.x, z: -A.job.side.z };
-      else A.job.side = null;
-      if (w.tries >= 2) C.noHoldUntil = Math.max(C.noHoldUntil || 0, this.now + 30);   // no waiting on a truck that is stuck
       if (A.steps && A.steps.length && A.state === 'driving') { A.steps.length = 0; A.drive = null; A.v = 0; A.state = 'ready'; A.helpT = 0; }
+      const flip = A.job.side && { x: -A.job.side.x, z: -A.job.side.z };
+      const otherSide = C.actives.find((o) => o !== A && o.job.side);
+      if (w.tries === 1 && flip && !otherSide && this.spotOpen(d, A, flip)) { A.job.side = flip; continue; }
+      // still cannot get in: it steps back into the line for a while and the next truck is called (a real crew does
+      // not leave the digger waiting on one truck wedged against the crane); the digger digs on meanwhile
+      C.actives = C.actives.filter((o) => o !== A);
+      A.job.side = null; A._fmCalled = false; A._fmBench = this.now + 25; w.tries = 0;
+      C.noHoldUntil = Math.max(C.noHoldUntil || 0, this.now + 12);
+      this.stats.benched = (this.stats.benched || 0) + 1;
     }
     // the digger keeps waiting with nobody in line: one more truck (a real site's "under-trucked" loader)
     if (d.state === 'holding' && d.waitTruck) { C.holdT += TICK; C.waitAcc += TICK; } else C.holdT = 0;
     const queued = C.trucks.some((t) => this.role(C, t) === 'queue');
-    if ((C.recruitT -= TICK) <= 0 && C.trucks.length < MAX_TRUCKS && (C.trucks.length < C.want || (C.waitAcc > 6 && !queued))) {
+    if ((C.recruitT -= TICK) <= 0 && C.trucks.length < MAX_TRUCKS && (C.trucks.length < C.want || (C.waitAcc > 6 && !queued && !(C.haulD < SHORT_HAUL)))) {
       C.recruitT = 4;
       const t = this.pick(['dumptruck'], p.x, p.z, (m) => m.load < m.capacity * 0.1 && !!m.haulAway);
       if (t) { this.join(t, C); C.waitAcc = 0; }
@@ -278,12 +292,13 @@ export class Foreman {
     this.breakTick(C);
   }
   // the trucks a real site would put on this digger: how long a truck's round trip takes against its loading time
-  matchTrucks(d, zone) {
+  matchTrucks(d, zone, C = null) {
     if (!zone || !zone.length) return 1;
     let x = 0, z = 0;
     for (const s of zone) { x += s.x; z += s.z; }
     x /= zone.length; z /= zone.length;
     const p = d.root.position, dist = Math.hypot(x - p.x, z - p.z);
+    if (C) C.haulD = dist;
     const load = LOAD_T * 46 / (YIELD[d.kind] || 46);   // a smaller bucket takes longer to fill a bed
     const cycle = load + 2 * dist / TRUCK_V + 14;   // load, there and back, tip and turn
     return clamp(Math.ceil(cycle / load), 1, MAX_TRUCKS);
@@ -437,6 +452,30 @@ export class Foreman {
     if (typeof d.toLowerPolar === 'function') { const r = d.toLowerPolar(b).r; return r > 2.2 && r < 4.5; }
     return t.bedNear ? t.bedNear(d) : false;
   }
+  // where a truck stands to be loaded on this side of the digger (the same place dumptruck helperSpot drives to)
+  loadSpot(d, side) {
+    const e = d.root.position, back = d.kind === 'backhoe', tgt = d.target;
+    let dx, dz;
+    if (tgt) { dx = tgt.x - e.x; dz = tgt.z - e.z; } else { dx = Math.sin(d.heading || 0) * (back ? -1 : 1); dz = Math.cos(d.heading || 0) * (back ? -1 : 1); }
+    const dl = Math.hypot(dx, dz) || 1; dx /= dl; dz /= dl;
+    const st = back ? 4.2 : 3.2;
+    const e2 = tgt && dl > st + 2 ? { x: tgt.x - dx * st, z: tgt.z - dz * st } : e;
+    const E = back ? { x: e2.x + dx * 1.62, z: e2.z + dz * 1.62 } : e2;
+    const lat = back ? 3.0 : 3.2;
+    return { x: E.x + side.x * lat, z: E.z + side.z * lat, h: Math.atan2(dx, dz) };
+  }
+  // is the loading spot on this side open for truck t: on the sand, and nothing that stays put (the crane, a rock or a
+  // tree, a machine standing about, the digger itself) where its body would stand, whichever way it comes in
+  spotOpen(d, t, side) {
+    const q = this.loadSpot(d, side), s = this.sand;
+    if (!s.inside(q.x, q.z, 1.5)) return false;
+    for (const h of [q.h, q.h + Math.PI]) {
+      if (overlapAt(t, q.x, q.z, h, 0.25) <= 0.05) return true;
+      const o = hit.who;
+      if (o && !o.prop && o.kind === 'dumptruck' && o !== t && o.v && Math.abs(o.v) > 1e-4) return true;   // a truck only passing
+    }
+    return false;
+  }
   busy(m) { return !!m && !m.parked && (!!m.target || (m.orders && m.orders.length > 0) || (m.steps && m.steps.length > 0)); }
 
   // where a digger's trucks tip: low ground a little way off the painted area, firm and flat enough for a truck,
@@ -473,6 +512,90 @@ export class Foreman {
     for (const s of zone) { x0 = Math.min(x0, s.x); x1 = Math.max(x1, s.x); z0 = Math.min(z0, s.z); z1 = Math.max(z1, s.z); }
     const e = 2.4;
     return Region.from([{ x: x0 - e, z: z0 - e }, { x: x1 + e, z: z0 - e }, { x: x1 + e, z: z1 + e }, { x: x0 - e, z: z1 + e }], this.sand.size);
+  }
+
+  // ------------------------------------------------------------------ stations: the site kept clear
+  // Where the crews work, as a real site lays it out: every digging digger's swing circle, the spots its trucks are
+  // loaded at, the line they wait in, the haul lane out to the dump spots and the dump spots themselves. Discs [x, z, r]
+  // and lanes [x0, z0, x1, z1, half width].
+  footprint() {
+    const D = [], L = [];
+    for (const [d, C] of this.crews) {
+      if (!d.root || !this.working(d)) continue;
+      const p = d.root.position, T = d.target || p;
+      D.push([p.x, p.z, SWING_R + 0.8]);
+      if (Math.hypot(T.x - p.x, T.z - p.z) > 2) D.push([T.x, T.z, SWING_R]);
+      if (C.side) for (const k of [1, -1]) { const q = this.loadSpot(d, { x: C.side.x * k, z: C.side.z * k }); D.push([q.x, q.z, 2.6]); }
+      for (const q of C.slots) D.push([q.x, q.z, 2.4]);
+      if (C.zone && C.zone.length) {
+        let zx = 0, zz = 0;
+        for (const q of C.zone) { zx += q.x; zz += q.z; D.push([q.x, q.z, 2.6]); }
+        zx /= C.zone.length; zz /= C.zone.length;
+        L.push([p.x, p.z, zx, zz, 2.2]);
+      }
+    }
+    return { D, L };
+  }
+  // how far (x, z) lies inside the footprint (0 = outside it), for a body of radius r
+  inFoot(F, x, z, r) {
+    let worst = 0;
+    for (const [a, b, R] of F.D) { const d = R + r - Math.hypot(x - a, z - b); if (d > worst) worst = d; }
+    for (const [x0, z0, x1, z1, w] of F.L) {
+      const ux = x1 - x0, uz = z1 - z0, l2 = ux * ux + uz * uz;
+      const t = l2 > 1e-6 ? clamp(((x - x0) * ux + (z - z0) * uz) / l2, 0, 1) : 0;
+      const d = w + r - Math.hypot(x - x0 - ux * t, z - z0 - uz * t);
+      if (d > worst) worst = d;
+    }
+    return worst;
+  }
+  // a machine standing about (free, or a quick build's machine with nothing to do yet) inside the crews' work: it is
+  // radioed ("scoot over") and drives to a spot clear of the swing, the loading spots, the line and the haul lane, on
+  // firm ground near where it is. One machine per look, so the site never shuffles all at once.
+  keepClear() {
+    if (!this.crews.size) return;
+    const F = this.footprint();
+    if (!F.D.length) return;
+    for (const m of this.fleet) {
+      if (!m.root || m.kind === 'crane' || m.kind === 'worker' || m.parked || m.parkWanted || m.fixed) continue;
+      if (this.crews.has(m) || this.crewOf(m) || m.helping || m.atHelper || m.assisting || m.job || m.area || m.haulMate) continue;
+      if (m.target || (m.orders && m.orders.length) || (m.steps && m.steps.length) || m.queued || m.pendingArea) continue;
+      if (this.now < (m._fmMoved || 0)) continue;
+      const T = this.fleet.travel;
+      if (T && T.driving && T.driving(m)) continue;
+      const st = m.state;
+      if (st !== 'ready' && !asleep(m)) continue;
+      const p = m.root.position, r = (m.radius || 1.8) * 0.8;
+      if (this.inFoot(F, p.x, p.z, r) <= 0.3) continue;
+      const q = this.parkSpot(m, F);
+      m._fmMoved = this.now + 20;
+      if (!q || typeof m.goTo !== 'function') continue;
+      if (!m.goTo({ x: q.x, y: 0, z: q.z })) continue;
+      // whose work it is in the way of: the nearest digger says it on the radio
+      let by = null, bd = Infinity;
+      for (const d of this.crews.keys()) { const e = Math.hypot(d.root.position.x - p.x, d.root.position.z - p.z); if (e < bd) { bd = e; by = d; } }
+      if (by) this.say('aside', by, m);
+      this.stats.cleared = (this.stats.cleared || 0) + 1;
+      return;
+    }
+  }
+  // a spot for m to stand by: clear of the crews' work (and of where it would stand on anything), on ground it goes on
+  // well, as near as possible to where it is now
+  parkSpot(m, F = this.footprint(), from = m.root.position) {
+    const s = this.sand, r = (m.radius || 1.8) * 0.8, lim = (s.bound ?? s.size / 2) - 3, ox = s.ox || 0, oz = s.oz || 0;
+    let best = null, bs = -Infinity;
+    for (let R = 3; R <= 21; R += 3) {
+      for (let a = 0; a < 16; a++) {
+        const x = from.x + Math.cos(a / 16 * Math.PI * 2) * R, z = from.z + Math.sin(a / 16 * Math.PI * 2) * R;
+        if (Math.abs(x - ox) > lim || Math.abs(z - oz) > lim || !s.inside(x, z, 2)) continue;
+        if (this.inFoot(F, x, z, r + 1.2) > 0) continue;
+        if (overlapAt(m, x, z, m.heading || 0, 0.6) > 0.05) continue;
+        let sc = -R + 3 * this.goes(m, x, z);
+        for (const ar of areasOf(this.fleet)) if (ar.contains(x, z, 1.5)) { sc -= 6; break; }
+        if (sc > bs) { bs = sc; best = { x, z }; }
+      }
+      if (best) return best;
+    }
+    return best;
   }
 
   // ------------------------------------------------------------------ before the dig: rocks and trees
