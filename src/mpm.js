@@ -47,6 +47,10 @@ const MELT = 0.35, STILL_V = 0.35;     // a point slower than STILL_V for MELT s
 const MAXAGE = 6;                      // the longest a point stays a point
 const MS = 1.5;                        // a frame's step over this: melt the oldest resting points early
 const HIDE = new THREE.Matrix4().makeScale(0, 0, 0);
+const TOOLS = ['blade', 'bucket', 'hbucket', 'plow'];   // the steel of the machine being driven that pushes points
+const PUSH_FULL = 0.85;                // past this share of CAP, a blade's cut builds its heap in the ground as before
+const PUSH_CAP = +(globalThis.process?.env?.MPM_PUSHCAP) || 300; // a blade's heap as points stops growing here (iPad 2019 budget)
+const TOOL_V = 8;                      // a tool faster than this (m/s) jumped (a reset, a teleport): it pushes nothing
 
 // friction angle from the ground kind and wetness: tan of the steepest stable slope, as sim.js's settle uses
 function alphaOf(tan) {
@@ -72,6 +76,11 @@ export class Mpm {
     this.pool = opt.pool || 120000; this.cpool = 24000; this.colUsed = 0;
     this.gm = new Float32Array(this.pool); this.gv = new Float32Array(this.pool * 3);
     this.gh = new Float32Array(this.cpool); this.gn = new Float32Array(this.cpool * 2);
+    this.dn = new Float32Array(N);         // how packed each point sits (grid mass round it over its own): drawn bigger when packed
+    // the driven machine's steel (see tools): per tool its part, its box in the part's frame, its world matrix now and a
+    // frame ago, the inverse, and its world bounds
+    this.drv = null; this.tools = []; this.fdt = 1 / 60;
+    this.owe = 0; this.oweAge = 0; this.oweP = new Float64Array(4); this.pushed = 0;
     this.stepMs = 0; this.melted = 0; this.dropped = 0; this.overflow = 0;
     this.frame = 0;
     // drawing: one chunky lump per point, one draw call
@@ -83,7 +92,7 @@ export class Mpm {
     const c = new THREE.Color(1, 1, 1);
     for (let i = 0; i < N; i++) { this.mesh.setMatrixAt(i, HIDE); this.mesh.setColorAt(i, c); }
     this.mesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
-    this.mesh.count = 0;
+    this.mesh.count = 0; this.mesh.visible = false;   // (an empty mesh is no draw call)
     this.gcol = GROUND.map((g) => g.gcol.map((h) => new THREE.Color(h)));
     this._m = new THREE.Matrix4(); this._q = new THREE.Quaternion(); this._p = new THREE.Vector3(); this._s = new THREE.Vector3();
     this._c = new THREE.Color();
@@ -112,7 +121,7 @@ export class Mpm {
       this.C.fill(0, i9, i9 + 9); this.F.fill(0, i9, i9 + 9); this.F[i9] = this.F[i9 + 4] = this.F[i9 + 8] = 1;
       this.T.fill(0, i * 6, i * 6 + 6);
       this.vol[i] = a; this.moist[i] = moist; this.mat[i] = m; this.al[i] = al;
-      this.still[i] = 0; this.age[i] = 0; this.rc[i] = ri; this.tint[i] = Math.random();
+      this.still[i] = 0; this.age[i] = 0; this.rc[i] = ri; this.tint[i] = Math.random(); this.dn[i] = 0;
       const u = Math.random() * 6.283, w = Math.random() * 2 - 1, r = Math.sqrt(1 - w * w), h = Math.random() * 3.14;
       this.rot[i * 4] = r * Math.cos(u) * Math.sin(h); this.rot[i * 4 + 1] = w * Math.sin(h); this.rot[i * 4 + 2] = r * Math.sin(u) * Math.sin(h); this.rot[i * 4 + 3] = Math.cos(h);
       if (to) to.incoming = (to.incoming || 0) + a;
@@ -121,10 +130,116 @@ export class Mpm {
     return put;
   }
 
-  // everything back into the ground where it is (a restart clears the ground after)
-  clear() { for (let i = this.n - 1; i >= 0; i--) this.melt(i); this.mesh.count = 0; }
+  // ---------------------------------------------------------------- the driven machine's steel
+  // Its blade, bucket or plow is a solid box (from its meshes, in the part's own frame). In the grid every node inside
+  // it moves with the steel, so the points in front ride ahead of it, heap up and spill round it, as on the board.
+  toolOf(o) {
+    let b = o.userData.mpmBox;
+    if (!b) {
+      o.updateWorldMatrix(true, true);
+      const inv = new THREE.Matrix4().copy(o.matrixWorld).invert(), box = new THREE.Box3(), mb = new THREE.Box3(), m = new THREE.Matrix4();
+      o.traverse((c) => {
+        if (!c.isMesh || !c.geometry) return;
+        if (!c.geometry.boundingBox) c.geometry.computeBoundingBox();
+        mb.copy(c.geometry.boundingBox).applyMatrix4(m.multiplyMatrices(inv, c.matrixWorld)); box.union(mb);
+      });
+      b = o.userData.mpmBox = box.isEmpty() ? null : [box.min.x, box.min.y, box.min.z, box.max.x, box.max.y, box.max.z];
+    }
+    return b ? { o, b, M: new Float64Array(16), P: new Float64Array(16), I: new Float64Array(16), w: new Float64Array(6), sp: 0, fresh: true } : null;
+  }
 
-  inFlight() { let v = 0; for (let i = 0; i < this.n; i++) v += this.vol[i]; return v; }
+  // once a frame: which machine is driven, and where its steel is now and was a frame ago
+  toolsFrame(F, dt) {
+    const m = F ? F.find((q) => q && q.selected) || null : null;
+    if (m !== this.drv) {
+      this.drv = m; this.tools.length = 0;
+      if (m) for (const k of TOOLS) { const o = m[k]; if (o && o.isObject3D) { const t = this.toolOf(o); if (t) this.tools.push(t); } }
+    }
+    this.fdt = Math.max(1 / 240, Math.min(dt, 1 / 20));
+    const im = _m4;
+    for (const t of this.tools) {
+      t.o.updateWorldMatrix(true, false);
+      t.P.set(t.M); t.M.set(t.o.matrixWorld.elements);
+      if (t.fresh) { t.P.set(t.M); t.fresh = false; }
+      im.fromArray(t.M).invert(); t.I.set(im.elements);
+      const b = t.b, M = t.M, w = t.w;
+      w[0] = w[1] = w[2] = Infinity; w[3] = w[4] = w[5] = -Infinity;
+      for (let c = 0; c < 8; c++) {
+        const lx = b[c & 1 ? 3 : 0], ly = b[c & 2 ? 4 : 1], lz = b[c & 4 ? 5 : 2];
+        for (let a = 0; a < 3; a++) { const v = M[a] * lx + M[4 + a] * ly + M[8 + a] * lz + M[12 + a]; if (v < w[a]) w[a] = v; if (v > w[3 + a]) w[3 + a] = v; }
+      }
+      for (let a = 0; a < 3; a++) { w[a] -= DX; w[3 + a] += DX; }
+      const P = t.P, M_ = t.M;
+      t.sp = Math.hypot(M_[12] - P[12], M_[13] - P[13], M_[14] - P[14]) / this.fdt;
+      if (t.sp > TOOL_V) { t.P.set(t.M); t.sp = 0; }
+    }
+  }
+
+  // near a moving tool (within 0.6 of its bounds): points there wait to go back into the ground until it stops
+  byTool(X, Y, Z) {
+    for (const t of this.tools) {
+      if (t.sp < 0.05) continue;
+      const w = t.w;
+      if (X > w[0] - 0.6 && X < w[3] + 0.6 && Y > w[1] - 0.6 && Y < w[4] + 0.6 && Z > w[2] - 0.6 && Z < w[5] + 0.6) return true;
+    }
+    return false;
+  }
+
+  // the steel's speed at world point (X, Y, Z) into out, if the point is inside a tool's box (true); else false
+  toolAt(X, Y, Z, out) {
+    for (const t of this.tools) {
+      const w = t.w;
+      if (X < w[0] || X > w[3] || Y < w[1] || Y > w[4] || Z < w[2] || Z > w[5]) continue;
+      const I = t.I, b = t.b, e = DX * 0.5;
+      const lx = I[0] * X + I[4] * Y + I[8] * Z + I[12], ly = I[1] * X + I[5] * Y + I[9] * Z + I[13], lz = I[2] * X + I[6] * Y + I[10] * Z + I[14];
+      if (lx < b[0] - e || lx > b[3] + e || ly < b[1] - e || ly > b[4] + e || lz < b[2] - e || lz > b[5] + e) continue;
+      const P = t.P, k = 1 / this.fdt;
+      out[0] = (X - (P[0] * lx + P[4] * ly + P[8] * lz + P[12])) * k;
+      out[1] = (Y - (P[1] * lx + P[5] * ly + P[9] * lz + P[13])) * k;
+      out[2] = (Z - (P[2] * lx + P[6] * ly + P[10] * lz + P[14])) * k;
+      return true;
+    }
+    return false;
+  }
+
+  // A blade's cut (sim.js bladePush, through grains.js): when it is the driven machine's, the cut sand comes up as
+  // points just in front of the edge, moving on with it, and the steel pushes them from then on. Returns how high the
+  // points stand against the blade over cutY (sim.js keeps it as the heap's face), or -1: not ours, or the points are
+  // full (the cut goes into the ground's heap as before).
+  push(cx, cz, fx, fz, halfW, cutY, got, moist, mat, adv) {
+    if (!this.tools.length || this.n >= Math.min(PUSH_CAP, this.cap * PUSH_FULL)) return -1;
+    let near = false;
+    for (const t of this.tools) { const w = t.w, mx = (w[0] + w[3]) / 2, mz = (w[2] + w[5]) / 2; if (Math.hypot(mx - cx, mz - cz) < halfW + 1) { near = true; break; } }
+    if (!near) return -1;
+    const s = this.sand, PV = PVOL / (s.dx * s.dx), rx = fz, rz = -fx;
+    const sp = Math.min(4, adv / this.fdt), vx = fx * sp, vz = fz * sp;
+    this.owe += got; this.oweAge = 0;
+    const o = this.oweP; o[0] = cx; o[1] = cz; o[2] = moist; o[3] = mat;
+    while (this.owe >= PV && this.n < Math.min(PUSH_CAP + 40, this.cap)) {
+      const l = (Math.random() * 2 - 1) * halfW * 0.92, a = DX * (0.4 + Math.random() * 1.4);
+      const x = cx + fx * a + rx * l, z = cz + fz * a + rz * l;
+      if (!s.inside(x, z, 0.1)) break;
+      const y = Math.max(cutY, s.heightAt(x, z)) + DX * (0.5 + Math.random() * 0.8);
+      this.add(x, y, z, vx, 0, vz, PV, moist, mat, null, 0);
+      this.owe -= PV; this.pushed++;
+    }
+    // the heap: the highest point in the strip just ahead of the blade
+    let top = cutY;
+    const x = this.x;
+    for (let p = 0; p < this.n; p++) {
+      const ex = x[p * 3] - cx, ez = x[p * 3 + 2] - cz, a = ex * fx + ez * fz;
+      if (a < 0 || a > 1.2) continue;
+      const l = ex * rx + ez * rz;
+      if (l < -halfW || l > halfW) continue;
+      if (x[p * 3 + 1] > top) top = x[p * 3 + 1];
+    }
+    return Math.max(0, top - cutY);
+  }
+
+  // everything back into the ground where it is (a restart clears the ground after)
+  clear() { for (let i = this.n - 1; i >= 0; i--) this.melt(i); this.mesh.count = 0; this.mesh.visible = false; }
+
+  inFlight() { let v = this.owe; for (let i = 0; i < this.n; i++) v += this.vol[i]; return v; }
 
   // the last point moves into slot i
   remove(i) {
@@ -135,7 +250,7 @@ export class Mpm {
     this.C.copyWithin(i9, l9, l9 + 9); this.F.copyWithin(i9, l9, l9 + 9); this.T.copyWithin(i * 6, l * 6, l * 6 + 6);
     this.rot.copyWithin(i * 4, l * 4, l * 4 + 4);
     this.vol[i] = this.vol[l]; this.moist[i] = this.moist[l]; this.mat[i] = this.mat[l]; this.al[i] = this.al[l];
-    this.still[i] = this.still[l]; this.age[i] = this.age[l]; this.rc[i] = this.rc[l]; this.tint[i] = this.tint[l];
+    this.still[i] = this.still[l]; this.age[i] = this.age[l]; this.rc[i] = this.rc[l]; this.tint[i] = this.tint[l]; this.dn[i] = this.dn[l];
   }
 
   // a point goes back into the ground under it (or into its catcher)
@@ -222,7 +337,10 @@ export class Mpm {
   // ---------------------------------------------------------------- one frame
   // body: grains.js, whose machine bodies (drums) the points are kept out of, as its grains are
   step(dt, body = null) {
-    if (!this.n) { if (this.mesh.count) { this.mesh.count = 0; } return false; }
+    this.toolsFrame(body && body.fleet, dt);
+    // a push that ended with less than a point's sand owed: that sand goes back into the ground where the blade was
+    if (this.owe > 0 && (this.oweAge += dt) > 0.25) { const o = this.oweP; if (this.sand.inside(o[0], o[1])) this.sand.addMound(o[0], o[1], DX, this.owe, o[2], o[3], true); this.owe = 0; }
+    if (!this.n) { if (this.mesh.count) { this.mesh.count = 0; this.mesh.visible = false; } return false; }
     const t0 = performance.now();
     this.frame++;
     const sub = SUB, h = Math.min(dt, 1 / 30) / sub;
@@ -269,10 +387,13 @@ export class Mpm {
         }
       }
       // grid: velocity, gravity, the ground
-      const gh = this.gh, gn = this.gn, gdv = GRAV * h;
+      const gh = this.gh, gn = this.gn, gdv = GRAV * h, tv = _tv;
       for (let c = 0; c < nc; c++) {
         const o = c * CL; if (!L[o + 8]) continue;
-        const y0 = L[o + 1], sx = L[o + 3], sy = L[o + 4], sz = L[o + 5], base = L[o + 6], cb = L[o + 7];
+        const x0 = L[o], z0 = L[o + 2], y0 = L[o + 1], sx = L[o + 3], sy = L[o + 4], sz = L[o + 5], base = L[o + 6], cb = L[o + 7];
+        // (only clusters that reach a tool's bounds test their nodes against it)
+        let nT = 0;
+        for (const t of this.tools) { const w = t.w; if (w[3] >= x0 * DX && w[0] <= (x0 + sx) * DX && w[4] >= y0 * DX && w[1] <= (y0 + sy) * DX && w[5] >= z0 * DX && w[2] <= (z0 + sz) * DX) nT++; }
         for (let kz = 0; kz < sz; kz++) for (let kx = 0; kx < sx; kx++) {
           const q = cb + kz * sx + kx, g = gh[q];
           const nx0 = -gn[q * 2], nz0 = -gn[q * 2 + 1], nl = Math.sqrt(nx0 * nx0 + 1 + nz0 * nz0), nx = nx0 / nl, ny = 1 / nl, nz = nz0 / nl;
@@ -294,6 +415,8 @@ export class Mpm {
                 }
               }
             }
+            // the driven machine's steel: nodes inside it move with it
+            if (nT && this.toolAt((x0 + kx) * DX, Yw, (z0 + kz) * DX, tv)) { vx = tv[0]; vy = tv[1]; vz = tv[2]; }
             gv[n3] = vx; gv[n3 + 1] = vy; gv[n3 + 2] = vz;
           }
         }
@@ -313,7 +436,7 @@ export class Mpm {
         wx[0] = 0.5 * (1.5 - fx) ** 2; wx[1] = 0.75 - (fx - 1) ** 2; wx[2] = 0.5 * (fx - 0.5) ** 2;
         wy[0] = 0.5 * (1.5 - fy) ** 2; wy[1] = 0.75 - (fy - 1) ** 2; wy[2] = 0.5 * (fy - 0.5) ** 2;
         wz[0] = 0.5 * (1.5 - fz) ** 2; wz[1] = 0.75 - (fz - 1) ** 2; wz[2] = 0.5 * (fz - 0.5) ** 2;
-        let nvx = 0, nvy = 0, nvz = 0, b00 = 0, b01 = 0, b02 = 0, b10 = 0, b11 = 0, b12 = 0, b20 = 0, b21 = 0, b22 = 0;
+        let dm = 0, nvx = 0, nvy = 0, nvz = 0, b00 = 0, b01 = 0, b02 = 0, b10 = 0, b11 = 0, b12 = 0, b20 = 0, b21 = 0, b22 = 0;
         const n0 = base + iz * syx + iy * sx + ix;
         for (let k = 0; k < 3; k++) {
           const dz = (k - fz) * DX, wk = wz[k];
@@ -325,7 +448,7 @@ export class Mpm {
               const gx = w * gv[n3], gy = w * gv[n3 + 1], gz = w * gv[n3 + 2];
               nvx += gx; nvy += gy; nvz += gz;
               b00 += gx * dx; b10 += gy * dx; b20 += gz * dx;
-              sx0 += gx; sy0 += gy; sz0 += gz;
+              sx0 += gx; sy0 += gy; sz0 += gz; dm += w * gm[nr + i];
             }
             b01 += sx0 * dy; b11 += sy0 * dy; b21 += sz0 * dy;
             b02 += sx0 * dz; b12 += sy0 * dz; b22 += sz0 * dz;
@@ -333,6 +456,7 @@ export class Mpm {
         }
         C[p9] = b00 * k4; C[p9 + 1] = b01 * k4; C[p9 + 2] = b02 * k4; C[p9 + 3] = b10 * k4; C[p9 + 4] = b11 * k4; C[p9 + 5] = b12 * k4; C[p9 + 6] = b20 * k4; C[p9 + 7] = b21 * k4; C[p9 + 8] = b22 * k4;
         v[p3] = nvx; v[p3 + 1] = nvy; v[p3 + 2] = nvz;
+        if (st === sub - 1) this.dn[p] = dm / mass;
         x[p3] += nvx * h; x[p3 + 1] += nvy * h; x[p3 + 2] += nvz * h;
         this.plastic(p, h);
       }
@@ -351,7 +475,7 @@ export class Mpm {
       const p3 = p * 3, px = x[p3], py = x[p3 + 1], pz = x[p3 + 2];
       this.age[p] += dt;
       const sp = Math.hypot(v[p3], v[p3 + 1], v[p3 + 2]);
-      this.still[p] = sp < STILL_V ? this.still[p] + dt : 0;
+      this.still[p] = sp < STILL_V && !this.byTool(px, py, pz) ? this.still[p] + dt : 0;
       const ri = this.rc[p];
       if (ri >= 0) {
         const to = this.recv[ri];
@@ -460,13 +584,16 @@ export class Mpm {
       const i3 = i * 3, i4 = i * 4;
       P.set(this.x[i3], this.x[i3 + 1] + r * 0.4, this.x[i3 + 2]);
       q.set(this.rot[i4], this.rot[i4 + 1], this.rot[i4 + 2], this.rot[i4 + 3]);
-      const k = 0.85 + this.tint[i] * 0.3; S.set(r * k, r * k * 0.8, r * k);
+      // packed points drawn bigger, so they close up into one body of sand (the board's solid fill); lone ones stay lumps
+      const pk = Math.min(1, Math.max(0, (this.dn[i] - 0.35) / 0.6)), k = (0.85 + this.tint[i] * 0.3) * (1 + 0.45 * pk);
+      S.set(r * k, r * k * (0.8 - 0.15 * pk), r * k);
       m.compose(P, q, S); M.setMatrixAt(i, m);
       const gc = this.gcol[this.mat[i]] || this.gcol[0], w = this.moist[i];
       c.copy(w < 0.5 ? gc[0] : gc[1]).multiplyScalar(0.92 + this.tint[i] * 0.16); M.setColorAt(i, c);
     }
-    M.count = this.n;
+    M.count = this.n; M.visible = this.n > 0;
     M.instanceMatrix.needsUpdate = true; if (M.instanceColor) M.instanceColor.needsUpdate = true;
   }
 }
+const _m4 = new THREE.Matrix4(), _tv = new Float64Array(3);
 const _V = new Float64Array(9), _wx = new Float64Array(3), _wy = new Float64Array(3), _wz = new Float64Array(3);

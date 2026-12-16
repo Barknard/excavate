@@ -129,6 +129,7 @@ export class Grains {
     // with no sand in them (chips, rolls) stay grains here. Its mesh rides on this one, so the scene needs nothing new.
     this.mpm = MPM ? new Mpm(sand) : null;
     if (this.mpm) this.mesh.add(this.mpm.mesh);
+    if (this.mpm) sand.grainBlade = (cx, cz, fx, fz, halfW, cutY, got, moist, km, adv) => this.mpm.push(cx, cz, fx, fz, halfW, cutY, got, moist, km, adv);
     this.free = new Int32Array(MAX);
     for (let i = 0; i < MAX; i++) this.free[i] = MAX - 1 - i;
     this.nFree = MAX;

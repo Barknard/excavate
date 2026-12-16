@@ -869,6 +869,18 @@ export class Sand {
     let km = 0;
     for (let q = 1; q < gs.length; q++) if (gs[q] > gs[km]) km = q;
     const moist = mo / got;
+    // row 67, method 7 (?grains=mpm, grains.js): the blade of the machine being driven hands what it cuts to the sand
+    // points instead, and its steel pushes them (mpm.js). The hook answers the points' heap height against the blade,
+    // or -1 when they are full (the heap is built here as before).
+    if (this.grainBlade) {
+      const heap = this.grainBlade(cx, cz, fx, fz, halfW, cutY, got, moist, km, adv);
+      if (heap >= 0) {
+        st.face = Math.max(st.face, heap);
+        this.wakeCells(i0, j0, i1, j1);
+        if (out) { out.got = got; out.face = st.face; out.fwd = got; out.side = 0; out.top = 0; out.moist = moist; out.mat = km; }
+        return got;
+      }
+    }
     // where the cut sand goes: mostly back in front (most of what the edge takes is the heap itself, thrown on ahead
     // again). Off the ends: a share of the heap for each bit of ground covered, more as the blade fills. Over the top:
     // once the heap stands higher than the blade, a share of what it holds beyond what the blade can hold.
