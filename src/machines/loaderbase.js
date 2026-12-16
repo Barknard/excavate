@@ -6,6 +6,7 @@ import { ST, Y, YD, box, clamp, cyl, ease, lerp, loadKind, loadLook, mats, pin, 
 import { LIM, Machine, _w } from './machine.js';
 import { partLocal } from '../grains.js';
 import { anyNear, boxPoints, liftFor } from '../hull.js';
+import { groundLift } from '../tooldepth.js';
 import { truckComing } from '../team.js';
 import { dropFor, autoUnload, sandSpots, setUnloadSpot, unloadSpotOf } from '../teamup.js';
 
@@ -109,6 +110,7 @@ export class LoaderBase extends Machine {
   orderDone(T) { if (T && T.base !== undefined) this.spotAgain(T, T.base - this.spec.L.depth); }
 
   scoopTool(dt, v, s) {
+    this._scoopF = 3;   // (row 67: scooping, the bucket's lip is meant to be in the heap: applyArms leaves it there)
     const L = this.spec.L;
     if (v <= 1e-4) return 0.7;
     const lz = this.lipLocal(L.G[0], L.G[1])[0];
@@ -325,6 +327,19 @@ export class LoaderBase extends Machine {
       for (let k = 0; k < 4 && this.armA < 1.15; k++) {
         this.arms.updateMatrixWorld(true);
         const lift = liftFor(this, this.bucket, pts, 0.08);
+        if (lift <= 0.001) break;
+        this.armA = Math.min(1.15, this.armA + clamp(lift / (this.spec.L.armL * Math.max(0.3, Math.cos(this.armA))), 0.01, 0.25));
+        this.arms.rotation.x = -this.armA;
+        this.bucket.rotation.x = this.armA - this.tilt;
+      }
+    }
+    // row 67: nor deeper in the ground than a cut (carried low up a bank or into a heap's face, it rises over it)
+    if (this._scoopF > 0) this._scoopF--;
+    else if (this.sand) {
+      const pts = this._gPts || (this._gPts = boxPoints(this.bucket, new Set(), 1));
+      for (let k = 0; k < 4 && this.armA < 1.15; k++) {
+        this.arms.updateMatrixWorld(true);
+        const lift = groundLift(this.sand, this.bucket, pts, 0.25);
         if (lift <= 0.001) break;
         this.armA = Math.min(1.15, this.armA + clamp(lift / (this.spec.L.armL * Math.max(0.3, Math.cos(this.armA))), 0.01, 0.25));
         this.arms.rotation.x = -this.armA;
