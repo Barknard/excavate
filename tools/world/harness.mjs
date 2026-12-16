@@ -13,6 +13,6 @@ fs.writeFileSync(path.join(RUN, 'package.json'), '{"type":"module"}');
 fs.copyFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), 'boot.mjs'), path.join(RUN, 'boot.mjs'));
 const child = path.resolve(process.argv[2]);
 fs.copyFileSync(child, path.join(RUN, 'child.mjs'));
-const r = spawnSync(process.execPath, [...(process.env.PROF ? ["--cpu-prof", "--cpu-prof-dir=" + process.env.PROF] : []), path.join(RUN, 'child.mjs'), ...process.argv.slice(3)], { cwd: RUN, stdio: 'inherit', timeout: 30 * 60 * 1000 });
+const r = spawnSync(process.execPath, [...(process.env.NODEFLAGS ? process.env.NODEFLAGS.split(" ") : []), path.join(RUN, 'child.mjs'), ...process.argv.slice(3)], { cwd: RUN, stdio: 'inherit', timeout: 30 * 60 * 1000 });
 fs.rmSync(RUN, { recursive: true, force: true });
 process.exit(r.status ?? 1);

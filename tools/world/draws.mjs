@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 // Performance pass (world lane): check.mjs's heavy scene (sandbox, dusk, every machine on a work area, the crane
 // carrying, a finger shovelling, pushing, pouring and tipping) on one seed, then the draw calls a real renderer
 // would make, by what makes them (each counted object's own name, or the nearest named parent's), and the frame time.
@@ -45,7 +46,9 @@ const tick = () => {
 for (let i = 0; i < 120; i++) tick();
 // TIME: honest ms per call of the world's busy methods (wrapped on the instances, so inlining does not hide them)
 const acc = new Map();
-const wrap = (obj, name, label) => { const f = obj && obj[name]; if (typeof f !== 'function') return; obj[name] = function (...a) { const t0 = process.hrtime.bigint(); const r = f.apply(this, a); acc.set(label, (acc.get(label) || 0) + Number(process.hrtime.bigint() - t0) / 1e6); return r; }; };
+const per = new Map();
+const wrap = (obj, name, label) => { const f = obj && obj[name]; if (typeof f !== 'function') return; obj[name] = function (...a) { const t0 = process.hrtime.bigint(); const r = f.apply(this, a); const ms = Number(process.hrtime.bigint() - t0) / 1e6; acc.set(label, (acc.get(label) || 0) + ms); if (timing) { if (!per.has(label)) per.set(label, []); per.get(label).push(ms); } return r; }; };
+let timing = false;
 if (process.env.TIME) {
   const S = X.sand; for (const k of ['step', 'stepWater', 'settle', 'stepMoisture', 'seep', 'stepRiver', 'stepSprings', 'cutBelow', 'addMound', 'sample', 'heightAt', 'drawnAt']) wrap(S, k, 'sand.' + k);
   wrap(X.terrain, 'update', 'terrain.update');
@@ -55,18 +58,25 @@ if (process.env.TIME) {
   for (const m of X.fleet) wrap(m, 'update', 'machines.update');
 }
 const wst = [];
-if (process.env.WSTAT) { const S = X.sand, nb = S.nb, f0 = S.stepWater.bind(S); S.stepWater = (dt) => { f0(dt); let r = 0, wet = 0, wk = 0, L = 0; for (let b = 0; b < nb * nb; b++) { if (S.prevR[b]) r++; if (S.wetBlock[b]) wet++; if (S.wake[b]) wk++; } wst.push([r, wet, wk, S.maxD, S.maxU]); }; }
+const wcall = [];
+if (process.env.WSTAT) { const S = X.sand, nb = S.nb, f0 = S.stepWater.bind(S); S.stepWater = (dt) => { const sp = Math.sqrt(100 * Math.min(S.maxD, 0.25)) + S.maxU, ns = Math.max(1, Math.min(4, Math.ceil(sp * dt / (S.dx * 0.6)))); const t0 = process.hrtime.bigint(); f0(dt); const ms = Number(process.hrtime.bigint() - t0) / 1e6; let rr = 0; for (let b = 0; b < nb * nb; b++) rr += S.prevR[b]; wcall.push([ms, ns, rr, S.frame & 1, S.frame]); if (process.env.WMARK) console.log(`FRAME ${S.frame} ${ms.toFixed(1)}`); let r = 0, wet = 0, wk = 0, L = 0; for (let b = 0; b < nb * nb; b++) { if (S.prevR[b]) r++; if (S.wetBlock[b]) wet++; if (S.wake[b]) wk++; } wst.push([r, wet, wk, S.maxD, S.maxU]); }; }
 const tst = [];
 if (process.env.WSTAT) { const T = X.terrain, S = X.sand, nb = S.nb, u0 = T.update.bind(T); T.update = (f) => { let d = 0, wd = 0; for (let b = 0; b < nb * nb; b++) { if (S.dirty[b]) d++; if (S.wdirty && S.wdirty[b]) wd++; } tst.push([d, wd]); return u0(f); }; }
 let sess = null;
 if (process.env.PROF) { const { Session } = await import('node:inspector/promises'); sess = new Session(); sess.connect(); await sess.post('Profiler.enable'); await sess.post('Profiler.setSamplingInterval', { interval: 200 }); await sess.post('Profiler.start'); }
+timing = true; acc.clear();
 let worst = 0; const c0 = process.cpuUsage();
 for (let i = 0; i < 360; i++) { const f0 = process.cpuUsage(); tick(); const f = process.cpuUsage(f0); worst = Math.max(worst, (f.user + f.system) / 1000); }
-const cu = process.cpuUsage(c0);
+const cu = process.cpuUsage(c0); timing = false;
+const accT = new Map(acc);
 if (sess) { const { profile } = await sess.post('Profiler.stop'); (await import('node:fs')).writeFileSync(process.env.PROF, JSON.stringify(profile)); }
+if (wcall.length && process.env.WDUMP) fs.writeFileSync(process.env.WDUMP, wcall.map((e) => e.join(' ')).join('\n'));
+if (wcall.length) { const by = {}; for (const [ms, ns, rr] of wcall) { const k = 'nsub ' + ns; (by[k] = by[k] || []).push([ms, rr]); } for (const [k, v] of Object.entries(by)) { const ms = v.map((e) => e[0]).sort((a, b) => a - b); console.log(`  ${k}: ${v.length} calls, median ${ms[ms.length >> 1].toFixed(3)} ms, mean ${(ms.reduce((a, b) => a + b, 0) / ms.length).toFixed(3)}, region ${(v.reduce((a, e) => a + e[1], 0) / v.length).toFixed(0)} blocks`); } }
 if (wst.length) { const avg = (k) => (wst.reduce((t, s) => t + s[k], 0) / wst.length).toFixed(2); console.log(`water steps ${wst.length}: region ${avg(0)} blocks, wet ${avg(1)}, moving ${avg(2)}, maxD ${avg(3)}, maxU ${avg(4)}`); }
 if (tst.length) { const avg = (k) => (tst.reduce((t, s) => t + s[k], 0) / tst.length).toFixed(1); console.log(`terrain redraws ${tst.length}: sand blocks ${avg(0)} a frame, water-only blocks ${avg(1)}`); }
-if (acc.size) { const tot = [...acc].filter(([k]) => !/sand\.(stepWater|settle|stepMoisture|seep|stepRiver|stepSprings)$/.test(k)); for (const [k, v] of [...acc].sort((a, b) => b[1] - a[1])) console.log(`  ${(v / 360).toFixed(3).padStart(7)} ms  ${k}`); }
+if (acc.size) { const tot = [...acc].filter(([k]) => !/sand\.(stepWater|settle|stepMoisture|seep|stepRiver|stepSprings)$/.test(k)); for (const [k, v] of [...accT].sort((a, b) => b[1] - a[1])) { const a = (per.get(k) || []).sort((x, y) => x - y), pc = (f) => a.length ? a[Math.min(a.length - 1, Math.floor(a.length * f))].toFixed(3) : '-'; console.log(`  ${(v / 360).toFixed(3).padStart(7)} ms a frame  ${k}   (${a.length} calls: median ${pc(0.5)}, 90% ${pc(0.9)}, max ${pc(1)})`); } }
+{ const S = X.sand; let hh = 0; for (const a of [S.h, S.w, S.m, S.sed, S.ux, S.uz, S.vx, S.vz, S.mat, S.pack]) { const u = new Uint8Array(a.buffer, a.byteOffset, a.byteLength); for (let i = 0; i < u.length; i++) hh = (Math.imul(hh, 31) + u[i]) | 0; } console.log(`sand hash after the timed frames ${hh}`); }
+{ const T = X.terrain; let hh = 0; for (const at of [T.pos, T.nrm, T.col, T.gmat, T.gmat2, T.wpos, T.wdep, T.wflow, T.widx]) { if (!at) continue; const a = at.array; const u = new Uint8Array(a.buffer, a.byteOffset, a.byteLength); for (let i = 0; i < u.length; i++) hh = (Math.imul(hh, 31) + u[i]) | 0; } console.log(`terrain hash after the timed frames ${hh} (water draws ${T.water ? T.water.geometry.drawRange.count : "none"})`); }
 console.log(`seed ${seed}: heavy ${((cu.user + cu.system) / 1000 / 360).toFixed(2)} ms a frame, worst ${worst.toFixed(0)} ms`);
 
 // the draw calls: hook the renderer the game made, count as check.mjs's stand-in does, by owner
