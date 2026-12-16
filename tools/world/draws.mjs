@@ -56,6 +56,8 @@ if (process.env.TIME) {
 }
 const wst = [];
 if (process.env.WSTAT) { const S = X.sand, nb = S.nb, f0 = S.stepWater.bind(S); S.stepWater = (dt) => { f0(dt); let r = 0, wet = 0, wk = 0, L = 0; for (let b = 0; b < nb * nb; b++) { if (S.prevR[b]) r++; if (S.wetBlock[b]) wet++; if (S.wake[b]) wk++; } wst.push([r, wet, wk, S.maxD, S.maxU]); }; }
+const tst = [];
+if (process.env.WSTAT) { const T = X.terrain, S = X.sand, nb = S.nb, u0 = T.update.bind(T); T.update = (f) => { let d = 0, wd = 0; for (let b = 0; b < nb * nb; b++) { if (S.dirty[b]) d++; if (S.wdirty && S.wdirty[b]) wd++; } tst.push([d, wd]); return u0(f); }; }
 let sess = null;
 if (process.env.PROF) { const { Session } = await import('node:inspector/promises'); sess = new Session(); sess.connect(); await sess.post('Profiler.enable'); await sess.post('Profiler.setSamplingInterval', { interval: 200 }); await sess.post('Profiler.start'); }
 let worst = 0; const c0 = process.cpuUsage();
@@ -63,13 +65,14 @@ for (let i = 0; i < 360; i++) { const f0 = process.cpuUsage(); tick(); const f =
 const cu = process.cpuUsage(c0);
 if (sess) { const { profile } = await sess.post('Profiler.stop'); (await import('node:fs')).writeFileSync(process.env.PROF, JSON.stringify(profile)); }
 if (wst.length) { const avg = (k) => (wst.reduce((t, s) => t + s[k], 0) / wst.length).toFixed(2); console.log(`water steps ${wst.length}: region ${avg(0)} blocks, wet ${avg(1)}, moving ${avg(2)}, maxD ${avg(3)}, maxU ${avg(4)}`); }
+if (tst.length) { const avg = (k) => (tst.reduce((t, s) => t + s[k], 0) / tst.length).toFixed(1); console.log(`terrain redraws ${tst.length}: sand blocks ${avg(0)} a frame, water-only blocks ${avg(1)}`); }
 if (acc.size) { const tot = [...acc].filter(([k]) => !/sand\.(stepWater|settle|stepMoisture|seep|stepRiver|stepSprings)$/.test(k)); for (const [k, v] of [...acc].sort((a, b) => b[1] - a[1])) console.log(`  ${(v / 360).toFixed(3).padStart(7)} ms  ${k}`); }
 console.log(`seed ${seed}: heavy ${((cu.user + cu.system) / 1000 / 360).toFixed(2)} ms a frame, worst ${worst.toFixed(0)} ms`);
 
 // the draw calls: hook the renderer the game made, count as check.mjs's stand-in does, by owner
 const R = X.renderer || X.playlog?.renderer;
 let scene = X.excavator.root; while (scene.parent) scene = scene.parent;
-let cam = null; const r0 = R.render.bind(R); R.render = (s, c) => { if (s === scene) cam = c; return r0(s, c); };
+let cam = null, counting = false; const r0 = R.render.bind(R); R.render = (s, c) => { s.onBeforeRender?.(R, s, c, null); if (s === scene) { cam = c; if (counting) { s.updateMatrixWorld(); count(); } } return r0(s, c); };   // as check.mjs's stand-in renderer does
 tick(); if (!cam) { console.log('no camera seen'); process.exit(1); }
 const fr = new THREE.Frustum(), pv = new THREE.Matrix4();
 const by = new Map(), tby = new Map();
@@ -110,7 +113,8 @@ const count = () => {
   walk(scene);
 };
 let best = null;
-for (let i = 0; i < 30; i++) { tick(); count(); if (!best || calls > best.calls) best = { calls, tris, by: new Map(by), tby: new Map(tby) }; }
+counting = true;
+for (let i = 0; i < 30; i++) { tick(); if (!best || calls > best.calls) best = { calls, tris, by: new Map(by), tby: new Map(tby) }; }
 console.log(`draw calls ${best.calls} (worst of 30 frames), triangles ${Math.round(best.tris / 1000)}k`);
 const tops = new Map();
 for (const [k, v] of best.by) { const t = k.split('  ')[0].replace(/^machine:.*/, 'machines'); tops.set(t, (tops.get(t) || 0) + v); }

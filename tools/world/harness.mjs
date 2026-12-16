@@ -7,7 +7,7 @@ const RUN = fs.mkdtempSync(path.join(os.tmpdir(), 'water-test-'));
 fs.mkdirSync(path.join(RUN, 'node_modules/three'), { recursive: true });
 fs.writeFileSync(path.join(RUN, 'node_modules/three/package.json'), '{"name":"three","type":"module","main":"index.js"}');
 fs.writeFileSync(path.join(RUN, 'node_modules/three/index.js'), `export * from ${JSON.stringify(pathToFileURL(path.join(GAME, 'vendor/three.min.js')).href)};
-export class WebGLRenderer { constructor() { this.shadowMap = {}; this.pr = 1; globalThis.__renders = 0; } setPixelRatio(p) { this.pr = p; } getPixelRatio() { return this.pr; } setSize() {} render(scene) { globalThis.__renders++; scene.updateMatrixWorld(); } }\n`);
+export class WebGLRenderer { constructor() { this.shadowMap = {}; this.pr = 1; globalThis.__renders = 0; } setPixelRatio(p) { this.pr = p; } getPixelRatio() { return this.pr; } setSize() {} render(scene) { globalThis.__renders++; if (scene.matrixWorldAutoUpdate !== false || process.env.FORCE_UMW) scene.updateMatrixWorld(); } }   // (as three does: main.js updates the matrices itself in drawScene)\n`);
 fs.cpSync(path.join(GAME, 'src'), path.join(RUN, 'src'), { recursive: true });
 fs.writeFileSync(path.join(RUN, 'package.json'), '{"type":"module"}');
 fs.copyFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), 'boot.mjs'), path.join(RUN, 'boot.mjs'));
