@@ -367,3 +367,124 @@ export class Beacon {
     return true;
   }
 }
+
+// ---------- the site manager's light bar (row 50) ----------
+// A full-width amber bar across the pickup's roof in place of the round beacon: N amber lens segments under a clear
+// cover, dark end caps. Two bright spots sweep out from the middle to both ends and back on a smooth cosine curve
+// over a soft base glow (2.4 s round trip, so each segment brightens about once a second at most: well under the
+// 3-a-second photosensitive limit, and no hard on/off). A soft amber pool on the ground under the front follows the
+// level. Same API as Beacon (group, drop, update, layoutPool, setGround), so the machine base uses either.
+// Never through solid things: the glows use the same occlusion probe as the beacon; the lenses and cover are ordinary
+// depth-tested meshes (the cover writes no depth, the lenses do). Cheap: the segments are one instanced mesh with a
+// colour each (one draw), the caps one mesh, the cover one, two glow sprites.
+const BAR_PERIOD = 2.4;
+let BS = null;
+function barShared() {
+  if (BS) return BS;
+  BS = { seg: new THREE.BoxGeometry(1, 1, 1) };
+  return BS;
+}
+export class LightBar {
+  constructor({ dotTexture, width = 1.4, n = 8, drop = 2.0, ground = null, shade = null } = {}) {
+    const s = shared(), bs = barShared();
+    this.drop = drop; this.scale = 1; this.ground = ground; this.shade = shade;
+    this.n = n; this.width = width;
+    this.seen = 1; this.seenWant = 1; this.query = null; this.asking = false; this.waiting = false;
+    this.tick = (Math.random() * 3) | 0;
+    this.level = 0; this.phase = Math.random(); this.lit = true;
+    const g = this.group = new THREE.Group();
+    const sw = width / n;
+    // the lens segments: one instanced mesh, a colour per segment
+    this.segMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    this.segs = new THREE.InstancedMesh(bs.seg, this.segMat, n);
+    const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(sw * 0.84, 0.07, 0.17), p = new THREE.Vector3();
+    for (let k = 0; k < n; k++) { p.set(-width / 2 + sw * (k + 0.5), 0.045, 0); m4.compose(p, q, sc); this.segs.setMatrixAt(k, m4); this.segs.setColorAt(k, new THREE.Color(0.45, 0.28, 0.08)); }
+    this.segs.frustumCulled = false;
+    g.add(this.segs);
+    // the dark base and end caps under and round the lenses (one merged mesh)
+    const parts = [{ geo: new THREE.BoxGeometry(width + 0.04, 0.025, 0.22), matrix: at(0, 0.0125, 0), color: 0x2a2d31 }];
+    for (const sx of [-1, 1]) parts.push({ geo: new THREE.BoxGeometry(0.05, 0.1, 0.22), matrix: at(sx * (width / 2 + 0.03), 0.05, 0), color: 0x2a2d31 });
+    const base = new THREE.Mesh(mergeColored(parts), toon(0xffffff, { vertexColors: true }));
+    base.castShadow = true;
+    g.add(base);
+    // the clear cover
+    this.coverMat = new THREE.MeshBasicMaterial({ color: 0xffd9a0, transparent: true, opacity: 0.14, depthWrite: false });
+    const cover = new THREE.Mesh(bs.seg, this.coverMat);
+    cover.scale.set(width + 0.02, 0.09, 0.21); cover.position.y = 0.05; cover.renderOrder = 2;
+    g.add(cover);
+    // the two sweeping glows
+    this.glows = [0, 1].map(() => {
+      const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: dotTexture || null, color: 0xffa531, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending }));
+      sp.scale.setScalar(0.42); sp.position.y = 0.06; sp.renderOrder = 4; sp.visible = false;
+      g.add(sp);
+      return sp;
+    });
+    // the visibility probe, as the beacon's
+    this.probe = new THREE.Mesh(s.probeGeo, s.probeMat);
+    this.probe.frustumCulled = false; this.probe.renderOrder = -5; this.probe.visible = false;
+    this.probe.onBeforeRender = (renderer, scene, camera) => this.probeBegin(renderer, camera);
+    this.probe.onAfterRender = () => this.probeEnd();
+    this.probe.position.y = 0.06 - BULB_Y;
+    g.add(this.probe);
+    // a soft amber pool on the ground in front
+    this.poolMat = new THREE.MeshBasicMaterial({ map: dotTexture || null, color: 0xff9a2e, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+    this.pool = new THREE.Mesh(s.poolGeo, this.poolMat);
+    this.pool.renderOrder = 1; this.pool.frustumCulled = false; this.pool.visible = false;
+    g.add(this.pool);
+    this.layoutPool();
+  }
+  setGround(fn) { this.ground = fn; }
+  layoutPool() {
+    this.poolDist = Math.max(1.6, Math.min(2.6, this.drop * 1.05));
+    this.pool.position.set(0, -this.drop + 0.05, this.poolDist);
+    this.pool.scale.set(2.6, 1, 2.2);
+  }
+  update(dt, time, on = 1) {
+    on = on > 1 ? 1 : on < 0 ? 0 : on;
+    this.level += (on - this.level) * Math.min(1, dt * 4);
+    const L = this.level, n = this.n, c = _barC;
+    if (L < 0.003 && on <= 0) {
+      if (this.lit) {
+        this.lit = false; this.level = 0;
+        c.setRGB(0.45, 0.28, 0.08);
+        for (let k = 0; k < n; k++) this.segs.setColorAt(k, c);
+        this.segs.instanceColor.needsUpdate = true;
+        for (const sp of this.glows) sp.visible = false;
+        this.pool.visible = false; this.probe.visible = false;
+        this.seen = this.seenWant = 1;
+      }
+      return false;
+    }
+    this.lit = true;
+    this.look(dt);
+    const seen = this.seen;
+    this.phase = (this.phase + dt / BAR_PERIOD) % 1;
+    const half = (n - 1) / 2, d = half * (0.5 - 0.5 * Math.cos(this.phase * TAU));
+    for (let k = 0; k < n; k++) {
+      const u = Math.abs(k - half) - d, b = Math.exp(-u * u / 0.7), v = L * (0.25 + 0.75 * b);
+      c.setRGB(Math.min(1, 0.45 + 0.55 * v), 0.27 + 0.38 * v + 0.12 * v * b, 0.07 + 0.08 * v * b);
+      this.segs.setColorAt(k, c);
+    }
+    this.segs.instanceColor.needsUpdate = true;
+    const sw = this.width / n;
+    this.glows[0].position.x = -d * sw; this.glows[1].position.x = d * sw;
+    const op = L * 0.5 * seen;
+    for (const sp of this.glows) { sp.visible = op > 0.01; sp.material.opacity = op; }
+    // the pool: kept on the sand, faded under the machine's own body
+    const e = this.group.matrixWorld.elements;
+    let lit = 1;
+    if (e[15] === 1 && (this.ground || this.shade)) {
+      const hl = Math.hypot(e[8], e[10]) || 1, px = e[12] + e[8] / hl * this.poolDist, pz = e[14] + e[10] / hl * this.poolDist;
+      if (this.shade) lit = this.shade(px, pz);
+      if (this.ground) { const sc = Math.hypot(e[4], e[5], e[6]) || 1, y = (this.ground(px, pz) + 0.05 - e[13]) / sc; if (y < 0 && y > -6 / sc) this.pool.position.y = y; }
+    }
+    this.poolLit = this.poolLit === undefined ? lit : this.poolLit + (lit - this.poolLit) * Math.min(1, dt * 8);
+    this.poolMat.opacity = L * 0.26 * this.poolLit;
+    this.pool.visible = this.poolMat.opacity > 0.005;
+    return true;
+  }
+}
+const _barC = new THREE.Color();
+LightBar.prototype.probeBegin = Beacon.prototype.probeBegin;
+LightBar.prototype.probeEnd = Beacon.prototype.probeEnd;
+LightBar.prototype.look = Beacon.prototype.look;

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { Beacon } from '../beacon.js';
+import { Beacon, LightBar } from '../beacon.js';
 import { routeSearch } from '../nav.js';
 import { areaFeel } from '../travel.js';
 import { settle, settled, takenBy, overlapAt, blocked, traffic, bump, backOff, sideStep, clearOf, askAside, takeGiveWay, passGiveWay, standoff, moved as movedNow } from '../contact.js';
@@ -73,7 +73,9 @@ export class Machine {
       const out = Math.max(Math.abs(lx - bo.x) - hs.x, Math.abs(lz - bo.z) - hs.z);
       return clamp((out + 0.1) / 0.8, 0, 1);
     } : null;
-    this.beacon = new Beacon({ dotTexture: this.dotTexture, scale: s.beaconScale || 1, drop: bm ? bm.position.y : 2, ground: (x, z) => this.ground(x, z), shade });
+    // the top light: the round rotating beacon, or (spec.lightBar: { w, n }) a full-width light bar (the site pickup)
+    const Top = s.lightBar ? LightBar : Beacon;
+    this.beacon = new Top({ dotTexture: this.dotTexture, scale: s.beaconScale || 1, drop: bm ? bm.position.y : 2, ground: (x, z) => this.ground(x, z), shade, width: s.lightBar && s.lightBar.w, n: s.lightBar && s.lightBar.n });
     (bm || this.body).add(this.beacon.group);
     this.exhaustTip = this.part('exhaustAt') || this.body;
     this.lensMat = new THREE.MeshBasicMaterial({ color: 0x6d6a5c });

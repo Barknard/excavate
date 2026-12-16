@@ -15,6 +15,7 @@ export const ACTIONS = {
   roll: { what: 'pack the ground firm', methods: ['rollTool'] },
   lift: { what: 'pick things up with a crane arm', methods: ['pickSteps', 'craneSteps'] },
   break: { what: 'hammer rock into smaller pieces', methods: ['breakSteps'] },
+  winch: { what: 'pull a stuck machine free, or drag a log or a small rock, on a cable from a front winch (winch.js addWinch)', methods: ['winchSteps'] },
 };
 // true when machine class C has a method for verb v
 export function canDo(C, v) {

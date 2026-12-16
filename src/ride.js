@@ -163,6 +163,7 @@ export function sagAt(sag, z, A) {
 //     mass     its own weight (1 is a middling machine); spread: how widely tracks or a wide drum spread it (1 = tyres)
 //     bounce   how lively its springs are (1 = tyres, 0.3 = tracks or a heavy drum); lean: extra roll on side slopes
 //     freq, damp  its springs when empty; slosh: 1 for a tank of water
+//     tread    tyres that grip soft, wet and slippery ground better than plain ones (1; the site pickup's 4x4 mud tyres 1.35)
 //   H.ride = ride           the springs it tunes (a heavier load rides lower, slower and with less bounce)
 //   H.carry(extra)          the weight of the load now
 //   H.sense(sand, x, z)     look at the ground under it (sand.groundFeel when the sand has it, else plain dry sand)
@@ -181,7 +182,8 @@ const THR0 = 0.2;   // pulling away starts at this share of full speed
 const SLURRY = 0.6; // how much softer the ground goes under standing water
 
 export class Heft {
-  constructor({ mass = 1, spread = 1, track = false, bounce = 1, lean = 0.1, freq = 2.6, damp = 0.32, slosh = 0 } = {}) {
+  constructor({ mass = 1, spread = 1, track = false, bounce = 1, lean = 0.1, freq = 2.6, damp = 0.32, slosh = 0, tread = 1 } = {}) {
+    this.tread = tread;
     this.mass0 = mass; this.mass = mass; this.spread = spread; this.track = track; this.bounce = bounce; this.lean = lean;
     this.freq = freq; this.damp = damp; this.sloshK = slosh; this.fill = 1;
     this.ride = null; this.tuned = false;
@@ -240,10 +242,10 @@ export class Heft {
     // uphill is slow (slower when heavy), downhill a touch quicker; firm ground is a little quicker than loose sand,
     // puddles drag tyres more than tracks, and a heavy machine ploughs a little through soft going
     let g = 1 - up * (T ? 1.1 : 1.6) * (0.75 + 0.25 * hv) + down * 0.3;
-    g += (1 - Math.min(1, this.soft)) * 0.1 - this.puddle * (T ? 0.12 : 0.3) * (0.7 + 0.3 * hv)
+    g += (1 - Math.min(1, this.soft)) * 0.1 - this.puddle * (T ? 0.12 : 0.3 / this.tread) * (0.7 + 0.3 * hv)
       - Math.max(0, this.soft - 0.5) * 0.12 * Math.max(0, hv - 1);
     // grip: what the climb, the slurry and pulling away ask of the ground, against what the ground can give
-    const avail = this.gripG * (T ? 1.35 : 1);
+    const avail = this.gripG * (T ? 1.35 : this.tread);
     const needC = up * (1 + 0.35 * hv) + this.puddle * 0.15;
     const need = needC + this.puddle * 0.2 + (1 - this.thr) * 0.35 * hv * (T ? 0.5 : 1);
     const k = Math.min(1, dt * 4);
