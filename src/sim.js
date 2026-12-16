@@ -281,12 +281,13 @@ export class Sand {
     this.wRect = new Int32Array(NB * 6);   // what each listed block's water step works (see stepWater)
     this.wKey = new Int32Array(NB).fill(-1);
     this.act = new Float32Array(NB);     // water moved in each block this frame
-    // the once-a-frame pass (soaking, erosion, the drawn flow) visits half the blocks each frame (see stepWater), so it
-    // keeps what it found for each block until its next visit: too slow to see (bCalm), still soaking or being topped up
-    // (bKeep), and the deepest water and fastest flow of each half (maxDp, maxUp)
+    // the once-a-frame pass (soaking, erosion, the drawn flow) visits a quarter of the blocks each frame (see stepWater),
+    // so it keeps what it found for each block until its next visit: too slow to see (bCalm), still soaking or being
+    // topped up (bKeep), and the deepest water and fastest flow of each quarter (maxDp, maxUp)
     this.bCalm = new Uint8Array(NB); this.bKeep = new Float32Array(NB);
+    this.fDry = new Uint8Array(NB);      // blocks the water's flow found dry through and through when last worked (wFlowBlock)
     this.bDrop = new Float32Array(NB);   // silt each block's still water has let fall since its slumps were last woken (DROP_WAKE)
-    this.maxDp = [0, 0]; this.maxUp = [0, 0];
+    this.maxDp = [0, 0, 0, 0]; this.maxUp = [0, 0, 0, 0];   // (a quarter of the blocks each: see stepWater)
     this.advK = new Int32Array(2 * BLOCK * BLOCK); this.advV = new Float32Array(2 * BLOCK * BLOCK);
     this.wetBlock = new Uint8Array(NB);  // blocks holding any water
     this.blockW = new Float64Array(NB);  // water held by each block
@@ -1443,23 +1444,31 @@ export class Sand {
     // the step's numbers for the per-block helpers below (wFlowBlock, wMoveBlock, wSoakBlock). The work is split into
     // small methods so V8 keeps them in fast code: as one big method it fell back to slow code for several frames at a
     // time whenever the water did something new (a pour, a fast run), about 1 ms a frame on average (draws.mjs TIME)
-    const C = this.wcon;
+    const C = this.wcon, fDry = this.fDry;
     C[0] = gdt; C[1] = cf; C[2] = umax; C[3] = lin; C[4] = visc; C[5] = rest; C[6] = fric; C[7] = thin;
     for (let s = 0; s < nsub; s++) {
       // 2a. accelerate each edge by the surface slope, damp it, and find the water it wants to carry.
       // Blocks run in ascending order, so when a cell is reached its left and lower edges are already
       // done and the share of its water it may give away can be worked out at once.
-      for (let q = 0; q < L; q++) { const o = q * 6; if (wr[o] < wr[o + 1]) this.wFlowBlock(C, wr[o], wr[o + 1], wr[o + 2], wr[o + 3], wr[o + 4], wr[o + 5]); }
+      for (let q = 0; q < L; q++) { const o = q * 6; if (wr[o] < wr[o + 1]) this.wFlowBlock(C, wr[o], wr[o + 1], wr[o + 2], wr[o + 3], wr[o + 4], wr[o + 5], list[q]); }
       // 2c. move the water (and any sand it carries) across the edges
-      for (let q = 0; q < L; q++) { const o = q * 6; if (wr[o] < wr[o + 1]) this.wMoveBlock(list[q], wr[o], wr[o + 1], wr[o + 2], wr[o + 3]); }
+      // (a block whose flow found it dry through and through has no water to move: fDry, see wFlowBlock)
+      for (let q = 0; q < L; q++) { const o = q * 6; if (wr[o] < wr[o + 1] && !fDry[list[q]]) this.wMoveBlock(list[q], wr[o], wr[o + 1], wr[o + 2], wr[o + 3]); }
     }
 
     // 3. soak into dry sand, dry thin films, flow velocity for the renderer, a little erosion, and the flow carrying
-    // its momentum along. Nothing here needs every frame, so each frame does half the blocks (a checkerboard, so no
-    // two side by side) with twice the time step: the same water for about half the cost.
-    const par = this.frame & 1;
-    dt *= 2;
-    const ca = W_ADV * dt / dx;
+    // its momentum along. Nothing here needs every frame. The momentum carried along (wAdvBlock) does half the blocks
+    // each frame (a checkerboard, so no two side by side) with twice the time step; the rest (wSoakBlock) a quarter of
+    // them (every other block both ways) with four times the step: the same water for about a third of the cost. (Row
+    // 76: with the river in view, all of it every other frame was a third of the water's time. The momentum keeps the
+    // shorter step because four frames' worth in one go is more than its upwind step can carry on a fast river.)
+    const par = this.frame & 1, col = this.frame & 3;
+    const ca = W_ADV * dt * 2 / dx;
+    for (let q = 0; q < L; q++) {
+      const b = list[q];
+      if (((b % nb + ((b / nb) | 0)) & 1) === par) this.wAdvBlock(b, ca);
+    }
+    dt *= 4;
     const film = 0.0004 * dt * this.evapMul;   // (evapMul: the weather's dry air and sun, weather.js; 1 without it)
     const smooth = 1 - Math.exp(-dt * 8); // the drawn flow eases, so nothing flickers
     const eroMax = W_ERODE_MAX * dt;
@@ -1469,16 +1478,16 @@ export class Sand {
     // the river backed up behind a dam: each of its cells gets an even share of what the river brings in
     const pushTop = sea + POOL_MAX;
     const pushA = this.pushN > 0 ? Math.min(PUSH_RATE, PUSH_MAX / this.pushN) * dt : 0;
-    C[8] = dt; C[9] = ca; C[10] = film; C[11] = smooth; C[12] = eroMax; C[13] = sea; C[14] = seaUp; C[15] = seaDown;
+    C[8] = dt; C[9] = 0; C[10] = film; C[11] = smooth; C[12] = eroMax; C[13] = sea; C[14] = seaUp; C[15] = seaDown;
     C[16] = pushTop; C[17] = pushA; C[20] = 0; C[21] = 0;
     for (let q = 0; q < L; q++) {
       const b = list[q];
-      if (((b % nb + ((b / nb) | 0)) & 1) === par) this.wSoakBlock(b, C);
+      if ((((b % nb) & 1) | ((((b / nb) | 0) & 1) << 1)) === col) this.wSoakBlock(b, C);
     }
-    const newMaxD = C[20], newMaxU = C[21];
-    this.maxDp[par] = newMaxD; this.maxUp[par] = newMaxU;
-    this.maxD = Math.max(newMaxD, this.maxDp[par ^ 1]);
-    this.maxU = Math.max(newMaxU, this.maxUp[par ^ 1]);
+    const mD = this.maxDp, mU = this.maxUp;
+    mD[col] = C[20]; mU[col] = C[21];
+    this.maxD = Math.max(mD[0], mD[1], mD[2], mD[3]);
+    this.maxU = Math.max(mU[0], mU[1], mU[2], mU[3]);
 
     let total = 0, anyWake = false;
     for (let b = 0; b < NB; b++) {
@@ -1493,13 +1502,31 @@ export class Sand {
   // 2a and 2b of stepWater for one block (C: the step's numbers, see stepWater)
   // (iS..iE, jS..jE: the cells to work, the whole block or a still block's strip, see stepWater; eR, eT: whether the
   // edges past its right and top side are worked too)
-  wFlowBlock(C, iS, iE, jS, jE, eR, eT) {
+  // (b: the block; fDry[b] notes that it was found dry through and through, see below)
+  wFlowBlock(C, iS, iE, jS, jE, eR, eT, b) {
     const n = this.n;
     const h = this.h, w = this.w, ux = this.ux, uz = this.uz, fx = this.fx, fz = this.fz, sc = this.wd;
     const rough = this.rough, shore = this.shore;
     const gdt = C[0], cf = C[1], umax = C[2], lin = C[3], visc = C[4], rest = C[5], fric = C[6], thin = C[7];
     const iLast = eR ? iE : iE - 1;
     const jLast = eT ? jE : jE - 1;
+    // A dry block (the ring round water is mostly dry blocks): the last time it was worked every row of it was dry, so
+    // all its edges were set to rest, and nothing has set them going since (no water, so nothing moved, and the
+    // momentum pass leaves a cell without water alone). Still dry through and through, it would only write the same
+    // zeros again: skip it. (A dry cell's 2b share is 1 and stays 1: nothing can flow out of a cell with no water.)
+    const nb = this.nb, B = BLOCK, bi = b % nb, bj = (b / nb) | 0;
+    const full = iS === bi * B && jS === bj * B && iE === Math.min(n, iS + B) && jE === Math.min(n, jS + B);
+    const fDry = this.fDry;
+    if (fDry[b] && full) {
+      let dry = true;
+      for (let j = jS; j < jE && dry; j++) {
+        const r = j * n, e = r + iE + (iLast === iE ? 1 : 0);
+        for (let k = r + iS; k < e; k++) if (w[k] >= W_DRY) { dry = false; break; }
+        if (dry && j < jLast) for (let k = r + n + iS, e2 = r + n + iE; k < e2; k++) if (w[k] >= W_DRY) { dry = false; break; }
+      }
+      if (dry) return;
+    }
+    let allDry = full;
     for (let j = jS; j < jE; j++) {
       // a dry row (and dry under it, and at its far end): every edge rests, so only the zeros and 2b (as below)
       let dry = true;
@@ -1517,6 +1544,7 @@ export class Sand {
         }
         continue;
       }
+      allDry = false;
       let mkc = -1;   // the lumps under the next cell, worked out already for the edge to it
       for (let i = iS, k = j * n + iS; i < iE; i++, k++) {
         const wk = w[k], hk = h[k], sk = hk + wk;
@@ -1584,6 +1612,7 @@ export class Sand {
         sc[k] = o > wk ? wk / o : 1;
       }
     }
+    fDry[b] = allDry ? 1 : 0;
   }
 
   // 2c of stepWater for one block: move the water (and any sand it carries) across its edges
@@ -1630,6 +1659,49 @@ export class Sand {
     if (moved > 0) this.wdirty[b] = 1;   // the surface is redrawn every frame it moves
   }
 
+  // 3 of stepWater, the momentum carried along, for one block (ca: the upwind step's reach per speed, see stepWater).
+  // First-order upwind, u . grad u: each of a wet cell's two edges takes on some of the speed of the edge upstream of
+  // it, along the flow and across it. Worked out from this frame's speeds and applied once the block is done, so the
+  // order of the cells doesn't matter.
+  wAdvBlock(b, ca) {
+    const n = this.n, nb = this.nb, B = BLOCK, w = this.w, ux = this.ux, uz = this.uz, advK = this.advK, advV = this.advV;
+    const bi = b % nb, bj = (b / nb) | 0;
+    const iS = bi * B, iE = Math.min(n, iS + B), jS = bj * B, jE = Math.min(n, jS + B);
+    let an = 0;
+    for (let j = jS; j < jE; j++) {
+      for (let i = iS, k = j * n + iS; i < iE; i++, k++) {
+        if (w[k] < 1e-4) continue;   // (the soaking pass takes the last 0.1 mm as dried up: no water to carry anything)
+        const cu = 0.5 * (ux[k] + (i > 0 ? ux[k - 1] : 0));
+        const cv = 0.5 * (uz[k] + (j > 0 ? uz[k - n] : 0));
+        const sa = (cu < 0 ? -cu : cu) + (cv < 0 ? -cv : cv);
+        if (sa <= W_ADV_MIN) continue;
+        let u0 = ux[k];
+        if (i < n - 1) {
+          const v0 = j > 0 ? 0.25 * (uz[k] + uz[k + 1] + uz[k - n] + uz[k - n + 1]) : 0.5 * (uz[k] + uz[k + 1]);
+          let cx = u0 * ca, cz = v0 * ca;
+          if (cx > 0.45) cx = 0.45; else if (cx < -0.45) cx = -0.45;
+          if (cz > 0.45) cz = 0.45; else if (cz < -0.45) cz = -0.45;
+          const gx = u0 > 0 ? (i > 0 ? u0 - ux[k - 1] : 0) : ux[k + 1] - u0;
+          const gz = v0 > 0 ? (j > 0 ? u0 - ux[k - n] : 0) : (j < n - 1 ? ux[k + n] - u0 : 0);
+          const du = cx * gx + cz * gz;
+          if (du !== 0) { advK[an] = k; advV[an++] = -du; }
+        }
+        u0 = uz[k];
+        if (j < n - 1) {
+          const v0 = i > 0 ? 0.25 * (ux[k] + ux[k + n] + ux[k - 1] + ux[k + n - 1]) : 0.5 * (ux[k] + ux[k + n]);
+          let cz = u0 * ca, cx = v0 * ca;
+          if (cx > 0.45) cx = 0.45; else if (cx < -0.45) cx = -0.45;
+          if (cz > 0.45) cz = 0.45; else if (cz < -0.45) cz = -0.45;
+          const gz = u0 > 0 ? (j > 0 ? u0 - uz[k - n] : 0) : uz[k + n] - u0;
+          const gx = v0 > 0 ? (i > 0 ? u0 - uz[k - 1] : 0) : (i < n - 1 ? uz[k + 1] - u0 : 0);
+          const du = cz * gz + cx * gx;
+          if (du !== 0) { advK[an] = -1 - k; advV[an++] = -du; }
+        }
+      }
+    }
+    for (let q = 0; q < an; q++) { const e = advK[q]; if (e >= 0) ux[e] += advV[q]; else uz[-1 - e] += advV[q]; }
+  }
+
   // 3 of stepWater for one block (C: the step's numbers, see stepWater; C[20] C[21] gather the deepest water and the
   // fastest flow)
   wSoakBlock(b, C) {
@@ -1637,15 +1709,23 @@ export class Sand {
     const h = this.h, w = this.w, m = this.m, ux = this.ux, uz = this.uz;
     const sed = this.sed, vx = this.vx, vz = this.vz, mat = this.mat, sedMat = this.sedMat;
     const act = this.act, rough = this.rough, shore = this.shore, wetB = this.wetBlock;
-    const advK = this.advK, advV = this.advV, bCalm = this.bCalm, bKeep = this.bKeep, pack = this.pack, packK = PACK_SOAK / 255;
-    const dt = C[8], ca = C[9], film = C[10], smooth = C[11], eroMax = C[12], sea = C[13], seaUp = C[14], seaDown = C[15];
+    const bCalm = this.bCalm, bKeep = this.bKeep, pack = this.pack, packK = PACK_SOAK / 255;
+    const dt = C[8], film = C[10], smooth = C[11], eroMax = C[12], sea = C[13], seaUp = C[14], seaDown = C[15];
     const pushTop = C[16], pushA = C[17];
     const rU = this.riverFlow ? this.riverU : null, rV = this.riverV;
     let eW = false, eE = false, eS = false, eN = false;   // ground taken near the block's sides (see the wake at the end)
     const pushMark = this.pushN > 0 ? this.riverMark : null;
     const bi = b % nb, bj = (b / nb) | 0;
     const iS = bi * B, iE = Math.min(n, iS + B), jS = bj * B, jE = Math.min(n, jS + B);
-    let level = true, bw = 0, wet = 0, moving = 0, soaked = false, eroded = 0, dropped = 0, bu = 0, soakSum = 0, topped = 0, an = 0;
+    if (!wetB[b]) {
+      // dry when last visited and still dry (no water, and no sea or river cell to top up): nothing to do. (The ring of
+      // dry blocks round a river is a third of its blocks; a dry visit leaves no silt or flow behind on a dry cell, and
+      // neither comes back without water.)
+      let dry = true;
+      for (let j = jS; j < jE && dry; j++) for (let k = j * n + iS, ke = j * n + iE; k < ke; k++) if (w[k] !== 0 || shore[k] === 255) { dry = false; break; }
+      if (dry) { bCalm[b] = 1; bKeep[b] = 0; this.blockW[b] = 0; return; }
+    }
+    let level = true, bw = 0, wet = 0, moving = 0, soaked = false, eroded = 0, dropped = 0, bu = 0, soakSum = 0, topped = 0;
     for (let j = jS; j < jE; j++) {
       for (let i = iS, k = j * n + iS; i < iE; i++, k++) {
         let wk = w[k];
@@ -1707,32 +1787,6 @@ export class Sand {
         let fa = a - bx, fc = c - bz;
         if (fa < 1e-3 && fa > -1e-3 && fc < 1e-3 && fc > -1e-3) { a = bx; c = bz; fa = 0; fc = 0; }
         vx[k] = a; vz[k] = c;
-        // momentum carried along (first-order upwind, u . grad u): each of this cell's two edges takes on some of the
-        // speed of the edge upstream of it, along the flow and across it. Worked out from this frame's speeds and
-        // applied once the block is done, so the order of the cells doesn't matter.
-        let u0 = ux[k];
-        const sa = (cu < 0 ? -cu : cu) + (cv < 0 ? -cv : cv);
-        if (sa > W_ADV_MIN && i < n - 1) {
-          const v0 = j > 0 ? 0.25 * (uz[k] + uz[k + 1] + uz[k - n] + uz[k - n + 1]) : 0.5 * (uz[k] + uz[k + 1]);
-          let cx = u0 * ca, cz = v0 * ca;
-          if (cx > 0.45) cx = 0.45; else if (cx < -0.45) cx = -0.45;
-          if (cz > 0.45) cz = 0.45; else if (cz < -0.45) cz = -0.45;
-          const gx = u0 > 0 ? (i > 0 ? u0 - ux[k - 1] : 0) : ux[k + 1] - u0;
-          const gz = v0 > 0 ? (j > 0 ? u0 - ux[k - n] : 0) : (j < n - 1 ? ux[k + n] - u0 : 0);
-          const du = cx * gx + cz * gz;
-          if (du !== 0) { advK[an] = k; advV[an++] = -du; }
-        }
-        u0 = uz[k];
-        if (sa > W_ADV_MIN && j < n - 1) {
-          const v0 = i > 0 ? 0.25 * (ux[k] + ux[k + n] + ux[k - 1] + ux[k + n - 1]) : 0.5 * (ux[k] + ux[k + n]);
-          let cz = u0 * ca, cx = v0 * ca;
-          if (cx > 0.45) cx = 0.45; else if (cx < -0.45) cx = -0.45;
-          if (cz > 0.45) cz = 0.45; else if (cz < -0.45) cz = -0.45;
-          const gz = u0 > 0 ? (j > 0 ? u0 - uz[k - n] : 0) : uz[k + n] - u0;
-          const gx = v0 > 0 ? (i > 0 ? u0 - uz[k - 1] : 0) : (i < n - 1 ? uz[k + 1] - u0 : 0);
-          const du = cz * gz + cx * gx;
-          if (du !== 0) { advK[an] = -1 - k; advV[an++] = -du; }
-        }
         const sp = Math.sqrt(fa * fa + fc * fc);
         if (sp > 0) moving = 1;
         // erosion: running water lifts sand and drops it again where it slows. How much it can carry grows with how
@@ -1771,7 +1825,10 @@ export class Sand {
         // the banks: the water undercuts the dry sides of its channel, most where it runs at them (the outside of
         // a bend), so a channel widens unevenly and swings from side to side as it goes. What falls in is carried
         // on and dropped where the water slows, building little bars that push the flow over again.
-        if (sp > W_ERODE_V0 && wk > 0.004) {
+        // (only where a bank stands beside it: cutBanks needs ground above the water by a quarter cell, which in the
+        // middle of a river or a pond is nowhere, and there it was a fifth of this pass)
+        const bank = h[k] + wk + dx * 0.25;
+        if (sp > W_ERODE_V0 && wk > 0.004 && ((i < n - 1 && h[k + 1] >= bank) || (i > 0 && h[k - 1] >= bank) || (j < n - 1 && h[k + n] >= bank) || (j > 0 && h[k - n] >= bank))) {
           const cut = this.cutBanks(k, i, j, fa / sp, fc / sp, sp, eroMax * W_BANK);
           if (cut > 0) { eroded += cut; if (i < iS + 4) eW = true; if (i >= iE - 4) eE = true; if (j < jS + 4) eS = true; if (j >= jE - 4) eN = true; }
         }
@@ -1786,14 +1843,12 @@ export class Sand {
         if (um > bu) bu = um;
       }
     }
-    // the momentum carried along this block's edges
-    for (let q2 = 0; q2 < an; q2++) { const e = advK[q2]; if (e >= 0) ux[e] += advV[q2]; else uz[-1 - e] += advV[q2]; }
     if (bu > C[21]) C[21] = bu;
     bCalm[b] = bu < W_CALM_U && level ? 1 : 0;   // creeping too slowly to see, and lying level: let the block rest
     // water still soaking in fast enough to watch (a puddle on loose sand, anything on gravel): keep the block going
     // until it has gone. A slow soak (clay, packed ground, a pool on soaked sand) lets it rest, puddle and all. The
-    // sea topping up keeps it going while it refills. (Per frame: this pass covers two.)
-    bKeep[b] = (wet && !this.rainOn && soakSum > W_SOAK_KEEP * 2 * wet ? W_ACT * 2 : 0) + topped * 0.5;
+    // sea topping up keeps it going while it refills. (Per frame: this pass covers four.)
+    bKeep[b] = (wet && !this.rainOn && soakSum > W_SOAK_KEEP * 4 * wet ? W_ACT * 2 : 0) + topped * 0.25;
     this.blockW[b] = bw;
     if (!wet && wetB[b]) this.clearEdges(b); // just ran dry: no stale flow left on its edges
     wetB[b] = wet > 0 ? 1 : 0;
@@ -1802,11 +1857,11 @@ export class Sand {
     if (dropped > 0) { const a = this.bDrop[b] + dropped; if (a > DROP_WAKE) { eroded += a; this.bDrop[b] = 0; } else this.bDrop[b] = a; }
     const busy = (bCalm[b] ? 0 : act[b]) + bKeep[b] > W_ACT;
     if (wet || moving) this.wdirty[b] = 1;
-    if ((soaked && ((this.frame >> 1) & 3) === 0) || eroded > 1e-4) this.dirty[b] = 1;
+    if ((soaked && ((this.frame >> 2) & 1) === 0) || eroded > 1e-4) this.dirty[b] = 1;   // (a soak redrawn every 8 frames)
     // water changes how steep the sand may stand, so let moving wet blocks settle
     // (ground taken near a side can leave the slope across it too steep, so that neighbour looks too)
     if (eroded > 1e-4) this.wakeRing(bi, bj, eW, eE, eS, eN);
-    else if (busy && ((this.frame >> 1) & 1) === 0) this.awake[b] = 1;
+    else if (busy) this.awake[b] = 1;   // (every visit: every 4 frames)
   }
 
   // The preserve's river in the window (preserve.js, after every slide): { sx, sz } where it comes in (or its spring),
@@ -1854,7 +1909,11 @@ export class Sand {
     const S = this.springs, h = this.h, w = this.w, sed = this.sed, n = this.n, nb = this.nb, B = BLOCK;
     const wakeAt = (k) => { const b = (((k / n) | 0) / B | 0) * nb + ((k % n) / B | 0); this.wake[b] = W_WAKE; this.wetBlock[b] = 1; this.wdirty[b] = 1; };
     let added = 0, taken = 0;
-    for (const s of S.src) {
+    // the ways in and the ways out take turns, a frame each, each with two frames' worth (their cells are many: the
+    // river's whole width round each, thousands of cells, and every frame that was a fifth of the river's water step)
+    const odd = (this.frame & 1) === 1;
+    dt *= 2;
+    if (!odd) for (const s of S.src) {
       const K = s.k;
       let cnt = 0;
       for (let q = 0; q < K.length; q++) if (h[K[q]] + w[K[q]] < s.top) cnt++;
@@ -1867,13 +1926,14 @@ export class Sand {
         if (q % 7 === 0) wakeAt(k);
       }
     }
-    for (const s of S.sink) {
+    if (odd) for (const s of S.sink) {
       const K = s.k, lim = OUT_RATE * dt, kq = s.kq * dt;
       for (let q = 0; q < K.length; q++) {
         const k = K[q], wk = w[k];
         if (wk <= OUT_DRY) continue;
         // as a stream carries it on (its depth), and anything standing above the river's own level runs off freely
-        let a = kq * (wk - OUT_DRY) ** OUT_M, up = h[k] + wk - s.ws;
+        const x = wk - OUT_DRY, c3 = Math.cbrt(x);   // (x ** OUT_M, 5/3, as x cbrt(x)^2: a third of the time)
+        let a = kq * x * c3 * c3, up = h[k] + wk - s.ws;
         if (up > lim) up = lim;
         if (up > a) a = up;
         if (a <= 0) continue;
@@ -2086,7 +2146,7 @@ export class Sand {
     prevR.fill(0);
     this.wake.fill(0);
     this.act.fill(0);
-    this.maxU = 0; this.maxUp[0] = this.maxUp[1] = 0;
+    this.maxU = 0; this.maxUp.fill(0);
     this.waterOn = false;
   }
 
@@ -2359,8 +2419,8 @@ export class Sand {
     this.waterOn = t > 0;
     this.maxD = 0; this.maxU = 0;
     for (let k = 0; k < w.length; k++) if (w[k] > this.maxD) this.maxD = w[k];
-    this.maxDp[0] = this.maxDp[1] = this.maxD; this.maxUp[0] = this.maxUp[1] = 0;
-    this.bCalm.fill(0); this.bKeep.fill(0); this.bDrop.fill(0);
+    this.maxDp.fill(this.maxD); this.maxUp.fill(0);
+    this.bCalm.fill(0); this.bKeep.fill(0); this.bDrop.fill(0); this.fDry.fill(0);
   }
 
   // After the preserve's window slid (simwindow.js shift): the water's flow and its per-block state were moved over
@@ -2368,6 +2428,7 @@ export class Sand {
   // woken, so it settles against the water that was already there. The rest of the water simply carries on (row 59).
   waterAfterShift(bi0, bi1, bj0, bj1) {
     const n = this.n, nb = this.nb, B = BLOCK, w = this.w;
+    this.fDry.fill(0);   // (not moved over with the rest: every block is worked in full once more)
     for (let bj = bj0; bj <= bj1; bj++) for (let bi = bi0; bi <= bi1; bi++) {
       const b = bj * nb + bi;
       let v = 0;
