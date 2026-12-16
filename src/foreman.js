@@ -57,6 +57,7 @@ import { logOrder } from './orderlog.js';   // (row 47) the grown-up's order log
 import { overlapAt, hit } from './contact.js';
 import { moverOf } from './ground.js';
 import { playlog } from './playlog.js';
+import { onFresh } from './machines/pump.js';   // (row 48) concrete still setting
 
 const TICK = 0.25;                 // seconds between the foreman's looks at the site
 const STUCK_T = 2;                 // seconds without getting anywhere before a driving machine backs out (stuckTick)
@@ -217,6 +218,7 @@ export class Foreman {
       const W = m._stk || (m._stk = { x: p.x, z: p.z, t: 0, bd: Infinity, step: null, tries: 0 });
       const driving = s && s.k === 'drive' && !s.hold && !s.work && !s.backout && !s.giveWay && !s.aside && !s.search && !m.parked && !asleep(m) && (s.t || 0) > 1;
       if (!driving || W.step !== s) { W.step = driving ? s : null; W.t = 0; W.x = p.x; W.z = p.z; W.bd = Infinity; if (!driving) W.tries = 0; continue; }
+      if (this.now - (m._freshT ?? -9) < 1) { W.t = 0; continue; }   // waiting at the edge of a fresh pour (freshGate)
       const gd = Math.hypot(s.x - p.x, s.z - p.z);
       if (Math.hypot(p.x - W.x, p.z - W.z) > 0.35 || gd < W.bd - 0.3) { W.x = p.x; W.z = p.z; W.bd = Math.min(W.bd, gd); W.t = 0; continue; }
       if ((W.t += TICK) < STUCK_T) continue;
@@ -855,6 +857,7 @@ export class Foreman {
   }
   // moveBy asks before every move (vehicles.js): 0 stops at the edge of a swinging excavator's reach, 1 goes on
   swingGate(m, d, dh) {
+    if (d && this.freshGate(m, d, dh)) return 0;
     if (!this.zones.length || !d) return 1;
     const p = m.root.position;
     for (const Z of this.zones) {
@@ -878,6 +881,25 @@ export class Foreman {
       return 0;
     }
     return 1;
+  }
+  // (row 48, Eddie: "fresh pour is no-drive for every machine until it sets") a move that would take the machine's
+  // leading end onto a pour still setting stops at its edge. A drive to a spot on the pour ends there (the machine does
+  // the rest from the edge); a drive that only had to cross it plans again, round it (nav.js keeps routes off it), or,
+  // with no route to plan (a crawler), waits at the edge until it sets. A machine already standing on it (it was poured
+  // under it) may drive off.
+  freshGate(m, d, dh) {
+    const p = m.root.position;
+    const h = m.heading + dh, dir = d > 0 ? 1 : -1, mv = m.sand && m.sand.ground ? moverOf(m) : null;
+    const hl = mv ? mv.halfL : (m.radius || 1.6) * 0.8;
+    const lx = p.x + Math.sin(h) * (d + dir * hl), lz = p.z + Math.cos(h) * (d + dir * hl);
+    if (!onFresh(lx, lz, 0) || onFresh(p.x, p.z, 0)) return false;
+    m._freshT = this.now;
+    const s = m.steps && m.steps[0];
+    if (s && s.k === 'drive') {
+      if (onFresh(s.x, s.z, 0.6)) s.arrived = true;
+      else if (!m._freshReplan || this.now - m._freshReplan > 3) { m._freshReplan = this.now; s.route = null; s.routeDone = false; s.routeTries = 0; s.noRoute = false; }
+    }
+    return true;
   }
   // a machine waiting at the digger's swing edge, or driving through its reach right now
   passing(d) {
