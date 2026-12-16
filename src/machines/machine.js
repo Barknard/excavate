@@ -68,7 +68,7 @@ export class Machine {
     this.heft = new Heft(this.heftSpec);
     this.rutAt = null; this.rutAcc = 0;
     this.addInstanceParts();
-    this.voice = audio && typeof audio.machineVoice === 'function' ? audio.machineVoice({ id: spec.kind, ...(spec.voice || {}) }) : null;
+    this.voice = audio && typeof audio.machineVoice === 'function' ? audio.machineVoice({ ...(spec.voice || {}), id: spec.kind, at: this.root.position }) : null;
     this.placeOnGround(1);
     this.root.updateMatrixWorld(true);
   }
@@ -126,7 +126,7 @@ export class Machine {
         // off its bottom the tyre's curve clears a little more ground; past that the wheel tucks up 0.12 (feelGround)
         pts.push(c.pz + c.hub[2] + dl * c.r, c.px + e + c.hub[0], 0.12 + c.r - Math.sqrt(c.r * c.r * (1 - dl * dl)));
       }
-      this.ride = new Ride(hl, f.w, { samples: track ? 5 : 3, freq: H.freq, damp: H.damp, pts });
+      this.ride = new Ride(hl, f.w, { samples: track ? 5 : 3, freq: H.freq, damp: H.damp, pts, heavy: !!this.heftSpec.heavy });
       H.ride = this.ride;
       this.groundFn = (x, z) => this.ground(x, z);
     }
