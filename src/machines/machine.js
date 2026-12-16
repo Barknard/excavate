@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { Beacon } from '../beacon.js';
+import { VehicleLights } from '../lights.js';
 import { routeSearch } from '../nav.js';
 import { areaFeel } from '../travel.js';
 import { settle, settled, takenBy, overlapAt, blocked, traffic, bump, backOff, sideStep, clearOf, askAside, takeGiveWay, passGiveWay, standoff, moved as movedNow } from '../contact.js';
@@ -61,40 +61,16 @@ export class Machine {
 
   part(name) { return this.model.getObjectByName(name); }
 
-  // per-instance things: beacon, lamp lenses and glows, exhaust tip, hit points
+  // per-instance things: the lights (headlights, brake and reverse lights, beacon or light bar: lights.js finds their
+  // markers on the model), exhaust tip, hit points
   addInstanceParts() {
     const s = this.spec;
-    const bm = this.part('beaconAt');
-    // the beacon's pool of light fades where it would fall under the machine's own body (its selection box seen from
-    // above): the cab and the bed are between the lamp and that ground
+    // the beacon's light does not reach under the machine's own body (its selection box seen from above)
     const hs = this.halfSize, bo = this.boxOffset;
-    const shade = hs ? (x, z) => {
-      const [lx, lz] = this.toLocal(x, z);
-      const out = Math.max(Math.abs(lx - bo.x) - hs.x, Math.abs(lz - bo.z) - hs.z);
-      return clamp((out + 0.1) / 0.8, 0, 1);
-    } : null;
-    this.beacon = new Beacon({ dotTexture: this.dotTexture, scale: s.beaconScale || 1, drop: bm ? bm.position.y : 2, ground: (x, z) => this.ground(x, z), shade });
-    (bm || this.body).add(this.beacon.group);
+    const occ = hs ? { obj: this.root, hx: hs.x * 0.92, hz: hs.z * 0.92, cx: bo.x, cz: bo.z } : null;
+    this.vlights = new VehicleLights(this, { model: this.model, mount: this.body, dotTexture: this.dotTexture, beaconScale: s.beaconScale || 1, occ });
+    this.beacon = this.vlights.top;
     this.exhaustTip = this.part('exhaustAt') || this.body;
-    this.lensMat = new THREE.MeshBasicMaterial({ color: 0x6d6a5c });
-    this.glowMats = [];
-    let lk = 0, lm;
-    const lensGeo = new THREE.CircleGeometry(0.045, 12);
-    while ((lm = this.part('lamp' + lk))) {
-      const dir = lm.userData.dir || 1;
-      const lens = new THREE.Mesh(lensGeo, this.lensMat);
-      if (dir < 0) lens.rotation.y = Math.PI;
-      lens.scale.setScalar(lm.userData.s || 1);
-      lm.add(lens);
-      const gm = new THREE.SpriteMaterial({ map: this.dotTexture, color: 0xfff2c0, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending });
-      const sp = new THREE.Sprite(gm);
-      sp.scale.setScalar(0.5);
-      sp.position.z = 0.04 * dir;
-      sp.visible = false;
-      lm.add(sp);
-      this.glowMats.push(sp);
-      lk++;
-    }
     this.hitLocal = (s.hits || [[0, 0.8, 0]]).map(([x, y, z]) => new THREE.Vector3(x, y, z));
     this.hp = this.hitLocal.map(() => new THREE.Vector3());
   }
@@ -1170,9 +1146,7 @@ export class Machine {
 
     // lamps and beacon
     const L = this.lights;
-    this.lensMat.color.setRGB(0.42 + 0.58 * L, 0.41 + 0.55 * L, 0.36 + 0.4 * L);
-    for (const sp of this.glowMats) { sp.visible = L > 0.01; sp.material.opacity = 0.5 * L; }
-    const beaconBusy = this.beacon.update(dt, time, running ? L : 0);
+    const beaconBusy = this.vlights.update(dt, time, running ? L : 0);
 
     if (running && this.state !== 'waking' && Math.random() < dt * (0.8 + this.rpm * 5)) this.puff(1, 0.1 + this.rpm * 0.12);
     // the load and the arms set the springs' pose; while the body still squats, dives or sloshes keep riding

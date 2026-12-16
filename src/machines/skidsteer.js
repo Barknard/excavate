@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import * as D from '../detail.js';
 import * as FD from '../fleetdetail.js';
 import { LoaderBase, loadBlob, loaderBucket } from './loaderbase.js';
-import { BK, CB, DK, LR, Ram, Y, YD, box, lamp, lampMarker, marker, mats, pin, profile, rbox, rod, stack, steerWheel, HEFT } from './kit.js';
+import { BK, CB, DK, LR, Ram, Y, YD, box, lamp, lampMarker, tailLamps, marker, mats, pin, profile, rbox, rod, stack, steerWheel, HEFT } from './kit.js';
 
 // ------------------------------------------------------------------ skid steer
 const SK = {
@@ -32,6 +32,7 @@ export class SkidSteer extends LoaderBase {
       b.add(box(0.1, 0.07, 0.03), LR, sx * 0.38, 1.0, -0.76, 0, 0, 0, false);
       b.add(box(0.06, 0.24, 1.2), DK, sx * 0.5, 0.42, 0);                           // chain cases
     }
+    tailLamps(b, root, 0.38, 1.0, -0.775, 0.1, 0.07);                                // brake and reverse lights (lights.js)
     // ROPS cage: dark bars, side screens, roof, front door glass
     const cy = 0.7, ch = 0.82, cz = 0.05;
     for (const [px, pz] of [[1, 1], [-1, 1], [1, -1], [-1, -1]]) b.add(box(0.07, ch, 0.07), DK, px * 0.38, cy + ch / 2, cz + pz * 0.34);
