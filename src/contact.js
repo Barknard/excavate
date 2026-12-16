@@ -635,6 +635,10 @@ export function backOff(m, dir, d = 1.8) {
 }
 
 // ------------------------------------------------------------------ standing beside
+// the room a loader keeps beside the truck it fills, past just touching: with the boxes (true outlines) it would come in
+// a hand off the truck's side, too tight to line up square, and its Y looped round (ycyclecheck); with this room it stands
+// about as far off as it did when bodies were circles, and the raised bucket still reaches over the side
+const STAND_ROOM = 0.2;
 export function standOff(m, o, bx, bz, ux, uz, d0 = 1.2, d1 = 8) {
   const B = body(m), save = m._feet, sf = m._feetF;
   m._feet = B; m._feetF = FRAME; m._reach = m._bodyR; m.nBody = B.length;   // bucket raised: only the body counts
@@ -648,7 +652,7 @@ export function standOff(m, o, bx, bz, ux, uz, d0 = 1.2, d1 = 8) {
     if (q <= 0) break;
   }
   m._feet = save; m._feetF = sf === FRAME ? -1 : sf;
-  return d;
+  return d + STAND_ROOM;
 }
 
 // ------------------------------------------------------------------ the soft bump
