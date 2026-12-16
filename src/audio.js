@@ -253,7 +253,10 @@ export class Audio {
   setHydraulics(v, strain = 0) {
     if (!this.ready) return;
     this.hydV = v;
-    this.set(this.hyd.gain, v * 0.075, 0.12);
+    const hr = !this.hydRec && v > 0.05 && this.samples && this.samples[SOUND_FILES.extra.hydraulics.f];
+    if (hr) { this.hydRecG = this.ctx.createGain(); this.hydRecG.gain.value = 0; this.hydRec = this.loopSource(hr, this.ctx.currentTime); this.hydRec.connect(this.hydRecG).connect(this.master); this.hydRecL = hr.level; }
+    if (this.hydRec) { this.set(this.hydRecG.gain, v * 0.35 * this.hydRecL, 0.12); this.set(this.hydRec.playbackRate, 0.9 + v * 0.25, 0.15); }
+    this.set(this.hyd.gain, v * 0.075 * (this.hydRec ? 0.45 : 1), 0.12);
     this.set(this.hydBP.frequency, (520 + v * 700) * this.rate, 0.15);
     this.set(this.strainG.gain, strain * 0.018, 0.12);
   }
@@ -326,6 +329,9 @@ export class Audio {
 
   beep(t, v) {
     const c = this.ctx;
+    // a real back-up alarm's beep when it has loaded (SOUND_FILES.extra.beep), kept as soft as the code-made one
+    const rec = this.samples && this.samples[SOUND_FILES.extra.beep];
+    if (rec) { this.playClip(rec, t, v * 3, 1); return; }
     const o = c.createOscillator(); o.type = 'square'; o.frequency.value = 1040;
     const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 2200;
     const g = c.createGain(); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(v, t + 0.02);
@@ -618,7 +624,8 @@ export class Audio {
     this.samples = this.samples || {};
     if (this.samplesStarted || typeof fetch !== 'function') return;
     this.samplesStarted = true;
-    const files = [...new Set([...Object.values(SOUND_FILES.machine).map((e) => e && e.f), ...Object.values(SOUND_FILES.touch).flat()])].filter(Boolean);
+    const one = (e) => (e && typeof e === 'object' ? e.f : e);
+    const files = [...new Set([...Object.values(SOUND_FILES.machine).map(one), ...Object.values(SOUND_FILES.touch).flat(), ...Object.values(SOUND_FILES.extra).map(one)])].filter(Boolean);
     const base = (typeof document !== 'undefined' && document.baseURI) || '';
     const next = (i) => {
       if (i >= files.length) return;
@@ -724,6 +731,8 @@ export class Audio {
   // a truck's air brakes letting go when it stops: a soft hiss, never a blast
   airHiss(t, gain = 0.5) {
     if (!this.ready) return;
+    const rec = this.samples && this.samples[SOUND_FILES.extra.airbrake];
+    if (rec) { this.playClip(rec, t, 0.1 * (0.5 + gain), 1); return; }
     this.burst(t, 0.9, 'highpass', 3200, 0.022 * (0.5 + gain), 0.7, 0);
     this.burst(t + 0.05, 0.6, 'bandpass', 5200, 0.012 * (0.5 + gain), 1.2, 0);
   }
@@ -892,7 +901,8 @@ export class Audio {
         }
         for (const g of [n.out.gain, n.wg.gain, n.rg.gain]) { g.cancelScheduledValues(t); g.setValueAtTime(g.value, t); g.linearRampToValueAtTime(0, t + 1.4); }
         if (n.sg) { n.sg.gain.cancelScheduledValues(t); n.sg.gain.setValueAtTime(n.sg.gain.value, t); n.sg.gain.linearRampToValueAtTime(0, t + 1.4); n.smp.playbackRate.linearRampToValueAtTime(0.7, t + 1.4); }
-        for (const s of [n.body, n.clat, n.whine, n.rum, n.turbo, n.smp]) { if (s) try { s.stop(t + 1.6); } catch (e) { /* already stopped */ } }
+        if (n.hyg) { n.hyg.gain.cancelScheduledValues(t); n.hyg.gain.setValueAtTime(n.hyg.gain.value, t); n.hyg.gain.linearRampToValueAtTime(0, t + 0.6); }
+        for (const s of [n.body, n.clat, n.whine, n.rum, n.turbo, n.smp, n.hy]) { if (s) try { s.stop(t + 1.6); } catch (e) { /* already stopped */ } }
         if (n.x) n.x.stop(t);
         setTimeout(() => { try { n.out.disconnect(); n.wg.disconnect(); n.rg.disconnect(); } catch (e) { /* ignore */ } }, 1900);
       },
@@ -925,7 +935,11 @@ export class Audio {
         const n = st.n; if (!A.ready || !n) return;
         if (Math.abs(v - st.last[3]) < 0.02) return;
         st.last[3] = v;
-        set(n.wg.gain, v * 0.022 * gain * 2, 0.15);
+        // a real hydraulic pump and valves under the work, made the first time the machine works
+        const hr = !n.hy && v > 0.05 && A.samples && A.samples[SOUND_FILES.extra.hydraulics.f];
+        if (hr) { n.hyg = A.ctx.createGain(); n.hyg.gain.value = 0; n.hy = A.loopSource(hr, now()); n.hy.connect(n.hyg).connect(A.master); n.hyl = hr.level; }
+        if (n.hy) { set(n.hyg.gain, v * 0.2 * gain * n.hyl, 0.15); set(n.hy.playbackRate, (0.88 + v * 0.24) * pitch, 0.2); }
+        set(n.wg.gain, v * 0.022 * gain * 2 * (n.hy ? 0.5 : 1), 0.15);
         set(n.wbp.frequency, (520 + v * 520) * pitch, 0.2);
       },
       setMove(v) {
@@ -1086,6 +1100,8 @@ const SOUND_FILES = {
     rockbreaker: { f: 'sounds/m-rockbreaker.mp3', len: 4.0 },
     feller:      { f: 'sounds/m-feller.mp3', len: 4.0 },
   },
+  // the parts that aren't one machine's: back-up alarm beep, air brakes letting go, hydraulic pump and valves (loop)
+  extra: { beep: 'sounds/x-beep.mp3', airbrake: 'sounds/x-airbrake.mp3', hydraulics: { f: 'sounds/x-hydraulics.mp3', len: 1.0 } },
   touch: {
     sand: ['sounds/t-sand.mp3'],
     gravel: ['sounds/t-gravel1.mp3', 'sounds/t-gravel2.mp3', 'sounds/t-gravel3.mp3', 'sounds/t-gravel4.mp3'],
@@ -1101,7 +1117,7 @@ const SOUND_FILES = {
 // seconds of padding around each machine loop (see loopSource), and each loop file's loop length by path
 const SOUND_PAD = 0.15;
 const SOUND_LOOP_LEN = {};
-for (const e of Object.values(SOUND_FILES.machine)) SOUND_LOOP_LEN[e.f] = e.len;
+for (const e of [...Object.values(SOUND_FILES.machine), SOUND_FILES.extra.hydraulics]) SOUND_LOOP_LEN[e.f] = e.len;
 // per-file loudness trim (1 = as processed); the files are already levelled when they are made, this is fine tuning
 const SOUND_LEVEL = {};
 
