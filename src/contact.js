@@ -2,7 +2,8 @@
 //
 // Footprints. Every machine stands on a few circles along its body ([z, r, x] in its own frame: z forward, x to its
 // right), fitted to the model; a loader's or skid steer's bucket and the excavator's bucket add circles while they hang
-// low (a bucket raised over a truck's side does not count, so a digger can tip into a bed it stands beside). The tower
+// low (a bucket raised over a truck's side does not count, so a digger can tip into a bed it stands beside), and so do
+// a backhoe's stabiliser legs, which stand out past its body folded, swinging or down. The tower
 // crane's footing and the big things lying on the sand (the two boulders, the log) are fixed obstacles.
 //
 //   feet(m)                    the footprint now: [[z, r, x], ...] (body first, then any low tool; m.nBody = body count)
@@ -36,6 +37,7 @@ const YIELD_BACK = 1.1;           // a machine that has waited this long and is 
 const YIELD_MAX = 6;              // waiting for a crossing machine ends after this long
 
 // bodies, fitted to the models (see the head comment): two or three circles as wide as the body along its length
+const STAB_X = 0.62, STAB_L = 0.83;   // a backhoe's stabiliser mount (out from its middle) and leg length (backhoe.js)
 const BODY = {
   excavator: [[0.62, 1.28, 0], [-0.62, 1.28, 0]],
   bulldozer: [[0.72, 1.2, 0], [-0.74, 1.2, 0]],
@@ -51,6 +53,8 @@ const BODY = {
   logtruck: [[1.22, 1.14, 0], [0.06, 1.14, 0], [-1.1, 1.14, 0]],
   rockbreaker: [[0.42, 0.92, 0], [-0.42, 0.92, 0]],
   snowplow: [[2.62, 1.25, 0], [1.22, 1.14, 0], [0.06, 1.14, 0], [-1.1, 1.14, 0]],
+  // the tower crane's square footing (3 m a side): a circle on each quarter, so its corners count too
+  crane: [[0.75, 1.06, 0.75], [0.75, 1.06, -0.75], [-0.75, 1.06, 0.75], [-0.75, 1.06, -0.75]],
 };
 // big props the machines go round (st 'out' only: one the crane is carrying is in the air): [x, r] along the prop's
 // own x axis (the log lies along it)
@@ -94,6 +98,15 @@ export function feet(m) {
       out.push(T[0], T[1]);
       R = Math.max(R, Math.hypot(z, w / 4) + r);
     }
+  } else if (m.kind === 'backhoe' && m.stabs) {
+    // a backhoe's stabiliser legs stand out past its body beside its back wheels, folded up (they lean out), swinging
+    // (straight out at the half-way point) or put down: a circle round each foot plate, from the leg's turn now
+    for (let k = 0; k < 2; k++) {
+      const a = Math.abs((m.stabs[k] && m.stabs[k].rotation.z) || 0), x = STAB_X + STAB_L * Math.sin(a);   // its foot plate (0.3 square) in a circle
+      T[k][0] = -1.35; T[k][1] = 0.24; T[k][2] = k ? -x : x;
+      R = Math.max(R, Math.hypot(1.35, x) + 0.24);
+    }
+    out.push(T[0], T[1]);
   } else if (m.kind === 'excavator' && m.pose && m.pose.y + 0.68 < LOW) {
     const p = m.pose, d = p.r - 0.1;
     T[0][0] = Math.cos(p.swing) * d; T[0][1] = 0.72; T[0][2] = Math.sin(p.swing) * d;
