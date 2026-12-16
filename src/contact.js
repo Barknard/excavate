@@ -2,7 +2,8 @@
 //
 // Footprints. Every machine stands on a few circles along its body ([z, r, x] in its own frame: z forward, x to its
 // right), fitted to the model; a loader's or skid steer's bucket and the excavator's bucket add circles while they hang
-// low (a bucket raised over a truck's side does not count, so a digger can tip into a bed it stands beside). The tower
+// low (a bucket raised over a truck's side does not count, so a digger can tip into a bed it stands beside), and so do
+// a backhoe's stabiliser legs while they are down. The tower
 // crane's footing and the big things lying on the sand (the two boulders, the log) are fixed obstacles.
 //
 //   feet(m)                    the footprint now: [[z, r, x], ...] (body first, then any low tool; m.nBody = body count)
@@ -24,6 +25,7 @@
 //   obstacleDiscs(m, out)      every other footprint circle and fixed obstacle, flat [x, z, r, ...] (for route planning)
 // Cheap enough for eleven machines on a 2019 iPad: every pair is first tested by bounding circles.
 import { jolt } from './ride.js';
+import { toolsInto, toolHit } from './hull.js';
 
 export const GAP = 0.06;          // the gap a driving machine keeps from everything
 const TURN_TOL = 0.12;            // turning on the spot may press this much deeper (summed, gap included)
@@ -51,6 +53,8 @@ const BODY = {
   logtruck: [[1.22, 1.14, 0], [0.06, 1.14, 0], [-1.1, 1.14, 0]],
   rockbreaker: [[0.42, 0.92, 0], [-0.42, 0.92, 0]],
   snowplow: [[2.62, 1.25, 0], [1.22, 1.14, 0], [0.06, 1.14, 0], [-1.1, 1.14, 0]],
+  // the tower crane's square footing (3 m a side): a circle on each quarter, so its corners count too
+  crane: [[0.75, 1.06, 0.75], [0.75, 1.06, -0.75], [-0.75, 1.06, 0.75], [-0.75, 1.06, -0.75]],
 };
 // big props the machines go round (st 'out' only: one the crane is carrying is in the air): [x, r] along the prop's
 // own x axis (the log lies along it)
@@ -94,6 +98,12 @@ export function feet(m) {
       out.push(T[0], T[1]);
       R = Math.max(R, Math.hypot(z, w / 4) + r);
     }
+  } else if (m.kind === 'backhoe' && m.stab > 0.3) {
+    // a backhoe's stabiliser legs, put down beside its back wheels, stand out past its body: a truck parks clear of them
+    T[0][0] = -1.35; T[0][1] = 0.3; T[0][2] = -1.02;
+    T[1][0] = -1.35; T[1][1] = 0.3; T[1][2] = 1.02;
+    out.push(T[0], T[1]);
+    R = Math.max(R, Math.hypot(1.35, 1.02) + 0.3);
   } else if (m.kind === 'excavator' && m.pose && m.pose.y + 0.68 < LOW) {
     const p = m.pose, d = p.r - 0.1;
     T[0][0] = Math.cos(p.swing) * d; T[0][1] = 0.72; T[0][2] = Math.sin(p.swing) * d;
@@ -185,7 +195,14 @@ export function blocked(m, nx, nz, nh) {
   const p = m.root.position;
   const now = overlapAt(m, p.x, p.z, m.heading, GAP);
   const next = overlapAt(m, nx, nz, nh, GAP);
-  if (next <= now + 1e-5) return false;
+  if (next <= now + 1e-5) {
+    // the bodies are clear: a tool standing out from a machine nearby (a backhoe's stabiliser, a mixer's chute, a
+    // blade) must not go into this one's body either (hull.js)
+    const tn = toolsInto(m, p.x, p.z, m.heading), tx = tn >= 0 ? toolsInto(m, nx, nz, nh) : 0;
+    if (tx <= tn + 1e-4) return false;
+    m.blocker = toolHit.who;
+    return true;
+  }
   const who = hit.who;
   // pressed on this frame (the preserve tips trees, cracks rocks); a machine too light for trees (the site pickup,
   // spareTrees) never pushes one: it stops and goes round
