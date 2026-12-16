@@ -57,9 +57,9 @@ import { overlapAt, hit } from './contact.js';
 import { moverOf } from './ground.js';
 import { playlog } from './playlog.js';
 
-const TICK = 0.25;
+const TICK = 0.25;                 // seconds between the foreman's looks at the site
 const STUCK_T = 2;                 // seconds without getting anywhere before a driving machine backs out (stuckTick)
-const NOGO_T = 45;                 // how long it keeps clear of the spot it got stuck on                 // seconds between the foreman's looks at the site
+const NOGO_T = 45;                 // how long it keeps clear of the spot it got stuck on
 const SWING_R = 5.7;               // excavator reach (4.6) plus tail swing and a little room
 const QUEUE_D = SWING_R + 3.4;     // trucks wait this far from the digger
 const SLOT_GAP = 4.6;              // between trucks waiting in line
@@ -193,6 +193,7 @@ export class Foreman {
     for (let i = this.chains.length - 1; i >= 0; i--) if (this.chainTick(this.chains[i])) this.chains.splice(i, 1);
     this.planTick();
     this.stuckTick();
+    this.dropTick();
     if ((this.keepT = (this.keepT || 0) - TICK) <= 0) { this.keepT = KEEP_T; this.keepClear(); }
     if ((this.stockT = (this.stockT || 0) - TICK) <= 0) { this.stockT = STOCK_T; this.restock(); }
     this.stats.ticks++;
@@ -259,6 +260,40 @@ export class Foreman {
       this.stats.stuck++;
       if (this.stats.unstuck.length < 40) this.stats.unstuck.push({ m: m.label || m.kind, cause, x: +p.x.toFixed(1), z: +p.z.toFixed(1), t: +this.now.toFixed(1) });
       playlog.event('stuck', { machine: m.label || m.kind, x: +p.x.toFixed(1), z: +p.z.toFixed(1), cause });
+    }
+  }
+
+  // a truck bringing sand to a build tips at its spots in turn: before it takes the next, the foreman puts first one
+  // that nobody stands on, outside every digger's swing, and not where another truck is tipping (row 70, Eddie:
+  // "it's like all of them are ... not talking or coordinating"); the nearest such spot to the truck, so it does not
+  // cross the site to a far one
+  dropTick() {
+    for (const t of this.fleet) {
+      const j = t.job, Zs = t.dumpZone;
+      if (t.kind !== 'dumptruck' || !j || j.kind !== 'bring' || !j.build || !Zs || Zs.length < 2 || t.hauling()) continue;
+      const n = Zs.length, i0 = t.dumpNext % n, p = t.root.position;
+      const busy = (z) => {
+        for (const Z of this.zones) if (Z.owner !== t && Math.hypot(z.x - Z.x, z.z - Z.z) < Z.r + 0.5) return true;
+        for (const o of this.fleet) {
+          if (o === t || !o.root || o.prop || o.kind === 'worker') continue;
+          const op = o.root.position;
+          if (Math.hypot(z.x - op.x, z.z - op.z) < (o.radius || 1.6) + (t.radius || 1.6) * 0.7 + 0.4) return true;
+          const g = o.kind !== 'dumptruck' ? null : o.target && o.target.haul ? o.target : o.orders && o.orders.find((q) => q.haul);
+          if (g && Math.hypot(z.x - g.x, z.z - g.z) < 2.5) return true;
+        }
+        return false;
+      };
+      if (!busy(Zs[i0])) continue;
+      let best = -1, bd = Infinity;
+      for (let k = 1; k < n; k++) {
+        const i = (i0 + k) % n, z = Zs[i];
+        if (busy(z)) continue;
+        const d = Math.hypot(z.x - p.x, z.z - p.z);
+        if (d < bd) { bd = d; best = i; }
+      }
+      if (best < 0) continue;
+      const a = Zs[i0]; Zs[i0] = Zs[best]; Zs[best] = a;
+      this.stats.dropSwaps = (this.stats.dropSwaps || 0) + 1;
     }
   }
 
