@@ -10,8 +10,10 @@
 //             per 10 m driven
 //   zigzag    crossing from one side of the leg line to the other (more than 0.25 m off each way), per 10 m driven
 //   bumps     times it was stopped by something in its way (blocked 0.3 s) while driving
-// It prints each machine kind's numbers averaged over seeds and courses, then checks them against limits (LIMITS
-// below; a first set, to be tightened as route-following improves). Exit 1 on a failed limit.
+// --route on|off|both (default both): on puts nav.js groundRoute legs in front of each long drive, as drivecheck does
+// (machine.js does not call legsFor yet), off drives as the game does now. It prints the totals for each (VERBOSE=1:
+// each machine kind's numbers, averaged over seeds and courses). A measuring tool for now, no limits; exit 1 only when
+// a run fails.
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
@@ -22,7 +24,8 @@ const args = process.argv.slice(2);
 const flag = (k, d) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : d; };
 const SECS = +flag('--secs', 90);
 const JSONOUT = args.includes('--json');
-const SCENES = args.filter((a, i) => !a.startsWith('--') && args[i - 1] !== '--secs');
+const SCENES = args.filter((a, i) => !a.startsWith('--') && args[i - 1] !== '--secs' && args[i - 1] !== '--route');
+const MODES = { both: ['off', 'on'], on: ['on'], off: ['off'] }[flag('--route', 'both')];
 
 const RUN = fs.mkdtempSync(path.join(os.tmpdir(), 'excavate-route-'));
 fs.mkdirSync(path.join(RUN, 'node_modules/three'), { recursive: true });
@@ -187,30 +190,33 @@ process.exit(0);
 const COURSES = SCENES.length ? SCENES : ['ridge', 'pond', 'yard', 'mixed'];
 const SEEDS = (process.env.SEEDS || '1,2').split(',').map(Number);
 const { spawn } = await import('child_process');
-const one = (c, seed) => new Promise((done) => {
-  const ch = spawn(process.execPath, [runner, c, String(SECS), 'route'], { cwd: RUN, env: { ...process.env, SEED: String(seed) } });
+const one = (c, seed, mode) => new Promise((done) => {
+  const ch = spawn(process.execPath, [runner, c, String(SECS), mode === 'on' ? 'route' : 'plain'], { cwd: RUN, env: { ...process.env, SEED: String(seed) } });
   let o = '', e = '';
   ch.stdout.on('data', (b) => { o += b; }); ch.stderr.on('data', (b) => { e += b; });
   ch.on('close', () => { if (process.env.TRACE) console.log(e); try { done(JSON.parse(o.trim().split('\n').pop())); } catch { done({ err: (e || o).slice(-2000) }); } });
 });
-const jobs = [];
-for (const c of COURSES) for (const sd of SEEDS) jobs.push(one(c, sd).then((r) => ({ c, sd, r })));
-const res = await Promise.all(jobs);
 let failed = 0;
-const kinds = {};
-for (const { c, sd, r } of res) {
-  if (r.err) { console.log(`FAIL route ${c} seed ${sd}: ${r.err}`); failed++; continue; }
-  for (const q of r.per) (kinds[q.who] || (kinds[q.who] = [])).push(q);
+const out = [];
+for (const mode of MODES) {
+  const jobs = [];
+  for (const c of COURSES) for (const sd of SEEDS) jobs.push(one(c, sd, mode).then((r) => ({ c, sd, r })));
+  const res = await Promise.all(jobs);
+  const kinds = {};
+  for (const { c, sd, r } of res) {
+    if (r.err) { console.log(`FAIL route ${c} seed ${sd}: ${r.err}`); failed++; continue; }
+    for (const q of r.per) (kinds[q.who] || (kinds[q.who] = [])).push(q);
+  }
+  const avg = (a, k) => +(a.reduce((s, q) => s + q[k], 0) / Math.max(1, a.length)).toFixed(2);
+  const mx = (a, k) => +Math.max(0, ...a.map((q) => q[k])).toFixed(2);
+  const rows = Object.entries(kinds).map(([who, a]) => ({ who, runs: a.length, arrived: a.filter((q) => q.arr).length, legP95: avg(a, 'legP95'), legMax: mx(a, 'legMax'), arcP95: avg(a, 'arcP95'), arcMax: mx(a, 'arcMax'), wobble: avg(a, 'wob'), zigzag: avg(a, 'zig'), bumps: avg(a, 'bumps') }));
+  const all = [].concat(...Object.values(kinds));
+  const tot = { mode, legP95: avg(all, 'legP95'), arcP95: avg(all, 'arcP95'), wobble: avg(all, 'wob'), zigzag: avg(all, 'zig'), bumps: avg(all, 'bumps'), arrived: all.filter((q) => q.arr).length, n: all.length };
+  out.push({ mode, rows, tot });
+  if (JSONOUT) continue;
+  if (process.env.VERBOSE) for (const r of rows) console.log(`route ${mode} ${r.who}: arrived ${r.arrived} of ${r.runs}, leg dev p95 ${r.legP95} m (worst ${r.legMax}), arc dev p95 ${r.arcP95} m (worst ${r.arcMax}), wobble ${r.wobble} / 10 m, zigzag ${r.zigzag} / 10 m, bumps ${r.bumps}`);
+  console.log(`route ${mode === 'on' ? 'with ground-route legs' : 'as in the game (no legs)'}: arrived ${tot.arrived} of ${tot.n}, leg dev p95 ${tot.legP95} m, arc dev p95 ${tot.arcP95} m, wobble ${tot.wobble} / 10 m, zigzag ${tot.zigzag} / 10 m, bumps ${tot.bumps}`);
 }
-const avg = (a, k) => +(a.reduce((s, q) => s + q[k], 0) / Math.max(1, a.length)).toFixed(2);
-const mx = (a, k) => +Math.max(0, ...a.map((q) => q[k])).toFixed(2);
-const rows = Object.entries(kinds).map(([who, a]) => ({ who, runs: a.length, arrived: a.filter((q) => q.arr).length, legP95: avg(a, 'legP95'), legMax: mx(a, 'legMax'), arcP95: avg(a, 'arcP95'), arcMax: mx(a, 'arcMax'), wobble: avg(a, 'wob'), zigzag: avg(a, 'zig'), bumps: avg(a, 'bumps') }));
-const all = [].concat(...Object.values(kinds));
-const tot = { legP95: avg(all, 'legP95'), arcP95: avg(all, 'arcP95'), wobble: avg(all, 'wob'), zigzag: avg(all, 'zig'), bumps: avg(all, 'bumps'), arrived: all.filter((q) => q.arr).length, n: all.length };
-if (JSONOUT) console.log(JSON.stringify({ rows, tot }));
-else {
-  for (const r of rows) console.log(`route ${r.who}: arrived ${r.arrived} of ${r.runs}, leg dev p95 ${r.legP95} m (worst ${r.legMax}), arc dev p95 ${r.arcP95} m (worst ${r.arcMax}), wobble ${r.wobble} / 10 m, zigzag ${r.zigzag} / 10 m, bumps ${r.bumps}`);
-  console.log(`route all: arrived ${tot.arrived} of ${tot.n}, leg dev p95 ${tot.legP95} m, arc dev p95 ${tot.arcP95} m, wobble ${tot.wobble} / 10 m, zigzag ${tot.zigzag} / 10 m, bumps ${tot.bumps}`);
-}
+if (JSONOUT) console.log(JSON.stringify(out));
 fs.rmSync(RUN, { recursive: true, force: true });
 process.exit(failed ? 1 : 0);
