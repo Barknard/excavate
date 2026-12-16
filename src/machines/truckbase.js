@@ -204,7 +204,9 @@ export class TruckBase extends Machine {
     if (h.kind === 'backhoe') {
       // its arm swings from a pivot behind the cab and tips no further than this (else the sand goes on the ground)
       const px = e.x - Math.sin(h.heading) * 1.62, pz = e.z - Math.cos(h.heading) * 1.62;
-      return Math.hypot(b.x - px, b.z - pz) < 4.3;
+      // (3.4: the bucket tips 3 m out at most; a bed further off, after the backhoe stepped on along its trench, got its
+      // load dropped short, back into the trench, so the truck pulls up again)
+      return Math.hypot(b.x - px, b.z - pz) < 3.4;
     }
     // an excavator tips into a bed under 4.5 m from its swing (any further and the sand lands beside the truck)
     return Math.hypot(b.x - e.x, b.z - e.z) < (BUCKETERS.includes(h.kind) ? 12 : 4.3);
