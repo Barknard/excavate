@@ -586,22 +586,24 @@ export class Sand {
   }
 
   wakeCells(i0, j0, i1, j1) {
-    const B = BLOCK, nb = this.nb, n = this.n;
-    const bi0 = Math.max(0, Math.floor(i0 / B) - 1), bj0 = Math.max(0, Math.floor(j0 / B) - 1);
-    const bi1 = Math.min(nb - 1, Math.floor(i1 / B) + 1), bj1 = Math.min(nb - 1, Math.floor(j1 / B) + 1);
+    const B = BLOCK, nb = this.nb, n = this.n, wet = this.wetBlock, wake = this.wake;
     // only the blocks holding the changed cells (and one cell round them) settle and are redrawn: a cell's slope looks
     // one cell out, so nothing further can have been tipped by this edit (settle wakes on outwards as slides spread),
     // and the terrain redraws a block's cells, one cell round it for the normals and three for the dent measure, so a
-    // neighbour whose own cells did not change looks just the same. The ring round them is told for its water only.
-    // (Waking and redrawing all nine for every shovel dab or wheel rut was most of settle's and the terrain's work with
-    // many machines busy.)
+    // neighbour whose own cells did not change looks just the same. (Waking and redrawing all nine for every shovel
+    // dab or wheel rut was most of settle's and the terrain's work with many machines busy.)
+    // The same blocks wake the water when there is any in or next to them: the water runs its awake blocks and the
+    // ring round them, so every edge that touches a changed cell is worked, and water further off wakes as it moves.
     const di0 = Math.max(0, Math.floor((i0 - 1) / B)), dj0 = Math.max(0, Math.floor((j0 - 1) / B));
     const di1 = Math.min(nb - 1, Math.floor(Math.min(n - 1, i1 + 1) / B)), dj1 = Math.min(nb - 1, Math.floor(Math.min(n - 1, j1 + 1) / B));
-    for (let bj = bj0; bj <= bj1; bj++) for (let bi = bi0; bi <= bi1; bi++) {
+    for (let bj = dj0; bj <= dj1; bj++) for (let bi = di0; bi <= di1; bi++) {
       const b = bj * nb + bi;
-      if (bi >= di0 && bi <= di1 && bj >= dj0 && bj <= dj1) { this.dirty[b] = 1; this.awake[b] = 1; }
+      this.dirty[b] = 1; this.awake[b] = 1;
       // moved sand can let standing water flow again
-      if (this.wetBlock[b]) { this.wake[b] = W_WAKE; this.waterOn = true; }
+      // (a dry block wakes only for wet neighbours whose water sleeps: an awake one already works the ring round it)
+      let near = wet[b];
+      if (!near) for (let y = Math.max(0, bj - 1); y <= Math.min(nb - 1, bj + 1) && !near; y++) for (let x = Math.max(0, bi - 1); x <= Math.min(nb - 1, bi + 1); x++) { const c = y * nb + x; if (wet[c] && !wake[c]) { near = 1; break; } }
+      if (near) { this.wake[b] = W_WAKE; this.waterOn = true; }
     }
   }
 
