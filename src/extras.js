@@ -308,7 +308,7 @@ export class Extras {
   reset() {   // fresh raked sand: new toys buried, every castle gone, helpers leave
     this.clearToys(); this.clearCastles();
     this.buryToys(); this.scatterProps();
-    for (const c of this.crabs) if (c.st !== 'off') { c.st = 'off'; c.obj.root.visible = false; }
+    for (const c of this.crabs) if (c.st !== 'off') { c.st = 'off'; this.show(c.root, false); }
     if (this.gull && this.gull.st === 'stand') this.gullFlyOff();
   }
   newDay() { this.rain.left = 0; this.rain.next = this.play + rnd(150, 300); }
@@ -336,13 +336,22 @@ export class Extras {
     return best;
   }
 
+  // perf pass 1: a thing out of sight (a buried toy, the gull away, a crab in its hole) is taken out of the scene
+  // altogether rather than only hidden, so the renderer spends nothing on it each frame (three still works out the
+  // place of every hidden node); it goes back in when it shows again. Only for what hangs off this group (a toy the
+  // crane, the hand or a deck holds keeps its place).
+  show(o, v) {
+    o.visible = v;
+    if (v) { if (!o.parent) this.group.add(o); }
+    else if (o.parent === this.group) this.group.remove(o);
+  }
+
   // ---------------- toys ----------------
   addToy(k, x, z, y, yaw, st) {
     const spec = TOYS[k];
     const obj = template('toy-' + k, spec.make);
-    obj.visible = st !== 'buried';
     for (const c of obj.children) { c.castShadow = true; }
-    this.group.add(obj);
+    this.show(obj, st !== 'buried');
     const t = { k, spec, obj, x, z, y, yaw, st, t: 0, vy: 0, y0: y, bob: Math.random() * TAU, chk: Math.random() * 0.2, q: new THREE.Quaternion(), lid: obj.getObjectByName('lid') };
     if (t.lid) t.lid.rotation.x = st === 'buried' ? 0 : -0.55;
     this.toys.push(t);
@@ -445,9 +454,9 @@ export class Extras {
         if ((t.chk -= dt) > 0) continue;
         t.chk = 0.2;
         const g = s.heightAt(t.x, t.z);
-        t.obj.visible = g < t.y + sp.h + 0.05;    // just the top of it peeks out of a hole
+        this.show(t.obj, g < t.y + sp.h + 0.05);    // just the top of it peeks out of a hole
         if (g < t.y + sp.h * 0.55) {               // dug more than half free: up it comes
-          t.st = 'pop'; t.t = 0; t.y0 = t.y; t.obj.visible = true;
+          t.st = 'pop'; t.t = 0; t.y0 = t.y; this.show(t.obj, true);
           this.particles.grains.chips(t.x, g + 0.05, t.z, 7, s.sample(s.m, t.x, t.z), 1.4);
           this.soft(0.05, 900);
         }
@@ -738,11 +747,11 @@ export class Extras {
   // ---------------- helpers ----------------
   makeHelpers() {
     const g = gullModel();
-    this.group.add(g.root); g.root.visible = false;
+    this.show(g.root, false);
     this.gull = { ...g, st: 'away', t: 0, next: rnd(45, 80), p: new THREE.Vector3(), a: new THREE.Vector3(), b: new THREE.Vector3(), c: new THREE.Vector3(), yaw: 0, dur: 5, idle: 0, look: 0, hopT: 2 };
     for (let k = 0; k < 2; k++) {
       const c = crabModel();
-      this.group.add(c.root); c.root.visible = false;
+      this.show(c.root, false);
       this.crabs.push({ ...c, st: 'off', t: 0, x: 0, z: 0, y: 0, yaw: 0, dir: 1, speed: 0.7, life: 0, ph: Math.random() * TAU, snap: 0 });
     }
     this.crabNext = rnd(14, 26);
@@ -826,7 +835,7 @@ export class Extras {
       g.a.set(spot[0] + Math.sin(a) * 22, g.c.y + 12, spot[1] + Math.cos(a) * 22);
       g.b.set(spot[0] + Math.sin(a) * 5, g.c.y + 3.5, spot[1] + Math.cos(a) * 5);
       g.st = 'in'; g.t = 0; g.dur = 5;
-      g.root.visible = true;
+      this.show(g.root, true);
     }
     if (g.st === 'in' || g.st === 'off') {
       g.t += dt / g.dur;
@@ -840,7 +849,7 @@ export class Extras {
       for (let k = 0; k < 2; k++) { const w = g.wings[k], sgn = k ? 1 : -1; w.rotation.set(0, 0, sgn * flap); }
       if (e >= 1) {
         if (g.st === 'in') { g.st = 'stand'; g.t = 0; g.idle = rnd(20, 35); g.look = 0; }
-        else { g.st = 'away'; g.root.visible = false; g.next = rnd(70, 120); }
+        else { g.st = 'away'; this.show(g.root, false); g.next = rnd(70, 120); }
       }
     } else if (g.st === 'stand') {
       for (let k = 0; k < 2; k++) { const w = g.wings[k], sgn = k ? 1 : -1; w.rotation.set(0, -sgn * 1.35, sgn * -0.15); }
@@ -876,7 +885,7 @@ export class Extras {
           const x = v.x + rnd(-0.8, 0.8) * v.r, z = v.z + rnd(-0.8, 0.8) * v.r;
           if (!s.inside(x, z, 1) || s.sample(s.m, x, z) < 0.6 || s.sample(s.w, x, z) > 0.02 || this.clearance(x, z) < 4) continue;
           c.x = x; c.z = z; c.y = s.heightAt(x, z); c.st = 'pop'; c.t = 0; c.yaw = Math.random() * TAU; c.dir = Math.random() < 0.5 ? -1 : 1;
-          c.life = rnd(5, 9); c.speed = 0.7; c.root.visible = true;
+          c.life = rnd(5, 9); c.speed = 0.7; this.show(c.root, true);
           this.particles.grains.chips(x, c.y, z, 5, 0.9, 1.1);
           break;
         }
@@ -890,7 +899,7 @@ export class Extras {
       if (c.st === 'pop') { c.t += dt / 0.6; sink = (1 - ease(Math.min(1, c.t))) * 0.3; if (c.t >= 1) c.st = 'walk'; }
       else if (c.st === 'dig') {
         c.t += dt / 0.8; sink = ease(Math.min(1, c.t)) * 0.35;
-        if (c.t >= 1) { c.st = 'off'; c.root.visible = false; continue; }
+        if (c.t >= 1) { c.st = 'off'; this.show(c.root, false); continue; }
       } else {
         c.life -= dt;
         // scuttle sideways; run from machines; turn back before dry sand or water
