@@ -164,8 +164,11 @@ export function* routeSearch(m, goal, opts = {}) {
   // the table of tried spots covers the sandbox; on the preserve's big map (lim over 34) it covers 34 units round the start
   const L = Math.min(lim, 34), cx = lim > 34 ? Math.round(p.x) : 0, cz = lim > 34 ? Math.round(p.z) : 0;
   const N = Math.ceil((2 * L + 2) / CELL), size = N * N * NH * 2;
+  // the table is shared, and a plan runs a slice a frame, so several machines' plans can be under way at once: each
+  // keeps its own stamp (and the table it started on), or one machine's plan would wipe what another had tried
   if (!seen || seenSize < size) { seen = new Uint32Array(size); seenSize = size; stamp = 1; }
   if (++stamp > 0xfffffff0) { seen.fill(0); stamp = 1; }
+  const SEEN = seen, ST = stamp;
   const key = (x, z, h, dir) => {
     const i = Math.min(N - 1, Math.max(0, Math.floor((x - cx + L + 1) / CELL)));
     const j = Math.min(N - 1, Math.max(0, Math.floor((z - cz + L + 1) / CELL)));
@@ -244,7 +247,7 @@ export function* routeSearch(m, goal, opts = {}) {
   while (open.size && exp < (opts.maxExp || MAX_EXP)) {
     const n = open.pop();
     const nk = n.dir ? key(n.x, n.z, n.h, n.dir) : -1;
-    if (nk >= 0) { if (seen[nk] === stamp) continue; seen[nk] = stamp; }
+    if (nk >= 0) { if (SEEN[nk] === ST) continue; SEEN[nk] = ST; }
     exp++;
     if (exp % (opts.slice || 600) === 0) yield null;
     if (n !== start && atGoal(n.x, n.z, n.h, n.dir, n.run)) { found = n; break; }
@@ -257,7 +260,7 @@ export function* routeSearch(m, goal, opts = {}) {
       if (!inside(x, z)) continue;
       const q = pen(x, z, h);
       if (q > n.pen + 1e-4 && q > 1e-3) continue;
-      if (seen[key(x, z, h, dir)] === stamp) continue;
+      if (SEEN[key(x, z, h, dir)] === ST) continue;
       // backing is fine for a few metres; a long way in reverse looks odd, so it costs more the further it goes
       const run = n.dir === dir ? n.run + STEP : STEP;
       if (dir < 0 && run > 10) continue;
@@ -322,7 +325,10 @@ function searchGround(m, gx, gz, opt) {
   // the world lane's terrain query (ground.js, row 70) knows the ground beyond the sim window too, the tracks and
   // the trees; without it (a test's bare sim) the costs below come from the sim and the foreman
   const G = s.ground && typeof s.ground.cost === 'function' ? s.ground : null, mv = G ? moverOf(m) : null;
-  const slopeMax = wheel ? SLOPE_W : SLOPE_T, wade = wheel ? WADE_W : WADE_T;
+  // row 49: a machine's own limits (m.limits, set by its kind in machine.js) win over the wheel/track defaults
+  const L = m && m.limits;
+  const slopeMax = L && Number.isFinite(L.climb) ? L.climb : wheel ? SLOPE_W : SLOPE_T;
+  const wade = L && Number.isFinite(L.wade) ? L.wade : wheel ? WADE_W : WADE_T;
   const rad = m.radius || 1.6;
   // the grid: a box round start and goal with room to go round things, inside the ground the sim holds
   const mg = opt.margin ?? 14;

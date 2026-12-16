@@ -49,6 +49,7 @@ let raf = null; globalThis.requestAnimationFrame = (f) => { raf = f; };
 let seed = +(process.env.SEED || 1) * 7919 + 12345; Math.random = () => { seed = (seed + 0x6d2b79f5) | 0; let r = Math.imul(seed ^ (seed >>> 15), 1 | seed); r = (r + Math.imul(r ^ (r >>> 7), 61 | r)) ^ r; return ((r ^ (r >>> 14)) >>> 0) / 4294967296; };
 await import('./src/main.js');
 const { isFree } = await import('./src/team.js');
+const { orderLog } = await import('./src/orderlog.js');   // row 47: the grown-up's order log
 const X = globalThis.excavate;
 const SCENE = process.argv[2], SECS = +process.argv[3];
 const FLIPWHY = new Map();
@@ -70,10 +71,12 @@ const DT = 0.25, N = Math.round(SECS / DT), QUIET = 5;
 // dropped before its end for another (a re-plan); stops of a second or more with a drive to do (give-way, queue, in
 // the way); and time driving against time working
 const D = { drive: 0, len: 0, line: 0, segs: 0, flips: 0, replans: 0, stops: 0, stopT: 0, retarget: 0 };
-const dv = new Map(ms.map((m) => [m, { st: null, x0: 0, z0: 0, len: 0, px: m.root.position.x, pz: m.root.position.z, ux: 0, uz: 0, still: 0, tx: 0, tz: 0, flips: 0, segs: 0, len2: 0, line2: 0 }]));
+const dv = new Map(ms.map((m) => [m, { m, sf: 0, st: null, x0: 0, z0: 0, len: 0, px: m.root.position.x, pz: m.root.position.z, ux: 0, uz: 0, still: 0, tx: 0, tz: 0, flips: 0, segs: 0, len2: 0, line2: 0 }]));
 const closeSeg = (V, p, done) => {
   const line = Math.hypot(p.x - V.x0, p.z - V.z0);
   if (line > 2 && V.len > 2) { D.len += V.len; D.line += line; D.segs++; V.len2 += V.len; V.line2 += line; V.segs++; }
+  // LONGSEGS=<ratio>: each drive that went that many times further than the straight line, and what it was for
+  if (process.env.LONGSEGS && line > 2 && V.len > line * +process.env.LONGSEGS) console.error('long ' + (V.len / line).toFixed(1) + 'x ' + (V.m.label || V.m.kind) + ' ' + V.len.toFixed(1) + ' m for ' + line.toFixed(1) + ' from ' + V.x0.toFixed(1) + ',' + V.z0.toFixed(1) + ' to ' + p.x.toFixed(1) + ',' + p.z.toFixed(1) + ' goal ' + V.tx.toFixed(1) + ',' + V.tz.toFixed(1) + (done ? ' done' : ' dropped') + ' job ' + (V.m.job ? V.m.job.kind : '-') + ' flips ' + V.sf + ' step ' + Object.keys(V.st || {}).filter((k) => V.st[k] === true).join(','));
   if (!done) D.replans++;
 };
 let endT = -1;
@@ -96,13 +99,13 @@ for (let k = 0; k < N; k++) {
       const V = dv.get(m), st = m.steps && m.steps[0], drv = st && st.k === 'drive' && !st.hold ? st : null;
       const mx = p.x - V.px, mz = p.z - V.pz, md = Math.hypot(mx, mz);
       if (V.st && V.st !== drv) closeSeg(V, p, Math.hypot(p.x - V.tx, p.z - V.tz) < (V.st.tol || 0.6) + 1.2 || !(m.steps || []).some((q) => q.k === 'drive'));
-      if (drv && V.st !== drv) { V.x0 = V.px; V.z0 = V.pz; V.len = 0; V.tx = drv.x; V.tz = drv.z; }
+      if (drv && V.st !== drv) { V.x0 = V.px; V.z0 = V.pz; V.len = 0; V.sf = 0; V.tx = drv.x; V.tz = drv.z; }
       if (drv && V.st === drv && Math.hypot(drv.x - V.tx, drv.z - V.tz) > 1) { D.retarget++; V.tx = drv.x; V.tz = drv.z; }
       V.st = drv;
       if (drv && on(m)) {
         D.drive += DT; V.len += md;
         if (md > 0.15) {
-          if (V.ux * mx + V.uz * mz < -0.5 * md) { D.flips++; V.flips++; { const dd = Math.hypot(drv.x - p.x, drv.z - p.z); const why = drv.rear ? 'rear' : drv.rev ? 'backout' : drv.face !== undefined && dd < 6 ? 'lineup' : drv.giveWay ? 'giveway' : drv.detour ? 'detour' : drv.leg ? 'leg' : dd < 3 ? 'near-goal' : dd < 8 ? 'mid' : 'far'; const key = (m.kind || '?') + ' ' + why; FLIPWHY.set(key, (FLIPWHY.get(key) || 0) + 1); } if (process.env.FLIPS && (m.label || '').includes(process.env.FLIPS)) console.error('flip t=' + now.toFixed(1) + ' ' + m.label + ' at ' + p.x.toFixed(1) + ',' + p.z.toFixed(1) + ' ' + m.state + ' rev=' + !!m.reversing + ' step ' + JSON.stringify(Object.fromEntries(Object.entries(drv).filter(([k, v]) => typeof v !== 'object').map(([k, v]) => [k, typeof v === 'number' ? +v.toFixed(1) : v]))) + ' job ' + (m.job ? m.job.kind : '-') + ' n ' + m.steps.length); }
+          if (V.ux * mx + V.uz * mz < -0.5 * md) { D.flips++; V.flips++; V.sf++; { const dd = Math.hypot(drv.x - p.x, drv.z - p.z); const why = drv.rear ? 'rear' : drv.rev ? 'backout' : drv.face !== undefined && dd < 6 ? 'lineup' : drv.giveWay ? 'giveway' : drv.detour ? 'detour' : drv.leg ? 'leg' : dd < 3 ? 'near-goal' : dd < 8 ? 'mid' : 'far'; const key = (m.kind || '?') + ' ' + why; FLIPWHY.set(key, (FLIPWHY.get(key) || 0) + 1); } if (process.env.FLIPS && (m.label || '').includes(process.env.FLIPS)) console.error('flip t=' + now.toFixed(1) + ' ' + m.label + ' at ' + p.x.toFixed(1) + ',' + p.z.toFixed(1) + ' ' + m.state + ' rev=' + !!m.reversing + ' step ' + JSON.stringify(Object.fromEntries(Object.entries(drv).filter(([k, v]) => typeof v !== 'object').map(([k, v]) => [k, typeof v === 'number' ? +v.toFixed(1) : v]))) + ' job ' + (m.job ? m.job.kind : '-') + ' n ' + m.steps.length); }
           V.ux = mx / md; V.uz = mz / md;
         }
         if (md < 0.05) { V.still += DT; if (Math.abs(V.still - 1) < DT / 2) D.stops++; if (V.still >= 1) D.stopT += DT; } else V.still = 0;
@@ -149,6 +152,7 @@ const out = { scene: SCENE, secs: SECS, idle: pc(S.idle), blocked: pc(S.blocked)
   drive: { share: pc(D.drive), path: D.line ? +(D.len / D.line).toFixed(2) : 0, segs: D.segs, flipsPerMin: +(D.flips / Math.max(1, S.onT / 60)).toFixed(1),
     replans: D.replans, retargets: D.retarget, stops: D.stops, stopShare: pc(D.stopT),
     worst: [...dv].filter(([, V]) => V.segs).map(([m, V]) => [(m.label || m.kind), +(V.len2 / V.line2).toFixed(2), V.flips]).sort((a, b) => b[1] - a[1]).slice(0, 5) },
+  orders: { n: orderLog.lines.length, last: orderLog.lines.slice(-8).map((l) => (l.who || '-') + (l.to ? '>' + l.to : '') + ': ' + l.words) },
   radio: X.radio && X.radio.stats ? X.radio.stats : null, foreman: F ? { backins: F.stats.backins, turns: F.stats.turns, waits: F.stats.swingWaits, joins: F.stats.joins } : null };
 console.log(JSON.stringify(out));
 process.exit(0);
@@ -162,7 +166,7 @@ const one = (sc, seed) => new Promise((done) => {
   let out = '', err = '';
   ch.stdout.on('data', (b) => { out += b; }); ch.stderr.on('data', (b) => { err += b; });
   ch.on('close', () => {
-    if (process.env.TRACE) console.log(err);
+    if (process.env.TRACE || process.env.LONGSEGS) console.log(err);
     let o; try { o = JSON.parse(out.trim().split('\n').pop()); } catch { o = { err: (err || out).slice(-2500) }; }
     done(o);
   });
