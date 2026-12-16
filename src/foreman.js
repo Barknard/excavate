@@ -877,7 +877,7 @@ export class Foreman {
         this.say('wait', Z.owner, m);
         this.stats.swingWaits++;
       }
-      w.z = Z;
+      w.z = Z; w.last = this.now;
       w.t += m.dt || 1 / 60;
       if (w.t > WAIT_MAX) continue;   // waited long enough: on it goes, carefully
       return 0;
@@ -909,7 +909,7 @@ export class Foreman {
     if (!Z) return false;
     for (const m of this.fleet) {
       if (m === d || !m.root || m.parked) continue;
-      if (m._swing && m._swing.z.owner === d && m._swing.t <= WAIT_MAX && this.now - m._swing.at < 20) return true;
+      if (m._swing && m._swing.z.owner === d && m._swing.t <= WAIT_MAX && this.now - m._swing.at < 20 && this.now - (m._swing.last ?? m._swing.at) < 1) return true;
       if (!m.drive || this.exempt(m, d)) continue;
       const p = m.root.position;
       if (Math.hypot(p.x - Z.x, p.z - Z.z) < Z.r && Math.abs(m.v || 0) > 1e-4) return true;
