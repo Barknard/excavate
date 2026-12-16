@@ -1,6 +1,8 @@
 // The grown-up panel (two fingers held in the top-left corner, or the P key) and saved state.
 // This is the only place in the game with words. Children never see a menu.
 
+import { playlog } from './playlog.js';
+
 const KEY = 'excavate.v1';
 
 export class Store {
@@ -31,6 +33,9 @@ const CSS = `
 #parent button.on{background:#f5b335}
 #parent button.wide{width:100%;margin-top:8px}
 #parent button.done{background:#2a2118;color:#fff8ec}
+#parent .log{font-size:14px;color:#6b5a46;margin:0 0 4px}
+#parent .seg2{display:flex;gap:8px}
+#parent .seg2 button{flex:1}
 #parent .note{font-size:13px;color:#6b5a46;margin-top:14px}
 `;
 
@@ -51,6 +56,9 @@ export class ParentPanel {
         <button data-v="true">On</button><button data-v="false">Off</button></div></div>
       <div class="row"><div class="lbl">Sound</div><div class="seg" data-k="volume">
         <button data-v="0">Off</button><button data-v="0.3">Quiet</button><button data-v="0.55">Normal</button></div></div>
+      <div class="row"><div class="lbl">Play log</div>
+        <p class="log" data-log></p>
+        <div class="seg2"><button data-l="save">Save play log</button><button data-l="clear">Clear it</button></div></div>
       <div class="row">
         <button class="wide" data-a="newSession">Start a new play session (sunrise)</button>
         <button class="wide" data-a="smooth">Smooth all the sand flat again</button>
@@ -70,6 +78,7 @@ export class ParentPanel {
       this.actions.setting(k, v);
       this.refresh();
     }));
+    el.querySelectorAll('[data-l]').forEach((b) => b.addEventListener('click', () => this.logButton(b)));
     el.querySelectorAll('[data-a]').forEach((b) => b.addEventListener('click', () => {
       const a = b.dataset.a;
       if (a === 'close') return this.close();
@@ -86,6 +95,38 @@ export class ParentPanel {
     });
     const s = this.el.querySelector('[data-a="smooth"]');
     delete s.dataset.sure; s.textContent = 'Smooth all the sand flat again';
+    this.logLine(); this.logReset();
+  }
+
+  // Row 64: the play log kept on this device (src/playlog.js). Save shares it as one .json file
+  // (iPad share sheet: Save to Files, AirDrop, Mail) or downloads it; nothing is sent anywhere by itself.
+  logButton(b) {
+    if (b.dataset.l === 'clear') {
+      if (!b.dataset.sure) { b.dataset.sure = '1'; b.textContent = 'Tap again to clear'; return; }
+      playlog.clear(); this.logLine(); this.logReset(); return;
+    }
+    if (this.saving) return;
+    this.saving = true; b.textContent = 'Saving...';
+    Promise.resolve().then(() => playlog.save()).catch(() => false).then((ok) => {
+      this.saving = false; b.textContent = ok ? 'Saved' : 'Could not save';
+      clearTimeout(this.logT); this.logT = setTimeout(() => this.logReset(), 2500);
+    });
+  }
+  logReset() {
+    const s = this.el.querySelector('[data-l="save"]'), c = this.el.querySelector('[data-l="clear"]');
+    if (!this.saving) s.textContent = 'Save play log';
+    delete c.dataset.sure; c.textContent = 'Clear it';
+  }
+  logLine() {
+    const el = this.el.querySelector('[data-log]');
+    let t = 'Kept on this device only.';
+    try {
+      const s = playlog.summary(), m = Math.max(0, Math.round(s.minutes || 0)), f = s.frames || {};
+      const smooth = !f.avg ? '' : f.avg < 20 ? ' Running smoothly.' : f.avg < 34 ? ' Running a little slow.' : ' Running slowly.';
+      const probs = (s.errors || 0) + (s.warnings || 0);
+      t = `This session: ${m} min.${smooth} ${probs ? probs + (probs === 1 ? ' problem noted.' : ' problems noted.') : 'No problems noted.'} Kept on this device only.`;
+    } catch (e) { /* no log: keep the plain line */ }
+    el.textContent = t;
   }
 
   get isOpen() { return this.el.classList.contains('open'); }
