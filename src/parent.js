@@ -7,7 +7,7 @@ const KEY = 'excavate.v1';
 
 export class Store {
   constructor() {
-    this.data = { minutes: 10, volume: 0.55, view: 'close', brush: 'L', contours: true, sand: null };
+    this.data = { minutes: 10, volume: 0.55, view: 'close', brush: 'L', contours: true, weather: 'sunny', sand: null };
     try {
       const raw = localStorage.getItem(KEY);
       if (raw) Object.assign(this.data, JSON.parse(raw));
@@ -54,6 +54,8 @@ export class ParentPanel {
         <button data-v="close">Close up, follows the picked machine</button><button data-v="whole">Whole site on one screen</button></div></div>
       <div class="row"><div class="lbl">Elevation lines on the sand</div><div class="seg" data-k="contours">
         <button data-v="true">On</button><button data-v="false">Off</button></div></div>
+      <div class="row" data-weather><div class="lbl">Weather</div><div class="seg" data-k="weather">
+        <button data-v="sunny">Sunny</button><button data-v="random">Changes through the day</button><button data-v="cloudy">Cloudy</button><button data-v="rain">Rain</button></div></div>
       <div class="row"><div class="lbl">Sound</div><div class="seg" data-k="volume">
         <button data-v="0">Off</button><button data-v="0.3">Quiet</button><button data-v="0.55">Normal</button></div></div>
       <div class="row"><div class="lbl">Play log</div>
@@ -73,7 +75,8 @@ export class ParentPanel {
       const b = e.target.closest('button'); if (!b) return;
       const k = seg.dataset.k; let v = b.dataset.v;
       if (k === 'contours') v = v === 'true';
-      else if (k !== 'view' && k !== 'brush') v = Number(v);
+      else if (k !== 'view' && k !== 'brush' && k !== 'weather') v = Number(v);
+      if (k === 'weather' && !this.setWeather(v)) return;
       this.store.data[k] = v; this.store.save();
       this.actions.setting(k, v);
       this.refresh();
@@ -95,7 +98,19 @@ export class ParentPanel {
     });
     const s = this.el.querySelector('[data-a="smooth"]');
     delete s.dataset.sure; s.textContent = 'Smooth all the sand flat again';
-    this.logLine(); this.logReset();
+    this.logLine(); this.logReset(); this.weatherRow();
+  }
+
+  // Row 54: the weather mode (weather.js, Lane N: setMode(mode), Weather.MODES). The row shows only once the game's
+  // weather has setMode, and only the modes it offers; the start mode comes from store.data.weather (main.js passes it).
+  weatherOf() { const w = window.excavate && window.excavate.weather; return w && typeof w.setMode === 'function' ? w : null; }
+  setWeather(v) { const w = this.weatherOf(); return !!(w && w.setMode(v)); }
+  weatherRow() {
+    const w = this.weatherOf(), row = this.el.querySelector('[data-weather]');
+    row.style.display = w ? '' : 'none';
+    if (!w) return;
+    const modes = (w.constructor && w.constructor.MODES) || ['sunny', 'random'];
+    row.querySelectorAll('button').forEach((b) => { b.style.display = modes.includes(b.dataset.v) ? '' : 'none'; });
   }
 
   // Row 64: the play log kept on this device (src/playlog.js). Save shares it as one .json file
