@@ -299,7 +299,7 @@ export class Bulldozer extends Machine {
       for (let i = 0; i < 5; i++) { const l = (-1 + i * 0.5) * (BW / 2 - 0.2); sum += this.ground(px + rx * l, pz + rz * l); }
       const g0 = sum / 5, T = this.target;
       s.cut = Math.max(0.02, T && T.base !== undefined ? Math.max(T.base, g0 - DZ_CUT) : g0 - 0.02);
-      s.blade = {};
+      s.blade = { band: 1.3 };   // (row 82, sim.js bladePush: the cut strip reaches back to the tracks, so the path comes out level)
     }
     const B = this.bo || (this.bo = {});
     const got = this.sand.bladePush(s.blade, px, pz, fx, fz, BW / 2 - 0.08, s.cut, DZ_HMAX, B);
