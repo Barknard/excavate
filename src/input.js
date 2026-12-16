@@ -50,6 +50,22 @@ const SAND_COLOR = new THREE.Color(0xe3c286), WET_COLOR = new THREE.Color(0xb08f
 const LOAD_COLOR = GROUND.map((g, q) => q === 0 ? [SAND_COLOR, WET_COLOR] : [new THREE.Color(g.gcol[0]), new THREE.Color(g.gcol[2])]);
 // the hand: how high what it holds is lifted, and how long setting it down takes (seconds)
 const HAND_LIFT = 0.5, HAND_DOWN = 0.2;
+// the hand's toss (toss-research.md): the finger's last 100 ms on the ground, a pause over 40 ms before the lift is a
+// gentle set-down, a least-squares line through the rest is the throw. Slowed for a toy world, capped, with a lift up
+// so it arcs. Then it flies, lands, bounces, rolls or slides by kind, and knocks a little sand out where it lands.
+const TOSS_MS = 100, TOSS_STOP = 40, TOSS_MIN = 1.2, TOSS_SCALE = 0.5, TOSS_MAX = 7, TOSS_UP = 0.35, TOSS_UP0 = 1.2, TOSS_UPMAX = 4.5;
+const GRAV = 9.8;
+// how each kind lands: bounce (share of the fall speed it keeps), grip on the ground (slows a slide or roll), whether
+// it rolls (round things turn as they go), and how hard it throws (heavy things fly shorter)
+const TOSS_KIND = {
+  pebble: { e: 0.3, mu: 0.55, roll: true, arm: 1 }, rock: { e: 0.2, mu: 0.75, roll: true, arm: 0.85 },
+  rock2: { e: 0.18, mu: 0.8, roll: true, arm: 0.75 }, boulder: { e: 0.08, mu: 1.1, roll: true, arm: 0.5 },
+  stick: { e: 0.3, mu: 0.7, roll: false, arm: 1 }, branch: { e: 0.3, mu: 0.7, roll: false, arm: 1 },
+  log: { e: 0.12, mu: 0.45, roll: true, arm: 0.7 }, duck: { e: 0.5, mu: 0.4, roll: true, arm: 1 },
+  bone: { e: 0.3, mu: 0.6, roll: false, arm: 1 }, skull: { e: 0.35, mu: 0.45, roll: true, arm: 0.95 },
+  chest: { e: 0.08, mu: 1.1, roll: false, arm: 0.6 }, tree: { e: 0, mu: 1.4, roll: false, arm: 0.5 },
+};
+const TOSS_ANY = { e: 0.25, mu: 0.7, roll: false, arm: 0.9 };
 // the mouse wheel's depth: each level past the first digs this much deeper than a painted job always did
 export const DEEP_STEP = 0.3;
 const WHEEL_NOTCH = 50;    // wheel travel (pixels) for one level
@@ -85,6 +101,7 @@ export class Input {
     // the hand: what it holds (a prop: extras.js toys and the preserve's logs and rocks, fell.js), where it is taking
     // it, how far it is lifted (0..1) and, while it is being set down, how far down (-1: not setting it down)
     this.held = null; this.handAt = null; this.handLift = 0; this.handDown = -1;
+    this.trail = []; this.fly = null;   // the finger's recent path while holding (for a toss), and a thing in flight
     this.hand = new THREE.Group(); this.hand.name = 'hand';   // main adds it to the scene: the soft shadow under it
     this.handShadow = new THREE.Mesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2),
       new THREE.MeshBasicMaterial({ map: particles.dotTexture || null, color: 0x000000, transparent: true, opacity: 0, depthWrite: false }));
@@ -578,9 +595,11 @@ export class Input {
   handPress(p, w) {
     if (this.asleep) return;
     if (this.held && this.handDown < 0) {
-      // holding something already: it comes over to the finger, and goes down where the finger lifts
+      // holding something already (or it is flying: a catch): it comes over to the finger, and goes down (or is
+      // tossed) where the finger lifts
       p.hand = 'move';
-      if (w) this.handAt = { x: w.x, z: w.z };
+      if (this.fly) { this.fly = null; this.handLift = 1; }
+      if (w) { this.handAt = { x: w.x, z: w.z }; this.trail.length = 0; this.sample(w); }
       this.hooks.wake();
       return;
     }
@@ -588,15 +607,41 @@ export class Input {
     if (!t) return;   // nothing there to pick up: the hand does nothing (the sand stays as it is)
     p.hand = 'grab';
     this.grab(t);
+    this.trail.length = 0; if (w) this.sample(w);
+  }
+  // the finger's path while it holds something: ground points with their times, the last ~150 ms
+  sample(w, now = performance.now()) {
+    const T = this.trail;
+    T.push({ x: w.x, z: w.z, t: now });
+    while (T.length > 2 && now - T[0].t > TOSS_MS * 1.5) T.shift();
+    if (T.length > 24) T.shift();
+  }
+  // the toss at the lift: the finger's ground speed over its last 100 ms (a least-squares line), or null when it had
+  // stopped (a pause over 40 ms) or moved too slowly to count as a throw
+  tossVelocity(now = performance.now()) {
+    const T = this.trail, n = T.length;
+    if (n < 2 || now - T[n - 1].t > TOSS_STOP) return null;
+    let k = n - 1;
+    while (k > 0 && T[n - 1].t - T[k - 1].t <= TOSS_MS && T[k].t - T[k - 1].t <= TOSS_STOP) k--;
+    const m = n - k;
+    if (m < 2) return null;
+    let st = 0, sx = 0, sz = 0;
+    for (let i = k; i < n; i++) { st += T[i].t; sx += T[i].x; sz += T[i].z; }
+    const mt = st / m, mx = sx / m, mz = sz / m;
+    let tt = 0, tx = 0, tz = 0;
+    for (let i = k; i < n; i++) { const d = T[i].t - mt; tt += d * d; tx += d * (T[i].x - mx); tz += d * (T[i].z - mz); }
+    if (tt < 1) return null;   // all in the same millisecond
+    const vx = tx / tt * 1000, vz = tz / tt * 1000, v = Math.hypot(vx, vz);
+    return v > 0 && isFinite(v) ? { vx, vz, v } : null;
   }
   handMove(p) {
-    if (!p.hand || !this.held) return;
+    if (!p.hand || !this.held || this.fly) return;
     const w = this.worldAt(p.x, p.y);
-    if (w && this.onMap(w)) { this.handAt = { x: w.x, z: w.z }; this.hooks.wake(); }
+    if (w && this.onMap(w)) { this.handAt = { x: w.x, z: w.z }; this.sample(w); this.hooks.wake(); }
   }
   handUp(p, quick) {
     if (p.hand === 'grab' && quick) { this.hooks.wake(); return; }   // a tap picks it up and keeps holding it
-    if (p.hand) { this.handMove(p); this.letGo(); return; }
+    if (p.hand) { this.handMove(p); if (!this.toss()) this.letGo(); return; }
     // nothing held: a tap still says hello (toys hop, crabs hide, the worker waves) or knocks a cone
     if (quick && p.cur && this.hooks.poke) this.hooks.poke(p.cur);
     else if (quick && !p.cur) this.tapScenery(p.x, p.y);
@@ -614,7 +659,7 @@ export class Input {
   // sandbox for the sandbox's own things), then lies there as before
   letGo() {
     const t = this.held;
-    if (!t || this.handDown >= 0) return;
+    if (!t || this.handDown >= 0 || this.fly) return;   // (a thing in flight comes down by itself)
     const P = this.props, s = this.sand, r = t.spec.r || 0.5;
     let x = this.handAt ? this.handAt.x : t.x, z = this.handAt ? this.handAt.z : t.z;
     for (let k = 0; k < 4; k++) {
@@ -631,12 +676,141 @@ export class Input {
     this.handDown = 0;
     this.hooks.wake();
   }
+  // the finger lifted while moving: the held thing is tossed that way (true), or it was a gentle lift (false)
+  toss() {
+    const t = this.held;
+    if (!t || this.handDown >= 0 || this.fly || this.asleep) return false;
+    const v = this.tossVelocity();
+    if (!v || v.v < TOSS_MIN) return false;
+    const K = TOSS_KIND[t.k] || TOSS_ANY;
+    const h = Math.min(TOSS_MAX * K.arm, v.v * TOSS_SCALE * K.arm), ux = v.vx / v.v, uz = v.vz / v.v;
+    const up = Math.min(TOSS_UPMAX, h * TOSS_UP + TOSS_UP0) * (0.6 + 0.4 * K.arm);
+    // it turns over as it flies: about the line across its path, faster for small things
+    const r = Math.max(0.25, t.spec.r || 0.5);
+    this.fly = { vx: ux * h, vy: up, vz: uz * h, K, spin: Math.min(10, h / r * 0.5), ax: new THREE.Vector3(uz, 0, -ux),
+      age: 0, down: false, settle: -1, lastHit: -1, wasGround: 0 };
+    this.handAt = null; this.trail.length = 0;
+    if (this.audio.whoosh) this.audio.whoosh(Math.min(1, h / TOSS_MAX)); else if (this.audio.bonk) this.audio.bonk(0.08, 2.2);
+    if (this.hooks.log) this.hooks.log('toss', { k: t.k, v: +h.toFixed(2) });
+    this.hooks.wake();
+    return true;
+  }
+  // how far a thing may go: inside the sandbox for the sandbox's own things, on the map for the preserve's
+  tossLimits(t, out) {
+    const s = this.sand, r = (t.spec.r || 0.5) * 0.7 + 0.2;
+    if (t.loose && s.far && (s.bound || 0) > 2) { const b = s.bound - 1.5 - r; out[0] = -b; out[1] = b; out[2] = -b; out[3] = b; return out; }
+    const ox = s.ox || 0, oz = s.oz || 0, lim = s.size / 2 - r;
+    out[0] = ox - lim; out[1] = ox + lim; out[2] = oz - lim; out[3] = oz + lim;
+    return out;
+  }
+  // once a frame while something flies: gravity, the walls and the machines bounce it, it lands, bounces, rolls or
+  // slides by kind and knocks sand where it lands; at rest it is a thing lying on the ground again
+  updateFly(t, dt, time) {
+    const F = this.fly, K = F.K, sh = this.handShadow, s = this.sand, o = t.obj;
+    const rest = (x, z) => this.groundAt(x, z) + Math.min(0, this.heldRest || 0);
+    if (this.asleep || F.age > 8) F.settle = Math.max(F.settle, 0);
+    F.age += dt;
+    const n = Math.max(1, Math.ceil(dt / 0.02)), h = Math.min(dt, 0.1) / n;   // small steps: a fast toss never skips a wall
+    const L = this.tossLimits(t, this._lim || (this._lim = [0, 0, 0, 0]));
+    for (let i = 0; i < n && F.settle < 0; i++) {
+      F.vy -= GRAV * h;
+      let x = t.x + F.vx * h, z = t.z + F.vz * h, y = t.y + F.vy * h;
+      // the sandbox's sides (or the edge of the map): a soft bounce back in
+      if (x < L[0] || x > L[1]) { x = Math.max(L[0], Math.min(L[1], x)); F.vx *= -0.35; this.tossBonk(t, 0.12); }
+      if (z < L[2] || z > L[3]) { z = Math.max(L[2], Math.min(L[3], z)); F.vz *= -0.35; this.tossBonk(t, 0.12); }
+      // a machine in the way: it bounces off (low enough to hit it)
+      const P = this.props, g = rest(x, z);
+      if (P && P.clearance && y < g + 2.6) {
+        const d = this._dir || (this._dir = [0, 0]), c = P.clearance(x, z, d) - ((t.spec.r || 0.5) * 0.6 + 0.2);
+        if (c < 0) {
+          x -= d[0] * c; z -= d[1] * c;
+          const vn = F.vx * d[0] + F.vz * d[1];
+          if (vn < 0) { F.vx -= 1.4 * vn * d[0]; F.vz -= 1.4 * vn * d[1]; F.vx *= 0.7; F.vz *= 0.7; this.tossBonk(t, 0.25); }
+        }
+      }
+      const g2 = rest(x, z);
+      if (y <= g2) {
+        // touching down
+        const hit = -F.vy, hv = Math.hypot(F.vx, F.vz);
+        y = g2;
+        if (hit > 1.4 && F.age - F.lastHit > 0.08) { this.tossLand(t, x, z, hit, hv); F.lastHit = F.age; }
+        F.vy = hit > 1.6 && K.e > 0 ? hit * K.e : 0;
+        if (!F.down || hit > 1.6) {   // the bump of a landing takes some of the speed along the ground too
+          const keep = Math.max(0, 1 - K.mu * 0.35 * Math.min(1, hit / 4));
+          F.vx *= keep; F.vz *= keep;
+        }
+        F.down = F.vy === 0;
+        F.spin = K.roll ? hv / Math.max(0.25, t.spec.r || 0.5) * 0.9 : F.spin * 0.4;
+      }
+      if (F.down) {
+        // on the ground: it rolls (round things) or slides to a stop; a slope pulls it a little
+        y = g2;
+        const hv = Math.hypot(F.vx, F.vz), dec = (K.roll ? K.mu * 0.45 : K.mu) * GRAV * h;
+        const sx = (rest(x - 0.25, z) - rest(x + 0.25, z)) * 2, sz = (rest(x, z - 0.25) - rest(x, z + 0.25)) * 2;
+        F.vx += sx * GRAV * 0.5 * h * (K.roll ? 1 : 0.3); F.vz += sz * GRAV * 0.5 * h * (K.roll ? 1 : 0.3);
+        const hv2 = Math.hypot(F.vx, F.vz);
+        if (hv2 <= dec || hv2 < 0.12) { F.vx = 0; F.vz = 0; F.settle = 0; }
+        else { F.vx *= 1 - dec / hv2; F.vz *= 1 - dec / hv2; }
+        if (K.roll) F.spin = hv / Math.max(0.25, t.spec.r || 0.5) * 0.9; else F.spin *= Math.max(0, 1 - 4 * h);
+        // into water: it slows right down (and floats or sinks once it rests)
+        if (s.inside(x, z) && s.sample(s.w, x, z) > 0.05) { F.vx *= 0.9; F.vz *= 0.9; }
+      }
+      t.x = x; t.z = z; t.y = y;
+      if (Math.hypot(F.vx, F.vz) > 0.01) F.ax.set(F.vz, 0, -F.vx).normalize();
+    }
+    o.position.set(t.x, t.y, t.z);
+    this._q = this._q || new THREE.Quaternion(); this._e = this._e || new THREE.Euler();
+    if (F.settle < 0) {
+      if (F.spin > 0.01) o.quaternion.premultiply(this._q.setFromAxisAngle(F.ax, F.spin * dt));
+    } else {
+      // at rest: it eases round to lie as it lay (its own turn), then is a thing on the ground again
+      F.settle += dt / 0.22;
+      this._e.set(0, t.yaw, 0, 'YXZ');
+      o.quaternion.slerp(this._q.setFromEuler(this._e), Math.min(1, dt * 12));
+      if (F.settle >= 1) {
+        t.y = rest(t.x, t.z);
+        o.position.set(t.x, t.y, t.z);
+        this.fly = null;
+        this.props.release(t);
+        this.held = null; this.handDown = -1; this.handLift = 0; this.handAt = null;
+        sh.visible = false;
+        this.updateCursor(null);
+        return true;
+      }
+    }
+    // its soft shadow on the ground under it
+    const g = this.groundAt(t.x, t.z), up = Math.max(0, Math.min(1, (t.y - g) / 3));
+    sh.visible = true;
+    sh.position.set(t.x, g + 0.03, t.z);
+    const R = (t.spec.r || 0.5) * (1.5 + up * 0.8);
+    sh.scale.set(R * 2, 1, R * 2);
+    sh.material.opacity = 0.36 - up * 0.2;
+    return true;
+  }
+  tossBonk(t, v) { if (this.audio.bonk) this.audio.bonk(v * (t.spec.heavy ? 1.2 : 1), t.spec.heavy ? 0.7 : 1.2); }
+  // a landing: a thump, and a little bite of sand knocked out and thrown forward as grains (what is cut is what
+  // flies, so no sand is made or lost); a splash in water; outside the sand a puff of dust
+  tossLand(t, x, z, hit, hv) {
+    const s = this.sand, sp = t.spec, g = this.groundAt(x, z), P = { x, y: g + 0.05, z };
+    const hard = Math.min(1, (hit + hv * 0.4) / 8);
+    this.tossBonk(t, 0.12 + hard * 0.3);
+    if (!s.inside(x, z, 0.3)) { this.particles.dust(P, sp.heavy ? 2 : 1); return; }
+    if (s.sample(s.w, x, z) > 0.03) { P.y = g + s.sample(s.w, x, z); this.particles.splash(P, 4 + Math.round(hard * 8)); return; }
+    const r = Math.max(0.2, Math.min(0.6, (sp.r || 0.5) * 0.7)), depth = Math.min(0.16, (0.02 + 0.03 * hard * 4) * (sp.heavy ? 1.4 : 1));
+    const mo = { v: 0 }, vol = Math.PI * r * r * depth / this.dx2 * 0.5;
+    const got = s.cutBelow(x, z, r, g - depth, vol, mo);
+    const v = Math.max(0.01, Math.hypot(this.fly ? this.fly.vx : 0, this.fly ? this.fly.vz : 0)), dx = this.fly ? this.fly.vx / v : 0, dz = this.fly ? this.fly.vz / v : 0;
+    if (got > 0) this.particles.spill(P, got, mo.v, 4 + Math.round(hard * 10), 1 + hard * 2.5, 1.8 + hard * 2, dx, dz, mo.mat);
+    if (mo.v < 0.5) this.particles.dust(P, sp.heavy ? 2 : 1);
+    this.chunk(0.04 + hard * 0.05);
+  }
   groundAt(x, z) { const s = this.sand; return s.inside(x, z) || s.far ? s.heightAt(x, z) : 0; }
   // once a frame: what the hand holds glides after the finger, lifted, with its soft shadow under it
   updateHand(dt, time) {
     const t = this.held, sh = this.handShadow;
     if (!t) { if (sh.visible) { sh.visible = false; return true; } return false; }
-    if (t.st !== 'held') { this.held = null; sh.visible = false; this.updateCursor(null); return true; }   // raked smooth
+    if (t.st !== 'held') { this.held = null; this.fly = null; sh.visible = false; this.updateCursor(null); return true; }   // raked smooth
+    if (this.fly) return this.updateFly(t, dt, time);
     if (this.asleep) this.letGo();
     const a = this.handAt || t, k = Math.min(1, dt * (this.handDown >= 0 ? 20 : 12));
     const x = t.x + (a.x - t.x) * k, z = t.z + (a.z - t.z) * k;
@@ -680,6 +854,7 @@ export class Input {
       const x = a ? ox + Math.max(-lim, Math.min(lim, a.x - ox)) : ox, z = a ? oz + Math.max(-lim, Math.min(lim, a.z - oz)) : oz;
       this.dump(new THREE.Vector3(x, s.heightAt(x, z), z));
     }
+    if (this.held && this.fly) { this.fly.settle = 1; this.updateFly(this.held, 0, 0); }   // a thing in flight lies down where it is
     if (this.held) { this.letGo(); this.handDown = 1; this.updateHand(0, 0); }
   }
 
