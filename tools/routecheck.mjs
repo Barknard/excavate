@@ -10,8 +10,8 @@
 //             per 10 m driven
 //   zigzag    crossing from one side of the leg line to the other (more than 0.25 m off each way), per 10 m driven
 //   bumps     times it was stopped by something in its way (blocked 0.3 s) while driving
-// --route on|off|both (default both): on puts nav.js groundRoute legs in front of each long drive, as drivecheck does
-// (machine.js does not call legsFor yet), off drives as the game does now. It prints the totals for each (VERBOSE=1:
+// --route on|off|both (default both): on puts nav.js groundRoute legs in front of each long drive here, as drivecheck
+// does; off leaves it to the game (machine.js calls legsFor itself once Lane V's hook is in). It prints the totals for each (VERBOSE=1:
 // each machine kind's numbers, averaged over seeds and courses). A measuring tool for now, no limits; exit 1 only when
 // a run fails.
 import fs from 'fs';
@@ -156,6 +156,11 @@ for (let k = 0; k < N; k++) {
     const fwd = (p.x - w.lx) * Math.sin(m.heading) + (p.z - w.lz) * Math.cos(m.heading);
     w.lx = p.x; w.lz = p.z; w.lh = m.heading;
     const s = m.steps && m.steps[0], drv = s && s.k === 'drive' && m.state === 'driving';
+    // the legs as they are first put in front of the trip (by legsFor here, or by machine.js on the drive's first tick)
+    if (!w.legP && m.steps) {
+      const legs = m.steps.filter((q) => q.k === 'drive' && q.leg);
+      if (legs.length) { w.legP = [p.x, p.z]; for (const q of legs) w.legP.push(q.x, q.z); w.legP.push(g.x, g.z); }
+    }
     // the short route: replay it the moment it is taken
     if (drv && s.route && s.route !== w.rt) { w.rt = s.route; w.rtP = s.ri === 0 && s.rd === 0 ? replay(p.x, p.z, m.heading, s.route, (m.spec && m.spec.pivot) || 0) : null; }
     if (!drv || !s.route) w.rt = null;
@@ -215,7 +220,7 @@ for (const mode of MODES) {
   out.push({ mode, rows, tot });
   if (JSONOUT) continue;
   if (process.env.VERBOSE) for (const r of rows) console.log(`route ${mode} ${r.who}: arrived ${r.arrived} of ${r.runs}, leg dev p95 ${r.legP95} m (worst ${r.legMax}), arc dev p95 ${r.arcP95} m (worst ${r.arcMax}), wobble ${r.wobble} / 10 m, zigzag ${r.zigzag} / 10 m, bumps ${r.bumps}`);
-  console.log(`route ${mode === 'on' ? 'with ground-route legs' : 'as in the game (no legs)'}: arrived ${tot.arrived} of ${tot.n}, leg dev p95 ${tot.legP95} m, arc dev p95 ${tot.arcP95} m, wobble ${tot.wobble} / 10 m, zigzag ${tot.zigzag} / 10 m, bumps ${tot.bumps}`);
+  console.log(`route ${mode === 'on' ? 'legs put in by the check' : 'as the game drives'}: arrived ${tot.arrived} of ${tot.n}, leg dev p95 ${tot.legP95} m, arc dev p95 ${tot.arcP95} m, wobble ${tot.wobble} / 10 m, zigzag ${tot.zigzag} / 10 m, bumps ${tot.bumps}`);
 }
 if (JSONOUT) console.log(JSON.stringify(out));
 fs.rmSync(RUN, { recursive: true, force: true });
