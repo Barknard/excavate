@@ -4,7 +4,7 @@ import { CHUNK, NCX, NCZ, MAP_X0, MAP_Z0 } from '../chunks.js';
 import { trackSag, sagAt, SAG_N } from '../ride.js';
 import { Region, inArea } from '../region.js';
 import { Machine } from './machine.js';
-import { BK, CB, DK, LR, RD, Ram, ST, TAU, TEMPLATES, Y, YD, box, cab, cyl, ease, lamp, lampMarker, marker, mats, pin, poseStep, precleaner, profile, propsOf, rails, rbox, solve2, stack, tube, wrapAngle, HEFT } from './kit.js';
+import { BK, CB, DK, LR, RD, Ram, ST, TAU, TEMPLATES, Y, YD, box, cab, cyl, ease, lamp, lampMarker, tailLamps, marker, mats, pin, poseStep, precleaner, profile, propsOf, rails, rbox, solve2, stack, tube, wrapAngle, HEFT } from './kit.js';
 import { AX_X } from './flatbed.js';
 import { _lp } from './logtruck.js';
 
@@ -86,6 +86,7 @@ export class RockBreaker extends Machine {
     u.add(box(1.2, 0.06, 0.3), YD, 0, 0.6, -0.82);
     u.addT(box(1.1, 0.1, 0.02), m.hazard, 0, 0.32, -1.035);
     for (const sx of [-1, 1]) u.add(box(0.1, 0.07, 0.03), LR, sx * 0.5, 0.48, -1.035, 0, 0, 0, false);
+    tailLamps(u, up, 0.5, 0.48, -1.05, 0.1, 0.07, 'in');                            // brake and reverse lights (lights.js)
     u.add(rbox(0.6, 0.4, 0.95, 0.06), Y, -0.33, 0.36, -0.22);                     // engine hood
     u.add(box(0.5, 0.03, 0.85), YD, -0.33, 0.565, -0.22);
     u.addT(box(0.02, 0.22, 0.55), m.grille, -0.635, 0.36, -0.25);

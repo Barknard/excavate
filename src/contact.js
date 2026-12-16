@@ -2,7 +2,8 @@
 //
 // Footprints. Every machine stands on a few circles along its body ([z, r, x] in its own frame: z forward, x to its
 // right), fitted to the model; a loader's or skid steer's bucket and the excavator's bucket add circles while they hang
-// low (a bucket raised over a truck's side does not count, so a digger can tip into a bed it stands beside). The tower
+// low (a bucket raised over a truck's side does not count, so a digger can tip into a bed it stands beside), and so do
+// a backhoe's stabiliser legs while they are down. The tower
 // crane's footing and the big things lying on the sand (the two boulders, the log) are fixed obstacles.
 //
 //   feet(m)                    the footprint now: [[z, r, x], ...] (body first, then any low tool; m.nBody = body count)
@@ -24,6 +25,7 @@
 //   obstacleDiscs(m, out)      every other footprint circle and fixed obstacle, flat [x, z, r, ...] (for route planning)
 // Cheap enough for eleven machines on a 2019 iPad: every pair is first tested by bounding circles.
 import { jolt } from './ride.js';
+import { toolsInto, toolHit } from './hull.js';
 
 export const GAP = 0.06;          // the gap a driving machine keeps from everything
 const TURN_TOL = 0.12;            // turning on the spot may press this much deeper (summed, gap included)
@@ -51,6 +53,8 @@ const BODY = {
   logtruck: [[1.22, 1.14, 0], [0.06, 1.14, 0], [-1.1, 1.14, 0]],
   rockbreaker: [[0.42, 0.92, 0], [-0.42, 0.92, 0]],
   snowplow: [[2.62, 1.25, 0], [1.22, 1.14, 0], [0.06, 1.14, 0], [-1.1, 1.14, 0]],
+  // the tower crane's square footing (3 m a side): a circle on each quarter, so its corners count too
+  crane: [[0.75, 1.06, 0.75], [0.75, 1.06, -0.75], [-0.75, 1.06, 0.75], [-0.75, 1.06, -0.75]],
 };
 // big props the machines go round (st 'out' only: one the crane is carrying is in the air): [x, r] along the prop's
 // own x axis (the log lies along it)
@@ -94,6 +98,12 @@ export function feet(m) {
       out.push(T[0], T[1]);
       R = Math.max(R, Math.hypot(z, w / 4) + r);
     }
+  } else if (m.kind === 'backhoe' && m.stab > 0.3) {
+    // a backhoe's stabiliser legs, put down beside its back wheels, stand out past its body: a truck parks clear of them
+    T[0][0] = -1.35; T[0][1] = 0.3; T[0][2] = -1.02;
+    T[1][0] = -1.35; T[1][1] = 0.3; T[1][2] = 1.02;
+    out.push(T[0], T[1]);
+    R = Math.max(R, Math.hypot(1.35, 1.02) + 0.3);
   } else if (m.kind === 'excavator' && m.pose && m.pose.y + 0.68 < LOW) {
     const p = m.pose, d = p.r - 0.1;
     T[0][0] = Math.cos(p.swing) * d; T[0][1] = 0.72; T[0][2] = Math.sin(p.swing) * d;
@@ -116,6 +126,49 @@ function place(F, x, z, h, out, from = 0, n = F.length) {
   return k;
 }
 
+// Fresh pour (row 48, Eddie: "fresh pour is no-drive for every machine until it sets"): each cell of wet cement the
+// pump lays is a no-drive spot for SET_S seconds. All of them together are one fixed pseudo prop (kind 'pour') in the
+// props list below, so driving (blocked), route planning (obstacleDiscs) and spot picking go round it like a boulder.
+//   freshPour(fleet, x, z)  a cell of fresh pour at (x, z) (its middle); poured again: the clock starts again
+//   freshAt(fleet, x, z)    true while (x, z) is on a cell that has not set yet
+export const SET_S = 45, POUR_R = 0.36;
+const nowS = () => (globalThis.performance ? performance.now() : Date.now()) / 1000;
+const pourKey = (x, z) => ((Math.round(x / 0.5) + 4096) << 13) | (Math.round(z / 0.5) + 4096);
+export function freshPour(fleet, x, z) {
+  if (!fleet) return;
+  const F = fleet._fresh || (fleet._fresh = { cells: new Map(), dirty: true, next: Infinity, ob: null });
+  F.cells.set(pourKey(x, z), { x, z, t: nowS() + SET_S });
+  F.dirty = true;
+}
+export function freshAt(fleet, x, z) {
+  const F = fleet && fleet._fresh, c = F && F.cells.get(pourKey(x, z));
+  return !!c && c.t > nowS();
+}
+function freshProp(fleet) {
+  const F = fleet._fresh;
+  if (!F || !F.cells.size) return null;
+  const t = nowS();
+  if (t >= F.next) F.dirty = true;
+  if (F.dirty) {
+    F.dirty = false; F.next = Infinity;
+    const o = F.ob || (F.ob = { prop: true, fixed: true, kind: 'pour', root: { position: { x: 0, z: 0 } }, heading: 0, radius: POUR_R, w: [] });
+    let k = 0, sx = 0, sz = 0;
+    for (const [key, c] of F.cells) {
+      if (c.t <= t) { F.cells.delete(key); continue; }
+      F.next = Math.min(F.next, c.t);
+      o.w[k++] = c.x; o.w[k++] = c.z; o.w[k++] = POUR_R; sx += c.x; sz += c.z;
+    }
+    o.w.length = k;
+    const n = k / 3;
+    if (!n) return null;
+    o.root.position.x = sx / n; o.root.position.z = sz / n;
+    let ext = 0;
+    for (let j = 0; j < k; j += 3) ext = Math.max(ext, Math.hypot(o.w[j] - o.root.position.x, o.w[j + 1] - o.root.position.z) + POUR_R);
+    o.ext = Math.max(1, ext);
+  }
+  return F.cells.size ? F.ob : null;
+}
+
 // the fixed things lying out on the sand, once a frame: pseudo machines { root.position, radius, heading, prop }
 let propF = -1;
 const propList = [];
@@ -126,6 +179,8 @@ function props(fleet) {
   let ex = fleet._props;
   if (ex === undefined) { const cr = fleet.find((m) => m.kind === 'crane'); ex = cr ? cr.props : undefined; if (ex) fleet._props = ex; }
   if (fleet.obstacles) fleet.obstacles(propList);   // the Nature Preserve: standing trees and boulders near the machines
+  const fp = freshProp(fleet);
+  if (fp) propList.push(fp);
   if (!ex || !ex.toys) return propList;
   for (const t of ex.toys) {
     const P = t.discs || PROPS[t.k];   // a prop may carry its own discs (the preserve's boulders come in many sizes)
@@ -185,9 +240,18 @@ export function blocked(m, nx, nz, nh) {
   const p = m.root.position;
   const now = overlapAt(m, p.x, p.z, m.heading, GAP);
   const next = overlapAt(m, nx, nz, nh, GAP);
-  if (next <= now + 1e-5) return false;
+  if (next <= now + 1e-5) {
+    // the bodies are clear: a tool standing out from a machine nearby (a backhoe's stabiliser, a mixer's chute, a
+    // blade) must not go into this one's body either (hull.js)
+    const tn = toolsInto(m, p.x, p.z, m.heading), tx = tn >= 0 ? toolsInto(m, nx, nz, nh) : 0;
+    if (tx <= tn + 1e-4) return false;
+    m.blocker = toolHit.who;
+    return true;
+  }
   const who = hit.who;
-  if (who && who.prop) { who.pressM = m; who.pressF = FRAME; }   // pressed on this frame (the preserve tips trees, cracks rocks)
+  // pressed on this frame (the preserve tips trees, cracks rocks); a machine too light for trees (the site pickup,
+  // spareTrees) never pushes one: it stops and goes round
+  if (who && who.prop && !(who.tree && (m.spareTrees || (m.spec && m.spec.spareTrees)))) { who.pressM = m; who.pressF = FRAME; }
   const dx = nx - p.x, dz = nz - p.z;
   if (dx * dx + dz * dz < 1e-6 && next <= TURN_TOL) return false;   // turning on the spot beside something
   // getting out of the way of the machine that radioed it (askAside): it may graze that one a little as it slides

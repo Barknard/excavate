@@ -2,8 +2,9 @@ import * as THREE from 'three';
 import * as D from '../detail.js';
 import * as FD from '../fleetdetail.js';
 import { TRUCK_COMMON, TruckBase, truckChassis, truckWheels } from './truckbase.js';
-import { BK, CB, DK, GR, OR, Ram, ST, TAU, WH, Y, YD, box, clamp, cyl, ease, lampMarker, lerp, marker, mats, pin, profile, rbox, sphere, tube, HEFT } from './kit.js';
+import { BK, CB, DK, GR, OR, Ram, ST, TAU, WH, Y, YD, box, clamp, cyl, ease, lampMarker, tailMarkers, lerp, marker, mats, pin, profile, rbox, sphere, tube, HEFT } from './kit.js';
 import { LIM, _w } from './machine.js';
+import { backToLane, laneStep, sweepLanes } from '../lanework.js';
 
 // ------------------------------------------------------------------ snowplow
 // An orange truck with a big angled plow blade in front and a salt spreader behind. It plows like a gentle grader: the
@@ -13,7 +14,7 @@ import { LIM, _w } from './machine.js';
 // little salt while it plows.
 const SP = { PZ: 2.8, HW: 1.38, A: 0.42, SKIM: 0.04, CAP: 50 };
 const PLOWT = {
-  ...TRUCK_COMMON, kind: 'snowplow', label: 'Snowplow', action: 'plow', speed: 1.9, capacity: 0, helps: false,
+  ...TRUCK_COMMON, kind: 'snowplow', climb: 0.5, wade: 0.3, label: 'Snowplow', action: 'plow', speed: 1.9, capacity: 0, helps: false,
   radius: 3.05, halfSize: { x: 1.42, y: 2.2, z: 2.76 }, boxOffset: { x: 0, y: 0, z: 0.44 },
   discs: [[2.62, 1.25], [1.25, 1.0], [-0.95, 1.12]],
   voice: { pitch: 0.86, gain: 0.48, kind: 'big' },
@@ -53,7 +54,7 @@ export class Snowplow extends TruckBase {
     b.build(root);
     marker(root, 'beaconAt', -0.55, c.roofY, 1.25);
     marker(root, 'exhaustAt', ...c.ex);
-    lampMarker(root, 0, c.l0); lampMarker(root, 1, c.l1);
+    lampMarker(root, 0, c.l0); lampMarker(root, 1, c.l1); tailMarkers(root, c.tail);
     truckWheels(root);
     // the spinner disc that throws the salt
     const spin = new THREE.Group(); spin.name = 'spinner';
@@ -153,11 +154,17 @@ export class Snowplow extends TruckBase {
       if (d < 3) { [ux, uz] = this.fwd(); end = { x: pos.x + ux * 4, z: pos.z + uz * 4 }; }
       else { ux /= d; uz /= d; end = { x: p.x, z: p.z }; if (d > 12) start = { x: p.x - ux * 10, z: p.z - uz * 10 }; }
     }
-    this.side = -this.side;
-    const steps = [this.bladeTo(1, 0.4)];
+    // the blade rolls the ridge off toward the lanes still to plow, so each pass carries it on and the last leaves it
+    // beyond the patch (a lone pass: the other way from last time, as before)
+    const side = this.ridgeSide(p, start || pos, end);
+    this.side = side || -this.side;
+    const steps = this.bladeT < 0.98 ? [this.bladeTo(1, 0.4)] : [];
     if (start) {
       let dx = end.x - start.x, dz = end.z - start.z; const d = Math.hypot(dx, dz) || 1; dx /= d; dz /= d;
-      steps.push({ k: 'drive', x: start.x, z: start.z, face: Math.atan2(dx, dz), tol: 0.5 });
+      // the next pass starts back along the lot: it backs up to it on a gentle curve, as a plow truck clears a lot
+      // (push, back up, push the next strip), rather than looping round (lanework.js laneBack)
+      const face = Math.atan2(dx, dz);
+      steps.push({ k: 'drive', x: start.x, z: start.z, face, tol: 0.5, lane: backToLane(this, start.x, start.z, face) });
     }
     steps.push(this.angleTo(this.side * SP.A, 0.7));
     steps.push(this.bladeTo(0, 0.5));
@@ -165,7 +172,24 @@ export class Snowplow extends TruckBase {
     steps.push(this.bladeTo(1, 0.5));
     return steps;
   }
-  planArea(poly) { return this.planPasses(poly, SP.HW * 2 * Math.cos(SP.A) * 0.85, { ext0: 0.8, ext1: 0.8 }); }
+  // every pass the same way, backing up between them; a painted stroke's lanes one beside the next (lanework.js sweepLanes)
+  planArea(poly) { return sweepLanes(this.planPasses(poly, SP.HW * 2 * Math.cos(SP.A) * 0.85, { ext0: 0.8, ext1: 0.8, oneWay: true }), this.planStroke); }
+  // which side of this pass (1: right, -1: left) the next lane of the job lies, or 0 when there is none
+  ridgeSide(p, a, b) {
+    if (!p.area || !this.orders.length) return 0;
+    let n = null, bs = Infinity;
+    for (const o of this.orders) {
+      if (!o.area || !o.to) continue;
+      const k = o.seq !== undefined ? o.seq : Math.hypot(o.x - a.x, o.z - a.z);
+      if (k < bs) { bs = k; n = o; }
+    }
+    if (!n) return 0;
+    const L = Math.hypot(b.x - a.x, b.z - a.z) || 1, ux = (b.x - a.x) / L, uz = (b.z - a.z) / L;
+    const side = ((n.x + n.to.x) / 2 - (a.x + b.x) / 2) * uz - ((n.z + n.to.z) / 2 - (a.z + b.z) / 2) * ux;
+    return Math.abs(side) < 0.5 ? 0 : Math.sign(side);
+  }
+  // backing up the lot between passes (lanework.js laneStep); every other drive as usual
+  driveStep(dt, s) { return laneStep(this, dt, s, (d, q) => super.driveStep(d, q)); }
 
   // skim the loose top along the blade: a thin even skin under the level of the untouched ground just ahead (so it
   // never digs in), hollows below that level get a little of it, and the rest rolls off the trailing end of the blade

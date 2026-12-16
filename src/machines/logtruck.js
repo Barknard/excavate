@@ -5,7 +5,7 @@ import * as FD from '../fleetdetail.js';
 import { inArea } from '../region.js';
 import { pileSlots, pileAxes, showAuto } from '../teamup.js';
 import { TRUCK_COMMON, TruckBase, truckChassis, truckWheels } from './truckbase.js';
-import { BK, CB, CH, DK, GR, GRN, GRND, OR, Ram, ST, Y, YD, box, cyl, lampMarker, marker, pin, poseStep, propsOf, rbox, rod, solve2, sphere, torus, tube, wrapAngle, HEFT } from './kit.js';
+import { BK, CB, CH, DK, GR, GRN, GRND, OR, Ram, ST, Y, YD, box, cyl, lampMarker, tailMarkers, marker, pin, poseStep, propsOf, rbox, rod, solve2, sphere, torus, tube, wrapAngle, HEFT } from './kit.js';
 import { AX_X, AX_Y, _fq, _fq2 } from './flatbed.js';
 
 // ------------------------------------------------------------------ log truck
@@ -20,7 +20,7 @@ const LT_WOOD = ['log', 'stick', 'branch'];
 const LT_CHAIN = {};          // the chains' shared geometry and paint (made with the first log truck)
 const LT_STAGE = 1.0;         // how near a staging spot is near enough
 const LOGT = {
-  ...TRUCK_COMMON, kind: 'logtruck', label: 'Log Truck', action: 'logs', speed: 2.0, capacity: 0, helps: false,
+  ...TRUCK_COMMON, kind: 'logtruck', climb: 0.4, label: 'Log Truck', action: 'logs', speed: 2.0, capacity: 0, helps: false,
   halfSize: { x: 1.14, y: 3.0, z: 2.33 },
   voice: { pitch: 0.8, gain: 0.48, kind: 'big' },
   hits: [...TRUCK_COMMON.hits, [0, 2.2, 0.62]],
@@ -71,7 +71,7 @@ export class LogTruck extends TruckBase {
     b.build(root);
     marker(root, 'beaconAt', -0.55, c.roofY, 1.25);
     marker(root, 'exhaustAt', ...c.ex);
-    lampMarker(root, 0, c.l0); lampMarker(root, 1, c.l1);
+    lampMarker(root, 0, c.l0); lampMarker(root, 1, c.l1); tailMarkers(root, c.tail);
     truckWheels(root);
 
     // the knuckle-boom crane: a turning column, the main boom and the outer boom, and the grapple on its rotator

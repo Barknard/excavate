@@ -3,9 +3,10 @@ import * as D from '../detail.js';
 import * as FD from '../fleetdetail.js';
 import { alongStroke } from '../region.js';
 import { LIM, Machine, _w } from './machine.js';
-import { BK, CB, DK, LR, Ram, ST, Y, YD, axle, box, cab, clamp, cyl, ease, gridInside, lamp, lampMarker, lerp, lerpAngle, loadKind, loadLook, marker, mats, pin, pointInPolygon, precleaner, profile, rbox, stack, steerWheel, tube, HEFT } from './kit.js';
+import { BK, CB, DK, LR, Ram, ST, Y, YD, axle, box, cab, clamp, cyl, ease, gridInside, lamp, lampMarker, tailLamps, lerp, lerpAngle, loadKind, loadLook, marker, mats, pin, pointInPolygon, precleaner, profile, rbox, stack, steerWheel, tube, HEFT } from './kit.js';
 import { loaderBucket } from './loaderbase.js';
 import { partLocal } from '../grains.js';
+import { anyNear, boxPoints, liftFor } from '../hull.js';
 import { truckComing } from '../team.js';
 import { setUnloadSpot, unloadSpotOf } from '../teamup.js';
 
@@ -60,6 +61,7 @@ export class Backhoe extends Machine {
       b.add(box(0.15, 0.3, 0.3), Y, sx * 0.55, 0.92, -1.35);                       // stabilizer mounts
       b.add(box(0.1, 0.07, 0.03), LR, sx * 0.3, 1.0, -1.58, 0, 0, 0, false);
     }
+    tailLamps(b, root, 0.3, 1.0, -1.595, 0.1, 0.07);                                // brake and reverse lights (lights.js)
     b.add(rbox(0.7, 0.5, 0.38, 0.06), Y, 0, 0.86, -1.42);                           // kingpost frame
     b.addT(box(0.62, 0.12, 0.02), m.hazard, 0, 0.7, -1.62);
     b.add(box(0.26, 0.03, 0.16), DK, 0.62, 0.5, 0.0);
@@ -171,7 +173,20 @@ export class Backhoe extends Machine {
     const s = Math.atan2(ty - L1 * Math.sin(a1), tz - L1 * Math.cos(a1));
     return [a1, s];
   }
+  // the arm in its pose; its bucket and stick never go into another machine's body (hull.js): the arm lifts clear, so
+  // over a dump truck the bucket stops above the bed's rim and tips from there
   applyArm() {
+    this.setArm();
+    if (!this.fleet || !anyNear(this, 10)) return;
+    const P = this._clipPts || (this._clipPts = [boxPoints(this.hbucket), boxPoints(this.hstick, new Set([this.hbucket]))]);
+    for (let k = 0; k < 3; k++) {
+      const lift = Math.max(liftFor(this, this.hbucket, P[0], 0.08), liftFor(this, this.hstick, P[1], 0.1));
+      if (lift <= 0.001 || this.pose.y > 2.8) break;   // (no higher than the arm reaches up)
+      this.pose.y = Math.min(2.8, this.pose.y + lift);
+      this.setArm();
+    }
+  }
+  setArm() {
     const p = this.pose;
     this.swing.rotation.y = Math.PI + p.swing;
     const [a1, s] = this.solveArm(p.r, p.y);
@@ -204,7 +219,21 @@ export class Backhoe extends Machine {
         sf[k] += (want - sf[k]) * Math.min(1, (this.dt || 1 / 60) * 6);
       }
     }
-    for (let k = 0; k < 2; k++) this.stabs[k].rotation.z = (k ? -1 : 1) * lerp(2.5, sf[k], this.stab);
+    const near = this.stab > 0.01 && this.fleet && anyNear(this, 8);
+    for (let k = 0; k < 2; k++) {
+      const S = this.stabs[k];
+      let a = lerp(2.5, sf[k], this.stab);
+      S.rotation.z = (k ? -1 : 1) * a;
+      if (!near) continue;
+      // a leg never comes down into another machine standing beside it (hull.js): it stays up as far as it has to
+      const P = this._stabPts || (this._stabPts = boxPoints(S));
+      for (let n = 0; n < 6; n++) {
+        S.updateMatrixWorld(true);
+        if (liftFor(this, S, P, 0.05) <= 0.001) break;
+        a = lerp(a, 2.5, 0.4);
+        S.rotation.z = (k ? -1 : 1) * a;
+      }
+    }
     // the load in the bucket grows from a small lump as the bite comes in
     this.hload.visible = this.load > 0.08;
     if (this.hload.visible) { this.hload.scale.setScalar(0.25 + 0.85 * Math.sqrt(this.load / this.capacity)); this.hload.material = loadLook(this.loadMat); }

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import * as FD from '../fleetdetail.js';
 import { LIM, Machine, _w } from './machine.js';
-import { BK, CB, DK, LR, ST, TAU, Y, YD, axle, box, cab, clamp, cyl, ease, lamp, lampMarker, lerp, marker, mats, precleaner, profile, rbox, stack, steerWheel, torus, tube, HEFT } from './kit.js';
+import { BK, CB, DK, LR, ST, TAU, Y, YD, axle, box, cab, clamp, cyl, ease, lamp, lampMarker, tailLamps, lerp, marker, mats, precleaner, profile, rbox, stack, steerWheel, torus, tube, HEFT } from './kit.js';
 
 // ======================================================================================================================
 //                                                    Motor grader
@@ -10,6 +10,7 @@ const GR_A = 0.5, GR_HW = 1.3, GR_Z = 0.45;
 const GR_CUT = 0.15;   // a painted stroke's pass cuts at most this far under the ground where it starts (then again)
 const GRADER = {
   kind: 'grader', label: 'Motor Grader', action: 'grade', steer: 'wheel', speed: 1.7, turnR: 3.2, pivot: -1.2,
+  tilt: 0.45,   // tall cab on a long frame (row 49)
   radius: 2.4, halfSize: { x: 1.3, y: 2.3, z: 2.42 }, boxOffset: { x: 0, y: 0, z: 0.09 },
   discs: [[1.5, 0.95], [0.35, 1.22], [-1.15, 1.15]], foot: { l: 1.7, w: 0.95 },
   voice: { pitch: 0.95, gain: 0.45, kind: 'diesel' },
@@ -38,6 +39,7 @@ export class MotorGrader extends Machine {
     for (const sx of [-1, 1]) b.addT(box(0.02, 0.26, 0.6), m.grille, sx * 0.53, 1.24, -1.6);
     b.addT(box(1.0, 0.12, 0.02), m.hazard, 0, 0.82, -2.16);
     for (const sx of [-1, 1]) b.add(box(0.12, 0.08, 0.03), LR, sx * 0.4, 0.98, -2.12, 0, 0, 0, false);
+    tailLamps(b, root, 0.4, 0.98, -2.135, 0.12, 0.08, 'out');                       // brake and reverse lights (lights.js)
     const ex = stack(b, 0.3, 1.5, -1.75, 0.5);
     precleaner(b, -0.3, 1.5, -1.4);
     // rear ripper
