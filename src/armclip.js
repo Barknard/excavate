@@ -36,3 +36,10 @@ export function holdArm(st, d, pose) {
   st.ok = pose; st.d = d;
   return null;
 }
+
+// the box of a part's own meshes (not the parts hung on it: skip), in its own frame: [minx, miny, minz, maxx, maxy, maxz]
+export function ownBox(obj, skip = new Set()) {
+  const P = pointsOf(meshesOf(obj, skip), obj, 10, false), b = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < P.length; i += 3) for (let k = 0; k < 3; k++) { b[k] = Math.min(b[k], P[i + k]); b[k + 3] = Math.max(b[k + 3], P[i + k]); }
+  return b;
+}

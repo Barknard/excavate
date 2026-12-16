@@ -12,7 +12,7 @@ import { Region, inArea, strokeOf, alongStroke } from './region.js';
 import { recruit, letGo, freshPart, truckComing } from './team.js';
 import { GROUND } from './sim.js';
 import { anyNear, boxPoints, liftFor } from './hull.js';
-import { edgePoints, holdArm } from './armclip.js';
+import { edgePoints, holdArm, ownBox } from './armclip.js';
 import { partLocal } from './grains.js';
 import { groundLift } from './tooldepth.js';
 import { setUnloadSpot, unloadSpotOf } from './teamup.js';
@@ -47,6 +47,8 @@ const ease = (t) => t < 0 ? 0 : t > 1 ? 1 : t * t * (3 - 2 * t);
 const lerp = (a, b, t) => a + (b - a) * t;
 const wrapAngle = (a) => { while (a > Math.PI) a -= Math.PI * 2; while (a < -Math.PI) a += Math.PI * 2; return a; };
 const lerpAngle = (a, b, t) => a + wrapAngle(b - a) * t;
+const _m4 = new THREE.Matrix4();
+const q0r = (m) => m.pose.r;
 
 // ---------- geometry helpers ----------
 function rbox(w, h, d, r = 0.04) {
@@ -526,6 +528,8 @@ export class Excavator {
         const g = this.sand.inside(w.x, w.z) ? this.ground(w.x, w.z) : 0;
         lift = Math.max(lift, g + 0.06 - w.y);
       }
+      // nor into its own tracks (row 66: a curled bucket dragged in close came into the front of the tracks)
+      if (q0r(this) < 3.3) lift = Math.max(lift, this.ownLift());
       if (near) {
         const P = this._clipPts || (this._clipPts = [edgePoints(this.bucket, new Set(), 0.3), edgePoints(this.stick, new Set([this.bucket]), 0.5), edgePoints(this.boom, new Set([this.stick]), 0.7)]);
         lift = Math.max(lift, liftFor(this, this.bucket, P[0], 0.08), liftFor(this, this.stick, P[1], 0.1), liftFor(this, this.boom, P[2], 0.1));
@@ -544,6 +548,23 @@ export class Excavator {
     const d = Math.max(liftFor(this, this.bucket, P[0], 0.05), liftFor(this, this.stick, P[1], 0.05), liftFor(this, this.boom, P[2], 0.05));
     const keep = holdArm(st, d, [q.swing, q.r]);
     if (keep) { q.swing = keep[0]; q.r = keep[1]; this.applyPose(false); this.upper.updateMatrixWorld(true); }
+  }
+
+  // how far up the bucket must go to be clear of its own tracks (the undercarriage's box, 0.05 over its top)
+  ownLift() {
+    const B = this._ownBox || (this._ownBox = ownBox(this.lower, new Set([this.upper])));
+    const P = this._ownPts || (this._ownPts = edgePoints(this.bucket, new Set(), 0.3));
+    _m4.copy(this.lower.matrixWorld).invert().multiply(this.bucket.matrixWorld);
+    const e = _m4.elements;
+    let need = 0;
+    for (let i = 0; i < P.length; i += 3) {
+      const x = P[i], y = P[i + 1], z = P[i + 2];
+      const lx = e[0] * x + e[4] * y + e[8] * z + e[12], lz = e[2] * x + e[6] * y + e[10] * z + e[14];
+      if (lx < B[0] - 0.05 || lx > B[3] + 0.05 || lz < B[2] - 0.05 || lz > B[5] + 0.05) continue;
+      const ly = e[1] * x + e[5] * y + e[9] * z + e[13];
+      if (ly < B[4] + 0.05) need = Math.max(need, B[4] + 0.05 - ly);
+    }
+    return need;
   }
 
   pointOnBucket(local) {
