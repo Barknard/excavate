@@ -4,6 +4,7 @@ import { routeSearch } from '../nav.js';
 import { areaFeel } from '../travel.js';
 import { settle, settled, takenBy, overlapAt, blocked, traffic, bump, backOff, sideStep, clearOf, askAside, takeGiveWay, passGiveWay, standoff, moved as movedNow } from '../contact.js';
 import { Ride, Heft, rut, wade } from '../ride.js';
+import { hullsOf } from '../hull.js';
 import { Region, strokeOf, alongStroke } from '../region.js';
 import { DIGGERS, recruit, letGo, freshPart } from '../team.js';
 import { HEFT, MAX_TAPS, NAP_AFTER, SLEEP_AFTER, ZERO_END, _fg, clamp, clipLine, gatherContacts, gridInside, polyInfo, template, wrapAngle } from './kit.js';
@@ -108,6 +109,9 @@ export class Machine {
       this.groundFn = (x, z) => this.ground(x, z);
     }
     const R = this.ride;
+    // row 67: the body's underside past its feet keeps out of the ground (ride.js clear); taken from the body's hull
+    // the first time it rides after it is built (the model's tools are in place by then)
+    if (!this.underSet && k < 1) { this.underSet = true; const h = hullsOf(this).find((q) => q.obj === this.root); R.setUnder(h && h.g); }
     if (k >= 1) { H.sense(this.sand, ps.x, ps.z); H.motion(0); } else H.motion(dt, this.v, this.kappa);
     H.apply(R);
     R.aim(this.groundFn, ps.x, ps.z, this.heading);
