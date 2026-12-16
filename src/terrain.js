@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { BLOCK, WATER_PACE, GROUND } from './sim.js';
 import { toonGradient } from './toon.js';
+import { season } from './season.js';
 import { DAMP_KNOTS } from './damp.js';
 import { LAMP, LAMP_GLSL } from './lights.js';
 
@@ -125,6 +126,14 @@ ${DAMP_KNOTS.slice(1).map((v, j) => `  ${j ? 'else ' : ''}if (m < ${kn[j + 1]}) 
           float gx = gm2.z;`;
     const xC = ` + gm2.x * (uGD[4] + uGE[4] * gt1 + uGF[4] * gt2) + gm2.y * (uGD[5] + uGE[5] * gt1 + uGF[5] * gt2)
             + gm2.z * (uGD[6] + uGE[6] * gt1 + uGF[6] * gt2) + gm2.w * (uGD[7] + uGE[7] * gt1 + uGF[7] * gt2) + gg * (uGD[8] + uGE[8] * gt1 + uGF[8] * gt2)`;
+    // row 55 autumn: the grass is fallen leaves (materials.js), flecked with red, yellow and brown leaves, each its own
+    const LEAVES = season.now !== 'autumn' ? '' : `
+            if (gg > 0.001) {
+              vec2 lc = floor(vXZ * 11.0 + vec2(sandHash(floor(vXZ * 3.0)), 0.0));
+              float lh = sandHash(lc + 41.0), lon = step(0.3, sandHash(lc + 3.0));
+              vec3 lt = lh < 0.35 ? vec3(1.18, 0.62, 0.5) : lh < 0.65 ? vec3(1.14, 1.02, 0.52) : vec3(0.8, 0.68, 0.58);
+              gl_FragColor.rgb *= mix(vec3(1.0), lt, gg * 0.65 * lon);
+            }`;
     const xG = `
             // snow: smooth, with a few sparkles
             sp += gm2.x * (0.985 + 0.02 * gs2 + 0.06 * step(0.993, gs));
@@ -149,7 +158,7 @@ ${DAMP_KNOTS.slice(1).map((v, j) => `  ${j ? 'else ' : ''}if (m < ${kn[j + 1]}) 
               gl_FragColor.rgb *= mix(vec3(1.0), vec3(0.95, 0.98, 1.04), gm2.z);
             }
             // grass: fine blades, a few darker tufts
-            if (gg > 0.001) sp += gg * (0.91 + 0.13 * sandHash(floor(vXZ * 26.0) + 9.0) - 0.08 * step(0.88, gs2) + 0.03 * gs);`;
+            if (gg > 0.001) sp += gg * (0.91 + 0.13 * sandHash(floor(vXZ * 26.0) + 9.0) - 0.08 * step(0.88, gs2) + 0.03 * gs);${LEAVES}`;
     // elevation lines fade on rock (its cracks are enough) and on snow (clean white reads as snow)
     const xL = ' * max(0.0, 1.0 - 0.85 * (gm2.z + gm2.w) - 0.7 * gm2.x)';
     // snow: bright white in the sun, cool blue where it turns from the sun or lies in a shadow, so it reads as snow

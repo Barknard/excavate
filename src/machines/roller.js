@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import * as FD from '../fleetdetail.js';
 import { Machine } from './machine.js';
-import { BK, CB, CH, DK, LR, ST, TAU, Y, YD, axle, box, clamp, cyl, lamp, lampMarker, tailLamps, marker, mats, pin, rails, rbox, stack, torus, HEFT } from './kit.js';
+import { laneStep, sweepLanes } from '../lanework.js';
+import { BK, CB, CH, DK, LR, ST, TAU, Y, YD, axle, box, clamp, cyl, lamp, lampMarker, tailLamps, marker, mats, pin, rails, rbox, stack, torus, wrapAngle, HEFT } from './kit.js';
 
 // ======================================================================================================================
 //                                                    Road roller
@@ -93,9 +94,17 @@ export class RoadRoller extends Machine {
     const d = Math.hypot(ux, uz);
     const steps = [];
     if (o.to) {
-      // come onto the start of the pass lined up with it, then roll it the way it goes (a painted stroke: its way)
-      steps.push({ k: 'drive', x: o.x, z: o.z, face: Math.atan2(o.to.x - o.x, o.to.z - o.z), tol: 0.5 });
-      steps.push({ k: 'drive', x: o.to.x, z: o.to.z, work: true, tool: this.rollTool, tol: 0.35 });
+      // a strip is rolled forward and then back on the same line, as a roller works on site: it never turns round on
+      // what it rolls. It comes onto the strip lined up with it (a painted stroke: its way); just back from the strip
+      // beside, still facing the job's way, it eases over into this one as it rolls forward (overlapping the last).
+      const face = Math.atan2(o.to.x - o.x, o.to.z - o.z), [lx, lz] = this.toLocal(o.x, o.z);
+      // (the strip must be long enough to ease over that far without a hard turn: about 4.5 m along for each 1.6 m over)
+      const L = Math.hypot(o.to.x - o.x, o.to.z - o.z);
+      const beside = Math.abs(wrapAngle(face - this.heading)) < 0.5 && lz > -1.5 && lz < 2.5 && Math.abs(lx) < Math.min(6, 0.4 * L);
+      if (!beside) steps.push({ k: 'drive', x: o.x, z: o.z, face, tol: 0.5 });
+      steps.push(beside ? { k: 'drive', x: o.to.x, z: o.to.z, face, work: true, tool: this.rollTool, tol: 0.35, workRoute: false }
+        : { k: 'drive', x: o.to.x, z: o.to.z, work: true, tool: this.rollTool, tol: 0.35 });
+      steps.push({ k: 'drive', x: o.x, z: o.z, face, lane: true, work: true, tool: this.rollTool, tol: 0.35 });
       return steps;
     }
     if (d < 2.5) { [ux, uz] = this.fwd(); steps.push({ k: 'drive', x: pos.x + ux * 3, z: pos.z + uz * 3, work: true, tool: this.rollTool, tol: 0.3 }); }
@@ -104,7 +113,11 @@ export class RoadRoller extends Machine {
     steps.push(this.straight(2.4, { work: true, tool: this.rollTool }));
     return steps;
   }
-  planArea(poly) { return this.planPasses(poly, 1.6, { ext0: 0.6, ext1: 0.6 }); }
+  // strips side by side, each rolled forward and back, all the same way round (a painted stroke: strip by strip from its
+  // start outward, lanework.js sweepLanes). 1.6 apart under a 1.85 drum: each overlaps the last a little.
+  planArea(poly) { return sweepLanes(this.planPasses(poly, 1.6, { ext0: 0.6, ext1: 0.6, oneWay: true }), this.planStroke); }
+  // rolling back along the strip (lanework.js laneStep); every other drive as usual
+  driveStep(dt, s) { return laneStep(this, dt, s, (d, q) => super.driveStep(d, q)); }
 
   // the drum evens out and presses down whatever it rolls over, leaving a smooth band
   rollTool(dt, v) {
@@ -112,6 +125,9 @@ export class RoadRoller extends Machine {
     if (av <= 1e-4) return 0.5;
     const h = this.heading, fx = Math.sin(h), fz = Math.cos(h);
     const C = this.local(0, 0.95);
+    // rolling back over the strip it just rolled: where the band under the drum is already flat there is nothing to
+    // press (and nothing for the ground to redraw), so it only rolls
+    if (v < 0 && this.flatUnder(C.x, C.z, fx, fz)) { this.work = 0.6; return 0.65; }
     if (this.sand.inside(C.x, C.z, 0.8)) this.sand.flattenRect(C.x, C.z, fx, fz, 0.32, 0.95, 0.35);
     this.rollAcc += av;
     if (this.terrain && this.rollAcc > 0.1) {
@@ -120,6 +136,18 @@ export class RoadRoller extends Machine {
     }
     this.work = 0.6;
     return 0.65;
+  }
+
+  // is the ground under the drum's band (0.95 either side of its middle, x, z) within 4 mm of level?
+  flatUnder(x, z, fx, fz) {
+    let lo = Infinity, hi = -Infinity;
+    for (const [a, b] of [[0, 0], [0.3, 0.9], [-0.3, 0.9], [0.3, -0.9], [-0.3, -0.9]]) {
+      const px = x + fx * a + fz * b, pz = z + fz * a - fx * b;
+      if (!this.sand.inside(px, pz, 0.2)) return false;
+      const g = this.sand.heightAt(px, pz);
+      lo = Math.min(lo, g); hi = Math.max(hi, g);
+    }
+    return hi - lo < 0.004;
   }
 
   animate(dt) {
