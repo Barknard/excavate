@@ -10,10 +10,12 @@
 //           lays a soft moving shadow on the ground (a few lines added to the ground's own shader, skipped when clear).
 //  rain     extras.js already has the shower itself (the falling streaks round the camera, the sand darkening, the
 //           dimmer light, the rain sound, the rings on puddles); this file decides when it rains and drives it. On top
-//           of that the rain now really adds water: what falls on soaked ground runs off to the lowest spot of its patch
-//           of the map and gathers there as a puddle, and puddles that are already there fill up a little.
+//           of that the rain now really adds water: what falls on soaked ground (or on clay and packed tracks, which
+//           can't drink a shower as fast as it falls) runs off to the lowest spot of its patch of the map and gathers
+//           there as a puddle, and puddles that are already there fill up a little.
 //  sun      a sunny spell dries things out: wet sand dries several times faster (sand.dryMul, sim.js) and standing water
-//           evaporates, so the puddles shrink and go. The sea and the preserve's river and lake hold their own level.
+//           evaporates, so the puddles shrink and go (slower for a while just after a shower, while the air is still
+//           damp). The sea and the preserve's river and lake hold their own level.
 //
 // The water is kept bounded: rain adds at most RAIN_CAP_D of depth over the whole window (net of what the sun has
 // taken back, and slowly forgiven as it soaks away), a puddle stops filling at PUDDLE_MAX deep, and deep water (a moat,
@@ -27,7 +29,7 @@
 //   update(dt) -> busy   set(state, now)  (test hook: 'clear' | 'cloudy' | 'rain' | 'sunny'; now: skip the easing)
 //   .state  .cover (0..1 clouds)  .sun (0..1 sunny spell)  .rain (0..1, extras' shower level)  .stats
 import * as THREE from 'three';
-import { BLOCK } from './sim.js';
+import { BLOCK, GROUND, WATER_PACE } from './sim.js';
 import { MAP_X0, MAP_X1, MAP_Z0, MAP_Z1 } from './chunks.js';
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -58,6 +60,17 @@ const CLOUD_A = 0.62;          // the clouds' most opacity (always a little see-
 // water (depth units are the sim's: world units of water over a cell)
 const RAIN_D = 0.0012;         // rain per second at a full shower
 const RUNOFF = 0.6;            // of the rain on soaked ground, how much runs off (the rest soaks on down)
+// ...and rain falling faster than the ground can drink runs off even before it is soaked (Hortonian run-off): clay and
+// packed tracks shed most of a shower, so their ruts and dips fill first; sand, gravel and rock drink it all. SOAK_K:
+// each kind's drinking rate (materials.js soak, paced as sim.js soaks), slowed on packed ground as sim.js does
+const SOAK_K = Float32Array.from(GROUND, (g) => g.soak * WATER_PACE);
+const PACK_K = 0.75 / 255;
+// ruts, wheel prints and little dents: a cell lower than the ground on both sides of it (across a rut, or all round a
+// print) catches the run-off of the ground round it, DENT_GAIN times the rain on it, and holds it as a little puddle up
+// to DENT_MAX deep (never above its lower side), so the tracks a truck made shine with water after a shower
+const DENT_EPS = 0.004, DENT_MAX = 0.03, DENT_GAIN = 4;
+const HUMID_T = 45;            // seconds the air stays moist after a shower: puddles evaporate slower meanwhile...
+const HUMID_EVAP = 0.6;        // ...at most this much slower, right as the rain stops
 const EVAP_D = 0.0005;         // standing water evaporated per second in a full sunny spell
 const DRY_SUN = 5;             // wet sand dries this many times faster again in a full sunny spell
 const PUDDLE_MAX = 0.12;       // a low spot stops gathering run-off once its water is this deep
@@ -79,6 +92,7 @@ export class Weather {
     this.cover = 0; this.sun = 0; this.rain = 0; this.litC = 0; this.litS = 0;
     this.forced = false;
     this.clock = 0; this.drift = 0;
+    this.humid = 0;   // the air's dampness after a shower, 0..1 (slows the evaporation for a while)
     this.stats = { added: 0, evaporated: 0, drops: 0, ms: 0, frames: 0 };
     // the area the clouds drift over (wrapping round), a little past the map's edges, and the clouds' height
     if (preserve) {
@@ -154,6 +168,7 @@ export class Weather {
       this.rain = R.level;
     }
     this.clock += dt; this.dt = dt;
+    this.humid = this.rain > this.humid ? this.rain : Math.max(0, this.humid - dt / HUMID_T);
     const shown = this.updateClouds(dt);
     this.light();
     // wet sand dries faster in the sun (sim.js stepMoisture)
@@ -329,7 +344,7 @@ export class Weather {
     this.bank = Math.max(0, this.bank - this.bank * this.dt / BANK_T);
     // clear air dries the rain's own puddles too, slowly (only while there are any, so a plain sunny day costs nothing)
     const air = this.bank > 1 ? AIR_EVAP * (1 - this.cover) * (1 - rain) : 0;
-    const evap = Math.max(sun, air);
+    const evap = Math.max(sun, air) * (1 - HUMID_EVAP * this.humid);
     if (rain <= 0.001 && evap <= 0.001) return;
     if (rain <= 0.001 && (this.tick = (this.tick + 1) % 4) !== 0) return;
     const bj = this.band = (this.band + 1) % nb;
@@ -337,8 +352,8 @@ export class Weather {
     this.bandAt[bj] = this.clock;
     const room = this.bank < this.cap;
     const a = room ? RAIN_D * rain * el : 0, e = EVAP_D * evap * el;
-    const runK = a * RUNOFF;
-    const h = s.h, w = s.w, m = s.m, shore = s.shore;
+    const runK = a * RUNOFF, rate = RAIN_D * rain;
+    const h = s.h, w = s.w, m = s.m, shore = s.shore, mat = s.mat, pack = s.pack;
     const rj = (bj / REGION) | 0, RW = B * REGION;
     if (bj % REGION === 0) for (let ri = 0; ri < nr; ri++) { const r = rj * nr + ri; this.minK[r] = -1; this.minV[r] = Infinity; }
     const bw = this.bw, wetN = this.wetN, touched = this.touched, dried = this.dried;
@@ -347,7 +362,7 @@ export class Weather {
     const j0 = bj * B, j1 = Math.min(n, j0 + B);
     for (let j = j0; j < j1; j++) {
       for (let i = 0, k = j * n; i < n; i++, k++) {
-        if (shore[k] === 255) continue;
+        if (shore[k] >= 254) continue;   // the sea, the lake and the live river keep their own water
         const bi = (i / B) | 0;
         let wk = w[k];
         if (wk > 0) {
@@ -360,8 +375,21 @@ export class Weather {
           if (wk > 0) wetN[bi]++;
           if (a > 0) this.acc[rj * nr + ((i / RW) | 0)] += a;   // rain on a puddle: it joins the puddle's next fill
         } else if (runK > 0) {
-          const mk = m[k];
-          if (mk > 0.55) this.acc[rj * nr + ((i / RW) | 0)] += runK * Math.min(1, (mk - 0.55) * 3.3);
+          // run-off: from soaked ground, or wherever the shower comes down faster than this ground drinks
+          const mk = m[k], soakd = mk > 0.55 ? RUNOFF * Math.min(1, (mk - 0.55) * 3.3) : 0;
+          const shed = 1 - SOAK_K[mat[k]] * (1 - pack[k] * PACK_K) * (1 - mk) / rate;
+          const r = shed > soakd ? shed : soakd;
+          if (r > 0) {
+            // a rut or a print right here keeps its share as a puddle; elsewhere it runs off down the patch
+            let put = 0;
+            if (i > 0 && i < n - 1 && j > 0 && j < n - 1) {
+              const hk = h[k], lx = Math.min(h[k - 1], h[k + 1]), lz = Math.min(h[k - n], h[k + n]);
+              const lip = lx > hk + DENT_EPS ? (lz > hk + DENT_EPS ? Math.min(lx, lz) : lx) : lz > hk + DENT_EPS ? lz : 0;
+              if (lip > 0) { put = Math.min(a * DENT_GAIN * (r < 0.9 ? r : 0.9), lip - hk, DENT_MAX); if (put < 0) put = 0; }
+            }
+            if (put > 0) { wk = put; w[k] = put; added += put; bw[bi] += put; touched[bi] = 1; wetN[bi]++; }
+            else this.acc[rj * nr + ((i / RW) | 0)] += a * (r < 0.9 ? r : 0.9);
+          }
         }
         if (a > 0) {
           const r = rj * nr + ((i / RW) | 0), v = h[k] + wk;

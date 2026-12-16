@@ -24,6 +24,14 @@
 //   window, and the check waits while the window is away from the world's middle). Input hooks (input.js):
 //   .placing, .grab(sx, sy) -> true on the ghost, .dragTo(sx, sy), .letGo(sx, sy, tap)
 //
+// The site manager first (row 28): once the plan is placed, the pickup (machines/pickup.js) drives a short loop round
+// the site and looks at the ground; the foreman (foreman.js planBuild, orderParts) then plans from what it found:
+// clearing steps first where needed (plow snow, fell trees, break rock: kind 'pre', every other part waits for them),
+// the water truck's wetting left out on ground that is already wet or added on dry ground, and the order the parts
+// start in (the earthwork, then the water, the roller last, the rocks and trees after). The plan shows as picture
+// cards (sitecards.js) and the parts start in that order: a part waits until every part before it has started. With
+// no pickup free (or none in the fleet) the foreman looks at the ground itself, at once, and the build goes on.
+//
 // A machine the child takes over (gives an order, or presses its stop sign) drops its build orders and is left alone
 // for the rest of the build. The ghost's cells fade as they are done; a soft chime when the whole scene is done.
 import * as THREE from 'three';
@@ -41,6 +49,13 @@ const CORE = { lake: 6.5, hill: 5.5, castle: 7, quarry: 5.5 };   // how far a sc
 const ALL_MAX = 330;      // seconds the whole build may take
 const KEEP_FRAC = { dig: 0.12, fill: 0.22, bring: 0.22 };   // what may be left undone when a part ends
 const PAINT_R = { push: 1.3, grade: 1.25, roll: 1.05, pour: 1.2 };
+const GATHER_NEAR = 12;   // the preserve: a machine farther than this past the scene's edge (or outside the window) drives over first
+const GATHER_MAX = 150;   // seconds the parts wait at most for the machines driving over
+const SURVEY_MAX = 45;    // seconds the pickup may take to look round the site before the foreman finishes the look
+// the machines for the clearing steps the foreman puts first, and the picture each part shows on its card
+const PRE_KINDS = { plow: ['snowplow'], fell: ['feller'], break: ['rockbreaker'] };
+const ACT_OF = { dig: 'dig', bring: 'haul', fill: 'fill', push: 'push', grade: 'grade', roll: 'roll', water: 'water', wet: 'wet',
+  pour: 'pour', props: 'props', trees: 'trees', spring: 'spring' };
 
 function quiet(reg) {
   if (!reg) return reg;
@@ -78,6 +93,7 @@ export class BuildWork {
     const J = this.lay(id, { ...area, rot: area.rot | 0 }, (Math.random() * 2147483646 + 1) | 0, true);
     if (!J) return false;
     this.J = J;
+    J.wish = [area.x, area.z];   // where it was asked for (the preserve's window may first have to slide there)
     J.placing = place;
     if (H.onChange) H.onChange(id);
     this.showX(true);
@@ -117,6 +133,7 @@ export class BuildWork {
       start: cnt, ord, painted: new Uint8Array(P.N), wave: [], props: [], toysMade: [], dirty: null,
       sceneReg: regionOf(sand.size, P.list), measureAt: 0, refresh: false,
       area, seed: seed0, placing: false, at: [P.cx, P.cz], moved: false, grabbed: null,
+      wish: [area.x, area.z], win: [sand.ox || 0, sand.oz || 0],
     };
     const sc = P.sc;
     for (const def of recipe) {
@@ -147,11 +164,22 @@ export class BuildWork {
       J.parts.push(p);
     }
     for (const p of J.parts) if (p.kind === 'spoil') p.of = J.parts.find((q) => q.id === p.def.of) || null;
-    // where a finger picks the plan up while placing: its cells, and a finger's width round them
+    // where a finger picks the plan up while placing: its cells, and a finger's width round them, and anywhere inside
+    // the scene's outline (a hill's top or a meadow's middle has nothing to do, but a finger there still means the plan)
     const hit = J.hit = new Uint8Array(RN * RN);
     for (const p of J.parts) for (const c of p.cells) {
       const i = c % RN, j = (c / RN) | 0;
       for (let b = Math.max(0, j - 2); b <= Math.min(RN - 1, j + 2); b++) for (let a = Math.max(0, i - 2); a <= Math.min(RN - 1, i + 2); a++) hit[b * RN + a] = 1;
+    }
+    {
+      const reg = J.sceneReg, [x0, z0] = P.toWorld(0, 0), [xa, za] = P.toWorld(1, 0), [xb, zb] = P.toWorld(0, 1);
+      const ax = xa - x0, az = za - z0, bx = xb - x0, bz = zb - z0;
+      const i0 = Math.max(0, Math.floor((P.cx - P.ex + reg.hx) / CELL)), i1 = Math.min(RN - 1, Math.floor((P.cx + P.ex + reg.hx) / CELL));
+      const j0 = Math.max(0, Math.floor((P.cz - P.ez + reg.hz) / CELL)), j1 = Math.min(RN - 1, Math.floor((P.cz + P.ez + reg.hz) / CELL));
+      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+        const ox = (i + 0.5) * CELL - reg.hx - P.cx, oz = (j + 0.5) * CELL - reg.hz - P.cz;
+        if (Math.hypot((ox * ax + oz * az) / P.ra, (ox * bx + oz * bz) / P.rb) < P.ext) hit[j * RN + i] = 1;
+      }
     }
     // the ghost
     J.ghost = new Ghost(P, J.parts, { fadeIn });
@@ -167,7 +195,7 @@ export class BuildWork {
     const old = this.J;
     const J = this.lay(old.id, { ...old.area, x, z, rot }, old.seed, false);
     if (!J) return false;
-    J.placing = old.placing;
+    J.placing = old.placing; J.wish = old.wish; J.grabbed = old.grabbed;
     this.host.group.remove(old.ghost.mesh);
     old.ghost.dispose();
     this.J = J;
@@ -216,7 +244,8 @@ export class BuildWork {
     if (!this.placing || !J.grabbed) return;
     const g = this.groundAt(sx, sy);
     if (!g) return;
-    const at = this.fit(g[0] + J.grabbed[0], g[1] + J.grabbed[1]);
+    J.wish = [g[0] + J.grabbed[0], g[1] + J.grabbed[1]];
+    const at = this.fit(J.wish[0], J.wish[1]);
     if (Math.abs(at[0] - J.at[0]) + Math.abs(at[1] - J.at[1]) < 1e-3) return;
     J.at = at; J.moved = true; J.slid = true;
   }
@@ -226,7 +255,7 @@ export class BuildWork {
     if (!this.placing) return;
     if (tap && !J.grabbed) {
       const g = this.groundAt(sx, sy);
-      if (g) J.at = this.fit(g[0], g[1]);
+      if (g) { J.wish = g; J.at = this.fit(g[0], g[1]); }
     }
     J.grabbed = null;
     const P = J.P;
@@ -247,12 +276,60 @@ export class BuildWork {
     this.J.placing = false;
     this.showPlace(false);
     this.showX(true);
+    this.gather();
     const a = this.host.audio;
     if (a && a.ready && a.whoosh) a.whoosh();
     return true;
   }
-  // the Nature Preserve: plans are laid on the sim window's grid round the world's middle, so only while it is there
-  canGo() { return true; }   // the preserve holds its window still while a plan is placed or built (preserve.js)
+  // The Nature Preserve: a plan lies on the sim window's grid. While it is placed the window follows the plan (main.js
+  // points the window's focus at placingAt), and the plan is laid again on the new grid after each slide (updatePlace),
+  // so it can go anywhere on the map; the check waits while a slide is under way (host.windowBusy), and once it is
+  // built the window holds still (preserve.js buildHold).
+  canGo() { const H = this.host; return !(H.windowBusy && H.windowBusy()); }
+  // where the window should be while a plan is placed: where the player wants the plan (null: not placing)
+  placingAt() { const J = this.J; return this.placing ? { x: J.wish[0], z: J.wish[1] } : null; }
+  // The Nature Preserve: the machines the scene needs may stand far off (the yard, or wherever they last worked). Those
+  // that are far are sent over on a long drive first (host.farTrip, travel.js), each to its own spot round the scene,
+  // and the parts wait for them (their timers stand still) until they are there, or for GATHER_MAX seconds at most.
+  gather() {
+    const H = this.host, J = this.J;
+    if (!H.farTrip || !J) return;
+    const P = J.P, s = H.sand, want = new Map();
+    for (const def of RECIPES[J.id]) for (const k of def.machines || []) want.set(k, Math.max(want.get(k) || 0, def.n || 1));
+    if (RECIPES[J.id].some((d) => d.kind === 'dig')) want.set('dumptruck', Math.max(want.get('dumptruck') || 0, 2));   // the diggers' haulers
+    const far = [];
+    for (const [k, n] of want) {
+      const ms = H.fleet.filter((m) => m.kind === k && m.root && !m.parked && isFree(m))
+        .sort((a, b) => Math.hypot(a.root.position.x - P.cx, a.root.position.z - P.cz) - Math.hypot(b.root.position.x - P.cx, b.root.position.z - P.cz));
+      for (const m of ms.slice(0, n)) {
+        const p = m.root.position;
+        if (s.inside(p.x, p.z, 2) && Math.hypot(p.x - P.cx, p.z - P.cz) < Math.max(P.ex, P.ez) + GATHER_NEAR) continue;
+        far.push(m);
+      }
+    }
+    if (!far.length) return;
+    // spots round the scene just outside it, on the side each one comes from, spread so they never meet in one place
+    const R = Math.max(P.ex, P.ez) + 2.5, sent = [];
+    far.sort((a, b) => Math.atan2(a.root.position.z - P.cz, a.root.position.x - P.cx) - Math.atan2(b.root.position.z - P.cz, b.root.position.x - P.cx));
+    far.forEach((m, q) => {
+      const p = m.root.position, a0 = Math.atan2(p.z - P.cz, p.x - P.cx), a = a0 + (q - (far.length - 1) / 2) * 0.32;
+      const half = s.size / 2 - 3, ox = s.ox || 0, oz = s.oz || 0;
+      const x = clamp(P.cx + Math.cos(a) * R, ox - half, ox + half), z = clamp(P.cz + Math.sin(a) * R, oz - half, oz + half);
+      if (H.farTrip(m, x, z)) sent.push(m);
+    });
+    if (sent.length) J.gather = { ms: sent, t: 0 };
+  }
+  gathering(dt) {
+    const G = this.J.gather, H = this.host;
+    if (!G) return false;
+    G.t += dt;
+    if (G.t < GATHER_MAX && G.ms.some((m) => H.driving && H.driving(m))) { this.J.t -= dt; return true; }   // (the drive over is not build time)
+    this.J.gather = null;
+    return false;
+  }
+  // the middle of the scene being built (null: none), and whether machine m works on it (for the window, main.js)
+  buildAt() { const J = this.J; return J && !J.placing && !J.ending ? { x: J.P.cx, z: J.P.cz } : null; }
+  owns(m) { return !!(this.J && this.J.owner.has(m)); }
   tock() { const a = this.host.audio; if (a && a.ready && a.tock) a.tock(); }
 
   // the work-area cells within r of (x, z)
@@ -348,7 +425,7 @@ export class BuildWork {
   // ------------------------------------------------------------------ parts
   depsDone(p) {
     // a part that is nearly done (only its last orders under way) lets the next ones start
-    for (const id of p.def.after || []) { const q = this.J.parts.find((r) => r.id === id); if (q && q.state !== 'done' && q.state !== 'skip' && !q.trimmed) return false; }
+    for (const id of p.after || p.def.after || []) { const q = this.J.parts.find((r) => r.id === id); if (q && q.state !== 'done' && q.state !== 'skip' && !q.trimmed) return false; }
     return true;
   }
   centre(cells) {
@@ -377,7 +454,7 @@ export class BuildWork {
     if (p.state === 'done' || p.state === 'skip') return;
     if (p.kind === 'spoil') { if (!p.of || p.of.state === 'done' || p.of.state === 'skip') { p.state = 'done'; J.refresh = true; } return; }
     if (p.state === 'wait') {
-      if (!this.depsDone(p)) return;
+      if (!this.inTurn(p) || !this.depsDone(p)) return;
       if (p.kind === 'spring') { this.host.spring(p.spring.x, p.spring.z, p.spring.rate, p.spring.secs); this.finishPart(p); return; }
       if (p.kind === 'trees') { p.state = 'run'; p.next = 0; p.tt = 0; return; }
       if (p.kind === 'props') { p.state = 'run'; p.t = 0; p.gainT = 0; return; }
@@ -459,7 +536,7 @@ export class BuildWork {
       }
       return;
     }
-    for (const m of ms) this.issue(p, m, []);
+    for (const m of ms) if (!this.issue(p, m, []) && p.kind === 'pre') this.finishPart(p, 'skip');
   }
 
   // orders for m in part p. others: machines of the part busy elsewhere (their cells are left to them)
@@ -493,6 +570,14 @@ export class BuildWork {
         return true;
       }
       case 'water': return this.waterOrders(p, m, reg);
+      case 'pre': {
+        // a clearing step over the whole scene: the snowplow, the feller buncher or the rock breaker (it takes only
+        // the rock in it, and says no when there is none)
+        const all = regionOf(size, J.P.list);
+        const ok = this.tagged(m, p, () => (d.verb === 'fell' && typeof m.fellArea === 'function' ? m.fellArea(all) : m.workArea(all)));
+        if (ok && m.area) quiet(m.area);
+        return ok;
+      }
       case 'push': if (d.how === 'ring') return this.ringOrders(p, m); if (d.how === 'inward') return this.inwardOrders(p, m); break;
       case 'grade': if (d.how === 'spiral') return this.spiralOrders(p, m); break;
       default: break;
@@ -768,6 +853,79 @@ export class BuildWork {
       p.added += rate;
     }
   }
+  // ------------------------------------------------------------------ the site manager's survey and plan
+  // the pickup drives the site and looks; when it is done (or it was taken away, or took too long) the foreman plans
+  surveyTick(dt) {
+    const J = this.J, H = this.host, F = H.fleet.foreman;
+    if (!F) { J.planned = true; return; }   // no foreman (a bare test): the scene's own order
+    const S = J.survey || (J.survey = { t: 0, pickup: null, found: null, over: false, reg: regionOf(H.sand.size, J.P.list) });
+    S.t += dt;
+    if (!S.started) {
+      S.started = true;
+      const pk = this.pick(['pickup'], 1, { x: J.P.cx, z: J.P.cz })[0];
+      if (pk && typeof pk.surveyArea === 'function') {
+        const part = J.surveyPart = { id: 'survey', kind: 'survey', def: {}, machines: [], helpers: [], state: 'run' };
+        this.own(pk, part);
+        const ok = this.tagged(pk, part, () => pk.surveyArea(regionOf(H.sand.size, J.P.list), (found) => { S.found = found; S.over = true; }));
+        if (ok) { S.pickup = pk; J.boss = pk; J.plan = F.showPlan([{ m: 'pickup', act: 'survey', state: 'run', who: pk }], pk); }
+        else J.owner.delete(pk);
+      }
+      if (!S.pickup) S.over = true;
+    }
+    // taken too long: it stops where it is, and the foreman looks at the rest itself
+    if (!S.over && S.t > SURVEY_MAX) { this.strip(S.pickup, true); S.over = true; }
+    if (!S.over) return;
+    if (S.pickup) J.owner.delete(S.pickup);
+    this.applyPlan(F.surveyNow(S.reg, S.found || F.newFound()));
+  }
+  // the foreman's plan, laid onto the parts: the clearing first, parts left out or added, the order they start in
+  applyPlan(found) {
+    const J = this.J, F = this.host.fleet.foreman;
+    J.planned = true;
+    const plan = F.planBuild(J, found);
+    J.found = plan.found;
+    for (const id of plan.drop) { const p = J.parts.find((q) => q.id === id); if (p && p.state === 'wait') { p.state = 'skip'; p.dropped = true; } }
+    if (plan.damp) { const p = this.makePart(J, plan.damp); if (p.cells.length) J.parts.push(p); }
+    const pre = plan.pre.map((v) => this.makePart(J, { id: v, kind: 'pre', verb: v, machines: PRE_KINDS[v], budget: 100 }));
+    if (pre.length) for (const p of J.parts) p.after = [...(p.def.after || []), ...pre.map((q) => q.id)];
+    const order = F.orderParts([...pre, ...J.parts]);
+    J.parts.splice(0, J.parts.length, ...order);   // the same array the ghost reads: it shows the parts in this order
+    J.order = order.map((p) => p.id);
+    J.refresh = true;
+    // the cards: the survey (done), then each part in order
+    const cards = [];
+    if (J.boss) cards.push({ m: 'pickup', act: 'survey', state: 'done', who: J.boss });
+    for (const p of order) if (p.kind !== 'spoil' && !p.dropped) cards.push({ m: this.cardMachine(p), act: p.kind === 'pre' ? p.def.verb : ACT_OF[p.kind] || 'dig', state: 'wait', who: null, part: p });
+    J.plan = F.showPlan(cards, J.boss);
+    const first = order.find((p) => p.kind !== 'spoil' && !p.dropped && p.def.machines);
+    if (first) F.announce(J.boss, first.def.machines, J.survey.reg);
+  }
+  // a part made after the scene was laid out (the foreman's clearing steps, the water truck's damping)
+  makePart(J, def) {
+    const P = J.P, RN = P.RN;
+    const p = { id: def.id, kind: def.kind, def, cells: [], state: 'wait', machines: [], helpers: [], t: 0, waitT: 0, gainT: 0, nDone: 0, best: 0, round: 0, issued: false };
+    if (def.zones) p.cells = [...new Set(P.cells(def.zones, def.sel || 'all'))];
+    p.pos = new Int32Array(RN * RN);
+    p.cells.forEach((c, q) => { p.pos[c] = q + 1; });
+    p.done = new Uint8Array(p.cells.length);
+    return p;
+  }
+  // the machine a part's card shows: the first of its kinds in the fleet (the crane sets the rocks; trees and the
+  // spring have no machine, their card is the picture alone)
+  cardMachine(p) {
+    const fleet = this.host.fleet, has = (k) => fleet.some((m) => m.kind === k && !m.parked);
+    if (p.kind === 'props') return has('crane') ? 'crane' : 'flatbed';
+    for (const k of p.def.machines || []) if (has(k)) return k;
+    return (p.def.machines && p.def.machines[0]) || null;
+  }
+  // the plan's order: a part starts only once every part before it has started (or is done, or was left out)
+  inTurn(p) {
+    const J = this.J;
+    if (!J.planned) return false;
+    for (const q of J.parts) { if (q === p) return true; if (q.kind !== 'spoil' && q.state === 'wait') return false; }
+    return true;
+  }
+
   // a slice of the measured parts' cells each tick: done when the sand (or water) is where the plan wants it
   measure() {
     const J = this.J, P = J.P;
@@ -794,14 +952,16 @@ export class BuildWork {
     if (!J) return false;
     dt = Math.min(dt, 0.1);
     if (J.placing && !J.ending) return this.updatePlace(dt);
-    J.t += dt;
     const H = this.host, sand = H.sand;
-    if (!J.ending) {
+    if (!J.ending && !J.planned) this.surveyTick(dt);   // the site manager looks first (nobody else works yet)
+    else if (!J.ending) {
+      J.t += dt;
       for (const p of J.parts) if (p.state === 'run') {
         if (PASSES[p.kind]) this.paintUnder(p);
         if (p.kind === 'water') this.boostWater(p, dt);
       }
       J.tick -= dt;
+      if (J.tick <= 0 && this.gathering(0.25 - J.tick)) J.tick = 0.25;   // (the preserve) machines still on their way over
       if (J.tick <= 0) {
         J.tick = 0.25;
         this.measure();
@@ -825,6 +985,12 @@ export class BuildWork {
     const J = this.J, sand = this.host.sand;
     let busy = J.moved;
     J.moved = false;
+    // the preserve's window slid under the plan: lay it again on the new grid, where the player wants it
+    if ((sand.ox || 0) !== J.win[0] || (sand.oz || 0) !== J.win[1]) {
+      const at = this.fit(J.wish[0], J.wish[1]);
+      if (this.relay(at[0], at[1], J.P.rot)) return true;
+      J.win = [sand.ox || 0, sand.oz || 0];
+    }
     if (J.slid) { J.slid = false; J.ghost.shift(J.at[0] - J.P.cx, J.at[1] - J.P.cz, sand); }
     if (J.refresh) { J.refresh = false; J.ghost.refresh(); }
     busy = J.ghost.update(dt, sand) || busy;
@@ -843,6 +1009,8 @@ export class BuildWork {
     J.ghost.fadeOut();
     this.showX(false);
     this.chime();
+    const F = this.host.fleet.foreman;
+    if (F && J.plan) F.endPlan(J.plan);
     if (this.host.onChange) this.host.onChange(null);
   }
   // stop building: every machine at work on it stops (tidily) and waits where it is; what is built stays
@@ -852,6 +1020,10 @@ export class BuildWork {
     for (const [m] of J.owner) this.strip(m, true);
     J.owner.clear();
     for (const p of J.parts) if (p.state !== 'done') p.state = 'skip';
+    if (J.boss && J.survey && !J.planned) { this.strip(J.boss, true); J.boss = null; }   // the pickup stops looking too
+    const F = this.host.fleet.foreman;
+    if (F && J.plan) F.endPlan(J.plan, true);
+    else if (F && J.survey && F.plan && F.plan.cards.length === 1) F.endPlan(F.plan, true);
     J.ending = true;
     J.ghost.fadeOut();
     this.showX(false);

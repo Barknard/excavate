@@ -48,6 +48,21 @@ const G_HOLD = Float32Array.from(GROUND, (g) => g.hold);
 const G_DRAIN = Float32Array.from(GROUND, (g) => g.drain);
 const G_DRY = Float32Array.from(GROUND, (g) => g.dryRate);
 const G_ERODE = Float32Array.from(GROUND, (g) => g.erode);
+// running water and each kind (materials.js vc, settle): the speed it must run to lift it, and how fast what it
+// carries drops out. G_VK: the speed below which the water can no longer keep it afloat (its own start speed, but
+// fine stuff that settles slowly, clay, mud and soil, stays afloat in slower water than it takes to lift it)
+const G_VC = Float32Array.from(GROUND, (g) => g.vc);
+const G_SET = Float32Array.from(GROUND, (g) => g.settle);
+const G_VK = Float32Array.from(GROUND, (g) => Math.min(g.vc, g.settle));
+// soaking (Green-Ampt, simplified): dry ground drinks harder at first by its suction psi (materials.js), so the rate
+// runs (1 - m) x (1 - psi + psi x GA_K / (m + GA_K)) x GA_N: a sharp first gulp, then a long slow tail
+const G_PSI = Float32Array.from(GROUND, (g) => g.psi);
+const GA_K = 0.12, GA_N = 1.2;
+// drying in two stages (materials.js mStage): at the full rate while the surface is wet, then slower and slower (as
+// (m / mStage)^2, but never below DRY2_MIN of it, so the ground does finish drying)
+const G_MST = Float32Array.from(GROUND, (g) => 1 / g.mStage);
+const DRY2_MIN = 0.2;
+const SED_END = 2e-5, DROP_WAKE = 2e-3;   // silt: a load this thin lands at once; this much landed in a block wakes it
 // How each kind of ground lets go on a slope (settle), so a heap of each looks like that stuff and not one smooth cone:
 //   coh   cohesion, how far past its resting angle it can be pushed before it gives (in units of the dead band):
 //         clay and snow hang on and then let go in a lump, dry sand runs as soon as it is a hair too steep
@@ -137,6 +152,7 @@ const SEEP_EVERY = 8;      // frames between seepage steps (see seep)
 const SEEP_K = 1.0;        // seepage pace: depth per paced second through sand for a head of 1 across a wall 1 unit thick
 const SEEP_SPAN = 10;      // the thickest wall (cells) water can seep through
 const SEEP_PIPE = 0.6;     // how much ground the seeping water washes out of the dam's far foot, per unit of water
+const SEEP_PIPE_MIN = 0.1; // a wall tighter than this (clay, mud: G_SEEP) seeps a little but never pipes: it stays put
 const RIVER_EVERY = 15;    // frames between looks at which of the river's water is backed up
 const RIVER_SEED = 2.5;    // the river's water this close to where it comes in and where it goes out
 const RIVER_WET = 0.003;   // water at least this deep joins the river's water to its neighbours'
@@ -219,6 +235,7 @@ export class Sand {
     this.pack = new Uint8Array(N).fill(PACK_MID);
     // how soft each cell's ground is (roughAt x 255): fixed to the world, refilled when the preserve's window moves
     this.rough = new Uint8Array(N);
+    this.roughOff = 0;                // the preserve shifts the softness field by its seed (roughSeed), so every world's differs
     this.grit = new Uint8Array(N);    // small-scale unevenness of how steep loose stuff stands (see gritAt)
     this.fillRough(0, 0, n, n);
     // the beach: 255 marks the sea strip (its water is held at seaLevel); otherwise the least moisture the cell keeps
@@ -244,6 +261,7 @@ export class Sand {
     // keeps what it found for each block until its next visit: too slow to see (bCalm), still soaking or being topped up
     // (bKeep), and the deepest water and fastest flow of each half (maxDp, maxUp)
     this.bCalm = new Uint8Array(NB); this.bKeep = new Float32Array(NB);
+    this.bDrop = new Float32Array(NB);   // silt each block's still water has let fall since its slumps were last woken (DROP_WAKE)
     this.maxDp = [0, 0]; this.maxUp = [0, 0];
     this.advK = new Int32Array(2 * BLOCK * BLOCK); this.advV = new Float32Array(2 * BLOCK * BLOCK);
     this.wetBlock = new Uint8Array(NB);  // blocks holding any water
@@ -265,15 +283,18 @@ export class Sand {
     this.slides = new Float32Array(4 * 32); // x, z, dirx, dirz of sand that just slid down a steep slope
     this.slideN = 0;
     this.slumpQ = new Float32Array(4 * 3); this.slumpN = 0;
+    this.sedOut = 0;                       // ground the live river has carried out over the window's edge (bookkeeping, for tests)
     this.seeped = 0;                       // water that has soaked through walls so far (for tests)   // slumps found by settle, done after its sweep
     this.dryMul = 1;                       // weather hook (weather.js): how many times faster wet ground dries (a sunny spell)
   }
 
   idx(i, j) { return j * this.n + i; }
 
+  // a new world's own softness field (the preserve, from its seed): the same noise, shifted far over by the seed
+  roughSeed(seed) { this.roughOff = (Math.imul(seed | 0, 0x9E3779B1) >>> 0) % 200003; }
   // the softness field over cells [i0, i1) x [j0, j1), from the world (simwindow.js calls it for chunks coming in)
   fillRough(i0, j0, i1, j1) {
-    const n = this.n, gi0 = Math.round(this.ox / this.dx), gj0 = Math.round(this.oz / this.dx), r = this.rough;
+    const n = this.n, gi0 = Math.round(this.ox / this.dx) + this.roughOff, gj0 = Math.round(this.oz / this.dx) - this.roughOff, r = this.rough;
     const gr = this.grit;
     for (let j = j0; j < j1; j++) for (let i = i0, k = j * n + i0; i < i1; i++, k++) {
       r[k] = Math.round(roughAt(gi0 + i, gj0 + j) * 255);
@@ -524,13 +545,19 @@ export class Sand {
   }
 
   wakeCells(i0, j0, i1, j1) {
-    const B = BLOCK, nb = this.nb;
+    const B = BLOCK, nb = this.nb, n = this.n;
     const bi0 = Math.max(0, Math.floor(i0 / B) - 1), bj0 = Math.max(0, Math.floor(j0 / B) - 1);
     const bi1 = Math.min(nb - 1, Math.floor(i1 / B) + 1), bj1 = Math.min(nb - 1, Math.floor(j1 / B) + 1);
+    // the ring of blocks round the edit is woken (its slopes may slide now), but only the blocks holding the changed
+    // cells (and one cell round them) are redrawn: the terrain redraws a block's cells, one cell round it for the
+    // normals and three for the dent measure, so a neighbour whose own cells did not change looks just the same.
+    // (Redrawing all nine for every shovel dab or wheel rut was most of the terrain's work with many machines busy.)
+    const di0 = Math.max(0, Math.floor((i0 - 1) / B)), dj0 = Math.max(0, Math.floor((j0 - 1) / B));
+    const di1 = Math.min(nb - 1, Math.floor(Math.min(n - 1, i1 + 1) / B)), dj1 = Math.min(nb - 1, Math.floor(Math.min(n - 1, j1 + 1) / B));
     for (let bj = bj0; bj <= bj1; bj++) for (let bi = bi0; bi <= bi1; bi++) {
       const b = bj * nb + bi;
       this.awake[b] = 1;
-      this.dirty[b] = 1;
+      if (bi >= di0 && bi <= di1 && bj >= dj0 && bj <= dj1) this.dirty[b] = 1;
       // moved sand can let standing water flow again
       if (this.wetBlock[b]) { this.wake[b] = W_WAKE; this.waterOn = true; }
     }
@@ -1000,7 +1027,7 @@ export class Sand {
       const bj = flip ? nb - 1 - bj0 : bj0, bi = flip ? nb - 1 - bi0 : bi0;
       const b = bj * nb + bi;
       if (!this.awake[b]) continue;
-      let moved = 0;
+      let moved = 0, mi0 = n, mi1 = -1, mj0 = n, mj1 = -1;   // the cells that slid (for the redraw marks below)
       const jStart = bj * B, jEnd = Math.min(n, jStart + B);
       const iStart = bi * B, iEnd = Math.min(n, iStart + B);
       for (let jj = jStart; jj < jEnd; jj++) {
@@ -1098,6 +1125,7 @@ export class Sand {
           if (fresh[k] > 0) this.lose(k, amount);
           else if (g !== under[k]) { const r = top[k] - amount; if (r > 0) top[k] = r; else { mat[k] = under[k]; top[k] = 0; } }
           moved += amount;
+          if (i < mi0) mi0 = i; if (i > mi1) mi1 = i; if (j < mj0) mj0 = j; if (j > mj1) mj1 = j;
           // a big dry slide now and then takes a chunk of the flank with it (done after the sweep, see slump)
           if (!wet && amount > dx * 0.05 && this.slumpN < 3 && Math.random() < G_SLUMP[gd]) {
             const o = this.slumpN++ * 4;
@@ -1112,13 +1140,11 @@ export class Sand {
         }
       }
       total += moved;
-      if (moved > 2e-4) {
-        this.dirty[b] = 1;
-        wakeNext.push(bi, bj);
-      } else {
-        if (moved > 0) this.dirty[b] = 1;
-        this.awake[b] = 0;
-      }
+      // a slide pours onto the next cells and gravel bounces two on, so a slide near the block's edge changes its
+      // neighbour's cells (and their shading) too: redraw every block within three cells of a cell that slid
+      if (moved > 0) this.markDirtyCells(mi0 - 3, mj0 - 3, mi1 + 3, mj1 + 3);
+      if (moved > 2e-4) wakeNext.push(bi, bj);
+      else this.awake[b] = 0;
     }
     for (let q = 0; q < this.slumpN; q++) this.slump(this.slumpQ[q * 4], this.slumpQ[q * 4 + 1], this.slumpQ[q * 4 + 2], this.slumpQ[q * 4 + 3]);
     this.slumpN = 0;
@@ -1180,9 +1206,9 @@ export class Sand {
           const bo = (((out / n) | 0) / B | 0) * nb + (((out % n) / B) | 0);
           this.blockW[b] -= qv; this.blockW[bo] += qv; wetB[bo] = 1;
           this.wake[bo] = W_WAKE; this.wake[b] = W_WAKE; this.wdirty[bo] = 1;
-          // piping: the seep washes a little of the wall's far foot out onto the ground beyond
+          // piping: the seep washes a little of the wall's far foot out onto the ground beyond (not through a tight wall)
           const g = mat[last];
-          const wash = qv * SEEP_PIPE * G_ERODE[g] * packHold(pack[last]);
+          const wash = kk < SEEP_PIPE_MIN ? 0 : qv * SEEP_PIPE * G_ERODE[g] * packHold(pack[last]);
           const avail = this.rock !== null ? h[last] - this.rock[last] : h[last];
           const take = Math.min(wash, avail > 0 ? avail : 0, 0.01);
           if (take > 1e-6) {
@@ -1400,7 +1426,7 @@ export class Sand {
       const b = list[q], bi = b % nb, bj = (b / nb) | 0;
       if (((bi + bj) & 1) !== par) continue;
       const iS = bi * B, iE = Math.min(n, iS + B), jS = bj * B, jE = Math.min(n, jS + B);
-      let bw = 0, wet = 0, moving = 0, soaked = false, eroded = 0, bu = 0, soakSum = 0, topped = 0, an = 0;
+      let bw = 0, wet = 0, moving = 0, soaked = false, eroded = 0, dropped = 0, bu = 0, soakSum = 0, topped = 0, an = 0;
       for (let j = jS; j < jE; j++) {
         for (let i = iS, k = j * n + iS; i < iE; i++, k++) {
           let wk = w[k];
@@ -1432,7 +1458,7 @@ export class Sand {
           if (h[k] > 0.01) {
             const pf = 1 - pack[k] * packK;
             if (mk < 1) {
-              const soak = Math.min(wk, dt * G_SOAK[gk] * pf * (1 - mk));
+              const ps = G_PSI[gk], soak = Math.min(wk, dt * G_SOAK[gk] * pf * (1 - mk) * (1 - ps + ps * GA_K / (mk + GA_K)) * GA_N);
               wk -= soak;
               this.soaked += soak;
               m[k] = Math.min(1, mk + soak / G_HOLD[gk]);
@@ -1491,10 +1517,19 @@ export class Sand {
           if (sp > 0) moving = 1;
           // erosion: running water lifts sand and drops it again where it slows. How much it can carry grows with how
           // fast and deep it runs, and softer patches (rough) give way first, so the channel finds its own wandering line.
-          const cap = W_ERODE_CAP * Math.max(0, sp - W_ERODE_V0) * Math.min(wk, 0.1);
-          const sk = sed[k];
+          // Each kind has its own speed to start moving (G_VC) and to stay afloat (G_VK), and drops out at its own pace
+          // (G_SET): fine sand goes first, clay and gravel need fast water; gravel drops at once as a bar, sand as a fan,
+          // clay drifts on and lays a delta far out. So a dam washes out by what it is made of.
+          const dep = wk < 0.1 ? wk : 0.1, sk = sed[k], sm = sedMat[k];
+          const capC = sk > 0 ? W_ERODE_CAP * Math.max(0, sp - W_ERODE_V0 * G_VK[sm]) * dep : 0;
+          const cap = W_ERODE_CAP * Math.max(0, sp - W_ERODE_V0 * G_VC[gk]) * dep;
           const soft = 0.3 + rough[k] * 0.0055;   // 0.3 .. 1.7
-          if (sk < cap) {
+          if (sk > capC) {
+            let drop = Math.min(sk, (sk - capC) * dt * 2 * G_SET[sm] + (wk < 0.01 ? sk * dt * 4 : 0));
+            if (sk - drop < SED_END) drop = sk;   // the last whisker of silt lands at once, so a still pool stops dribbling
+            h[k] += drop; sed[k] = sk - drop; dropped += drop;
+            if (sm !== gk) this.cover(k, sm, drop); else if (this.under[k] !== gk) this.top[k] += drop;
+          } else if (sk < cap) {
             const hk = h[k];
             if (hk > 0.1) {
               // steep beds (trench walls) give up sand more easily
@@ -1511,15 +1546,11 @@ export class Sand {
                 if (gk !== this.under[k] || this.fresh[k] > 0) this.lose(k, take);
               }
             }
-          } else if (sk > 0) {
-            const drop = Math.min(sk, (sk - cap) * dt * 2 + (wk < 0.01 ? sk * dt * 4 : 0));
-            h[k] += drop; sed[k] = sk - drop; eroded += drop;
-            if (sedMat[k] !== gk) this.cover(k, sedMat[k], drop); else if (this.under[k] !== gk) this.top[k] += drop;
           }
           // the banks: the water undercuts the dry sides of its channel, most where it runs at them (the outside of
           // a bend), so a channel widens unevenly and swings from side to side as it goes. What falls in is carried
           // on and dropped where the water slows, building little bars that push the flow over again.
-          if (sp > W_ERODE_V0 && wk > 0.004) eroded += this.cutBanks(k, i, j, fa / sp, fc / sp, (sp - W_ERODE_V0) * eroMax * W_BANK);
+          if (sp > W_ERODE_V0 && wk > 0.004) eroded += this.cutBanks(k, i, j, fa / sp, fc / sp, sp, eroMax * W_BANK);
           bw += wk; wet++;
           if (wk > newMaxD) newMaxD = wk;
           const um = Math.max(ux[k] < 0 ? -ux[k] : ux[k], uz[k] < 0 ? -uz[k] : uz[k]);
@@ -1537,6 +1568,9 @@ export class Sand {
       this.blockW[b] = bw;
       if (!wet && wetB[b]) this.clearEdges(b); // just ran dry: no stale flow left on its edges
       wetB[b] = wet > 0 ? 1 : 0;
+      // silt settling out of slow water (clay drifts down for a long while) only wakes the slumps and redraws once
+      // enough has landed to see (DROP_WAKE), not every frame for every grain
+      if (dropped > 0) { const a = this.bDrop[b] + dropped; if (a > DROP_WAKE) { eroded += a; this.bDrop[b] = 0; } else this.bDrop[b] = a; }
       const busy = (bCalm[b] ? 0 : act[b]) + bKeep[b] > W_ACT;
       if (wet || moving) this.wdirty[b] = 1;
       if ((soaked && ((this.frame >> 1) & 3) === 0) || eroded > 1e-4) this.dirty[b] = 1;
@@ -1617,7 +1651,7 @@ export class Sand {
         if (a <= 0) continue;
         if (a > lim) a = lim;
         if (a > wk) a = wk;
-        if (sed[k] > 0) sed[k] *= (wk - a) / wk;   // what it carries goes on with it
+        if (sed[k] > 0) { const c = sed[k] * a / wk; sed[k] -= c; this.sedOut += c; }   // what it carries goes on with it (counted: sedOut)
         w[k] = wk - a; taken += a;
         if (q % 7 === 0) wakeAt(k);
       }
@@ -1750,7 +1784,7 @@ export class Sand {
 
   // running water in cell k (flow direction ux, uz) bites into its dry, higher neighbours: up to `amt` of each, more
   // from the side the flow runs at and from softer ground, carried off as sediment. Returns how much it took.
-  cutBanks(k, i, j, ux, uz, amt) {
+  cutBanks(k, i, j, ux, uz, sp, amt) {
     const n = this.n, h = this.h, w = this.w, rough = this.rough, hk = h[k] + w[k];
     let got = 0;
     for (let q = 0; q < 4; q++) {
@@ -1765,8 +1799,10 @@ export class Sand {
       const push = toward > 0 ? 0.25 + toward : 0.25 + toward * 0.2;
       if (push <= 0) continue;
       const g2 = this.mat[k2];
+      const over = sp - W_ERODE_V0 * G_VC[g2];   // (each kind gives way only to water fast enough to lift it)
+      if (over <= 0) continue;
       const p2 = this.pack[k2];
-      let take = amt * push * G_ERODE[g2] * (0.2 + rough[k2] * 0.0063) * packHold(p2);
+      let take = amt * over * push * G_ERODE[g2] * (0.2 + rough[k2] * 0.0063) * packHold(p2);
       if (this.rock && h[k2] - take < this.rock[k2]) take = Math.max(0, h[k2] - this.rock[k2]);   // rock banks hold
       if (take > rise * 0.35) take = rise * 0.35;
       if (take <= 1e-6) continue;
@@ -1844,7 +1880,9 @@ export class Sand {
       if (v <= 0 && !sh) continue;
       // gravel dries fast, soil slowly, clay very slowly; the sand by the sea never dries past its own wetness
       if (w[k] <= 0) {
-        const d = dry * G_DRY[mat[k]];
+        // two stages: full rate while the top is wet, then slower as the rest wicks up from below (G_MST: 1 / mStage)
+        const g = mat[k], st = v * G_MST[g];
+        const d = dry * G_DRY[g] * (st >= 1 ? 1 : st * st > DRY2_MIN ? st * st : DRY2_MIN);
         let nv = v > d ? v - d : 0;
         if (sh) { const f = sh === 255 ? 1 : sh * SW; if (nv < f) nv = f; }
         m[k] = nv;
@@ -1911,7 +1949,8 @@ export class Sand {
         const mk = m[k];
         if (mk >= 1 || shore[k] === 255 || h[k] <= 0.01) continue;
         const g = mat[k];
-        let a = pdt * G_SOAK[g] * (1 - pack[k] * packK) * (1 - mk), nw = wk - a;
+        const ps = G_PSI[g];
+        let a = pdt * G_SOAK[g] * (1 - pack[k] * packK) * (1 - mk) * (1 - ps + ps * GA_K / (mk + GA_K)) * GA_N, nw = wk - a;
         if (nw < 1e-4) { a = wk; nw = 0; wet--; }
         w[k] = nw; m[k] = Math.min(1, mk + a / G_HOLD[g]); took += a;
         if (nw <= 0.004 && wk > 0.004) edge = true;
@@ -1948,7 +1987,7 @@ export class Sand {
     this.maxD = 0; this.maxU = 0;
     for (let k = 0; k < w.length; k++) if (w[k] > this.maxD) this.maxD = w[k];
     this.maxDp[0] = this.maxDp[1] = this.maxD; this.maxUp[0] = this.maxUp[1] = 0;
-    this.bCalm.fill(0); this.bKeep.fill(0);
+    this.bCalm.fill(0); this.bKeep.fill(0); this.bDrop.fill(0);
   }
 
   totalSand() { let s = 0; for (let k = 0; k < this.h.length; k++) s += this.h[k] + this.sed[k]; return s; }

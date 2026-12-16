@@ -52,8 +52,16 @@ export class WaterTruck extends TruckBase {
       let ux = o.to.x - o.x, uz = o.to.z - o.z;
       const d = Math.hypot(ux, uz) || 1; ux /= d; uz /= d;
       const [ex, ez] = this.clampXZ(o.to.x + ux * WT_BAR, o.to.z + uz * WT_BAR, 0.5);
+      // a lead-in point a few metres back on the pass's own line first (unless it is already lined up on it), so it
+      // turns round before the pass and drives the lane straight: coming at the start from the side, it would still be
+      // turning as the bar reached the paint and water the lane beside it instead
+      const p = this.root.position, [fx, fz] = this.fwd();
+      const back = (o.x - p.x) * ux + (o.z - p.z) * uz, side = Math.abs((p.x - o.x) * uz - (p.z - o.z) * ux);
+      const lined = back > 0.5 && side < 0.4 && fx * ux + fz * uz > 0.97;
+      const [lx, lz] = this.clampXZ(o.x - ux * 3.5, o.z - uz * 3.5, 0.5);
       return [
-        { k: 'drive', x: o.x, z: o.z, face: Math.atan2(ux, uz), tol: 0.5 },
+        ...(lined ? [] : [{ k: 'drive', x: lx, z: lz, face: Math.atan2(ux, uz), tol: 0.8 }]),
+        { k: 'drive', x: o.x, z: o.z, face: Math.atan2(ux, uz), tol: 0.4 },
         { k: 'drive', x: ex, z: ez, work: true, tool: this.sprayTool, speed: 1.1, tol: 0.4 },
       ];
     }

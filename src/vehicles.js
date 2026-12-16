@@ -6,8 +6,10 @@
 //  fields
 //    root      THREE.Group, add it to the scene
 //    kind      'bulldozer' | 'grader' | 'loader' | 'skidsteer' | 'backhoe' | 'dumptruck' | 'mixer' | 'roller' | 'watertruck'
-//              | 'flatbed' | 'logtruck' | 'rockbreaker' | 'snowplow' (the last three: the Nature Preserve's machines)
-//    label     'Bulldozer', 'Motor Grader', 'Wheel Loader', 'Skid Steer', 'Backhoe', 'Dump Truck', 'Cement Mixer',
+//              | 'flatbed' | 'logtruck' | 'rockbreaker' | 'snowplow' (those three: the Nature Preserve's machines)
+//              | 'pickup' (the site manager's pickup: surveys the site and the foreman plans the steps, machines/pickup.js)
+//    label     'Bulldozer', 'Motor Grader', 'Wheel Loader', 'Skid Steer', 'Backhoe', 'Red Dump Truck' (and Yellow, Blue,
+//              Green: four dump trucks, see SANDBOX_MACHINES), 'Cement Mixer',
 //              'Road Roller', 'Water Truck', 'Flatbed Truck', 'Log Truck', 'Rock Breaker', 'Snowplow'
 //    action    'push' | 'grade' | 'scoop' | 'dig' | 'haul' | 'pour' | 'roll' | 'spray' | 'carry' | 'logs' | 'break' | 'plow'
 //    state     'asleep' | 'waking' | 'ready' | 'working' | 'driving' | 'sleeping' | 'parking'
@@ -73,11 +75,12 @@ import { MotorGrader } from './machines/grader.js';
 import { WheelLoader } from './machines/wheelloader.js';
 import { SkidSteer } from './machines/skidsteer.js';
 import { Backhoe } from './machines/backhoe.js';
-import { DumpTruck } from './machines/dumptruck.js';
+import { DumpTruck, DUMP_TRUCKS } from './machines/dumptruck.js';
 import { MIX_CAP, MixerTruck } from './machines/mixer.js';
 import { RoadRoller } from './machines/roller.js';
 import { WaterTruck } from './machines/watertruck.js';
 import { AX_X, AX_Y, FlatbedTruck } from './machines/flatbed.js';
+import { PickupTruck } from './machines/pickup.js';
 import { AMB, BK, BL, CB, CH, DK, GR, HEFT, LOOKS, LR, OR, RB, RD, Ram, ST, WH, Y, YD, box, cab, clamp, cyl, ease, lamp, lampMarker, lerp, lerpAngle, marker, mats, pin, poseStep, precleaner, profile, propsOf, rails, rbox, rod, solve2, sphere, stack, torus, tube, wrapAngle } from './machines/kit.js';
 import { RECIPE as R_bulldozer } from './machines/bulldozer.js';
 import { RECIPE as R_grader } from './machines/grader.js';
@@ -92,21 +95,25 @@ import { RECIPE as R_flatbed } from './machines/flatbed.js';
 import { RECIPE as R_logtruck } from './machines/logtruck.js';
 import { RECIPE as R_rockbreaker } from './machines/rockbreaker.js';
 import { RECIPE as R_snowplow } from './machines/snowplow.js';
+import { RECIPE as R_pickup } from './machines/pickup.js';
 export { Machine, findReceiver } from './machines/machine.js';
 export { ACTIONS, canDo } from './machines/actions.js';
 export { MIX_POURS } from './machines/mixer.js';
 
 // every machine's recipe (machines/*.js), for check.mjs and anything that wants to list the fleet
-export const RECIPES = [R_bulldozer, R_grader, R_wheelloader, R_skidsteer, R_backhoe, R_dumptruck, R_mixer, R_roller, R_watertruck, R_flatbed, R_logtruck, R_rockbreaker, R_snowplow];
+export const RECIPES = [R_bulldozer, R_grader, R_wheelloader, R_skidsteer, R_backhoe, R_dumptruck, R_mixer, R_roller, R_watertruck, R_flatbed, R_logtruck, R_rockbreaker, R_snowplow, R_pickup];
 
 export const NEW_MACHINES = [LogTruck, RockBreaker, Snowplow];
 
 // ======================================================================================================================
 //                                                    The fleet
 // ======================================================================================================================
-export const MACHINE_CLASSES = { Bulldozer, MotorGrader, WheelLoader, SkidSteer, Backhoe, DumpTruck, MixerTruck, RoadRoller, WaterTruck, FlatbedTruck, LogTruck, RockBreaker, Snowplow };
-// the machines that wake up in the sandbox (the excavator and the tower crane are made in main.js)
-export const SANDBOX_MACHINES = [Bulldozer, WheelLoader, Backhoe, SkidSteer, MotorGrader, DumpTruck, FlatbedTruck, MixerTruck, WaterTruck, RoadRoller];
+export const MACHINE_CLASSES = { Bulldozer, MotorGrader, WheelLoader, SkidSteer, Backhoe, DumpTruck, MixerTruck, RoadRoller, WaterTruck, FlatbedTruck, LogTruck, RockBreaker, Snowplow, PickupTruck };
+// the machines that wake up in the sandbox (the excavator and the tower crane are made in main.js); four dump trucks,
+// one for each bed colour (yellow, red, blue, green: DUMP_TRUCKS in dumptruck.js), each its own machine with its own
+// orders, teamwork and tool bar button. The Nature Preserve's yard gets the same four (preserve.js parks them all).
+// The site manager's pickup comes first: it drives the site and plans the work before the rest start (foreman.js).
+export const SANDBOX_MACHINES = [PickupTruck, Bulldozer, WheelLoader, Backhoe, SkidSteer, MotorGrader, ...DUMP_TRUCKS, FlatbedTruck, MixerTruck, WaterTruck, RoadRoller];
 // the Nature Preserve's three machines join the fleet in the preserve (?preserve=1); in the sandbox only with the
 // hidden test address index.html?newmachines=1
 const newMachinesWanted = () => typeof location !== 'undefined' && /[?&](newmachines|preserve)=1\b/.test(location.search || '');
@@ -119,7 +126,7 @@ function discsOverlap(a, ah, ax, az, b, bh, bx, bz, margin) {
   return false;
 }
 
-// One of each machine (of `kinds`), scattered round the sandbox well apart from each other and from `around` (the
+// One of each machine (of `kinds`; the four painted dump trucks are four kinds of their own here), scattered round the sandbox well apart from each other and from `around` (the
 // excavator), each facing its own random way. A fresh layout every time the game loads.
 export function createFleet({ sand, audio, particles, terrain, fleet = [], dotTexture, around = { x: 0, z: 0 }, kinds }) {
   if (!kinds) kinds = newMachinesWanted() ? [...SANDBOX_MACHINES, ...NEW_MACHINES] : SANDBOX_MACHINES;

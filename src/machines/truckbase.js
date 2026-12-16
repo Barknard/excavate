@@ -68,7 +68,8 @@ export class TruckBase extends Machine {
   }
   animateMore() {}
   // hauler API (dump truck and mixer)
-  canReceive() { return this.capacity > 0 && this.state === 'ready' && !this.parked && this.tilt < 0.02 && this.load < this.capacity - 1; }
+  // (incoming: sand already on its way as grains thrown at the bed, grains.js)
+  canReceive() { return this.capacity > 0 && this.state === 'ready' && !this.parked && this.tilt < 0.02 && this.load + (this.incoming || 0) < this.capacity - 1; }
   bedWorld() {
     this.root.updateMatrixWorld(true);
     return this._bed.set(...this.spec.bed).applyMatrix4(this.root.matrixWorld);
@@ -91,6 +92,7 @@ export class TruckBase extends Machine {
     for (const o of this.fleet) if (o.dockWith === this) { this.idle = 0; return; }
     if (this.fleet.foreman && this.fleet.foreman.holdTruck(this)) return;   // waiting in line for its turn (foreman.js)
     if (this.load >= this.fillAt()) {
+      if (this.incoming > 0.01) return;   // the last grains of a pour still in the air: they land in the bed first
       if (this.haulNext && this.job) this.haulNext();
       else if (this.dumpZone && this.dumpZone.length) {
         const z = this.dumpZone[this.dumpNext++ % this.dumpZone.length];

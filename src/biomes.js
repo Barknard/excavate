@@ -81,12 +81,17 @@ const VALLEY = 2.6;   // the water's valleys reach up this far above the water, 
 // The river (makeRiver): its spring at the mountain's foot pours SPRING_Q (in the sim's own measure: cells x depth a
 // paced second; the sim pours this into the window, see sim.js stepSprings) into a little pool, and the water finds its
 // own way down from there.
-export const SPRING_Q = 40;
+export const SPRING_Q = 50;   // (40 until Dec 15: Eddie asked for about 25% more flow)
 const SPRING = { r: 3.2, depth: 0.45, up: [1.3, 2.3] };   // the pool, and how high above the yard the spring may rise
 const RIVER_HW = [1.6, 2.3];  // the river's half width: narrow where it runs steep, wider where it is slow
 const RIVER_D = [0.18, 0.28];  // its depth in the middle: shallow where steep, deeper where slow
 const LEVEE = 4;              // beside the channel the banks stand at least a little above the river's water
 const ROUTE = 2;              // the coarse grid the water finds its way over (world units)
+// the river's bed and its spring's pool are cobbles on rock a little way down (the stream has long washed the fine stuff
+// out): the live water (sim.js) still cuts its banks and carves wherever it is let loose, but its own bed only this far
+// down, so the spring never digs itself a pit and the river never saws a canyon in an afternoon
+const BED_ARMOUR = 0.3;
+const BANK_GREEN = 6;         // the grass this far past the river's damp bank (and the lake's beach) is kept damp and lush
 const ERODE_K = 6, ERODE_T = 160, ERODE_DEP = 0.5;   // the erosion pass: rate, steps, share of the load dropped in hollows
 
 // The mountain range (heights above the yard). A broad snowfield (an oval, wider east to west) rises gently from the
@@ -721,9 +726,16 @@ export class World {
           break;
       }
     }
+    // the grass by the water drinks from it: a damp, lush green strip along the river's banks and round the lake (the
+    // least moisture it keeps, as on the beach, so it stays that way)
+    if (g === G.GRASS && !out.water) {
+      const near = Math.min(dr - hw - 1.4, lakeOut - 7) - rag;
+      if (near < BANK_GREEN) { wet = Math.max(wet, 0.5 * (1 - smooth(near / BANK_GREEN))); shore = Math.max(shore, Math.round(wet * 254)); }
+    }
     // a rock layer under the mountain and the canyon (rock holds any slope; loose ground on top slumps as usual)
     const wr = Math.max(w[B.MOUNTAIN], w[B.CANYON]);
     out.rock = depth === 0 ? h : Math.max(0, h - lerp(8, depth, smooth(wr * 1.8)));
+    if (shore === 254 && g === G.GRAVEL) out.rock = Math.max(out.rock, h - BED_ARMOUR);   // the river's cobble bed (BED_ARMOUR)
     out.g = g; out.u = u; out.wet = wet; out.shore = shore; out.pack = pack;
     return out;
   }

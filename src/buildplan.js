@@ -192,6 +192,19 @@ function stripes() {
   return STRIPES;
 }
 
+// how high a ghost vertex sits: just over the highest sand (or water) around it, not only the sand right under it.
+// The ghost's vertices are a work-area cell apart (CELL, 4 sand cells), so a ridge or the top of a hump between two
+// of them used to poke up through the see-through overlay (it looked hidden under the hill, or flickered where the
+// two met). The sand is a bilinear grid, so its highest point near a vertex is at one of the sand cells around it:
+// the 4 x 4 nearest ones cover the vertex's own share of the overlay, half a work-area cell each way.
+const LIFT = 0.08, NEAR = [-1.5, -0.5, 0.5, 1.5];   // in sand cells from the vertex
+function topAt(sand, x, z) {
+  const d = sand.dx || 0.125;
+  let h = -Infinity;
+  for (const a of NEAR) for (const b of NEAR) { const s = sand.surfaceAt(x + a * d, z + b * d); if (s > h) h = s; }
+  return h + LIFT;
+}
+
 export class Ghost {
   // parts: the job's parts in order, each { kind, def, pos (Int32Array over the grid: index + 1 of a cell in the part),
   //   done (Uint8Array per cell of the part), state ('wait' | 'run' | 'done' | 'skip') }
@@ -215,7 +228,7 @@ export class Ghost {
     this.cell = new Int32Array(NV);
     for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
       const v = j * W + i, x = (i0 + i + 0.5) * CELL - gx, z = (j0 + j + 0.5) * CELL - gz;
-      pos[v * 3] = x; pos[v * 3 + 2] = z; pos[v * 3 + 1] = plan.sand.surfaceAt(x, z) + 0.06;
+      pos[v * 3] = x; pos[v * 3 + 2] = z; pos[v * 3 + 1] = topAt(plan.sand, x, z);
       uv[v * 2] = (x + z) * 0.25; uv[v * 2 + 1] = (z - x) * 0.25;
       this.cell[v] = (j0 + j) * RN + (i0 + i);
     }
@@ -244,7 +257,7 @@ export class Ghost {
     if (this.empty) return;
     this.mesh.position.set(ox, 0, oz);
     const pos = this.mesh.geometry.attributes.position, a = pos.array;
-    for (let v = 0; v < this.NV; v++) a[v * 3 + 1] = sand.surfaceAt(a[v * 3] + ox, a[v * 3 + 2] + oz) + 0.06;
+    for (let v = 0; v < this.NV; v++) a[v * 3 + 1] = topAt(sand, a[v * 3] + ox, a[v * 3 + 2] + oz);
     pos.needsUpdate = true;
   }
 
@@ -304,7 +317,7 @@ export class Ghost {
       const ox = this.mesh.position.x, oz = this.mesh.position.z;
       for (let r = 0; r < rows; r++) {
         const j = this.row % this.H;
-        for (let i = 0; i < W; i++) { const v = j * W + i; a[v * 3 + 1] = sand.surfaceAt(a[v * 3] + ox, a[v * 3 + 2] + oz) + 0.06; }
+        for (let i = 0; i < W; i++) { const v = j * W + i; a[v * 3 + 1] = topAt(sand, a[v * 3] + ox, a[v * 3 + 2] + oz); }
         this.row++;
       }
       if (this.row > this.H * 1000) this.row = this.H;

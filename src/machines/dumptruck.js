@@ -1,26 +1,35 @@
 import * as THREE from 'three';
 import * as FD from '../fleetdetail.js';
 import { DIGGERS, recruit, greet, helpOrder, letGo, areasOf, sourceSpot, haulAwaySpots } from '../team.js';
-import { dropFor, sandSpots } from '../teamup.js';
+import { dropFor, sandSpots, showAuto, pileAxes, setUnloadSpot, unloadSpotOf } from '../teamup.js';
 import { TRUCK_COMMON, TruckBase, truckChassis, truckWheels } from './truckbase.js';
 import { BL, CB, CH, DK, RD, Ram, ST, TAU, Y, box, clamp, ease, lampMarker, loadLook, marker, mats, pin, HEFT } from './kit.js';
-import { LIM, _w } from './machine.js';
+import { _w } from './machine.js';
+import { partLocal } from '../grains.js';
+
+// still free and waiting beside (or driving over to) the digger it picked
+const waiting = (t) => !t.parked && !t.job && !t.target && !t.orders.length && (t.state === 'ready' || t.state === 'driving');
 
 // ------------------------------------------------------------------ dump truck
+// bedColor: the tipper body's paint; look: its own model template (template() in kit.js keeps one per look); tray: its
+// picture on the tool bar (tbicons.js), so four trucks are four different buttons
 const DUMP = {
-  ...TRUCK_COMMON, kind: 'dumptruck', label: 'Dump Truck', action: 'haul', speed: 2.1, capacity: 140, helps: true,
+  ...TRUCK_COMMON, kind: 'dumptruck', label: 'Red Dump Truck', action: 'haul', speed: 2.1, capacity: 140, helps: true,
   voice: { pitch: 0.72, gain: 0.5, kind: 'big' },
   bed: [0, 1.62, -0.75], PIV: [0, 0.95, -2.05],
+  bedColor: RD, look: 'dumptruck', tray: 'dumptruck-red',
 };
 export class DumpTruck extends TruckBase {
   static SPEC = DUMP;
-  constructor(o) { super(o, DUMP); }
+  // each painted truck below passes its own spec (new.target: the class being made)
+  constructor(o) { super(o, new.target.SPEC || DUMP); this.tray = this.spec.tray; }
   onStop() {
     const t0 = this.tilt;
     if (t0 > 0.01) this.steps.push({ k: 'anim', dur: 1.2, fn(k) { this.tilt = t0 * (1 - ease(k)); return 0.5; } });
   }
 
-  static buildTemplate() {
+  static buildTemplate(spec = DUMP) {
+    const BC = spec.bedColor ?? RD;   // the bed's paint (its ribs, rails and hinges stay dark)
     const root = new THREE.Group();
     const b = new CB();
     const c = truckChassis(b, Y);
@@ -37,15 +46,15 @@ export class DumpTruck extends TruckBase {
     bed.position.set(...DUMP.PIV);
     const d = new CB();
     const BL = 2.6, BW = 1.95, BH2 = 0.62;
-    d.add(box(BW, 0.08, BL), RD, 0, 0.04, BL / 2);
+    d.add(box(BW, 0.08, BL), BC, 0, 0.04, BL / 2);
     for (const sx of [-1, 1]) {
-      d.add(box(0.06, BH2, BL), RD, sx * (BW / 2 - 0.03), BH2 / 2 + 0.04, BL / 2);
+      d.add(box(0.06, BH2, BL), BC, sx * (BW / 2 - 0.03), BH2 / 2 + 0.04, BL / 2);
       d.add(box(0.1, 0.08, BL + 0.05), DK, sx * (BW / 2 - 0.03), BH2 + 0.06, BL / 2);
       for (const z of [0.35, 0.95, 1.55, 2.15]) d.add(box(0.05, BH2, 0.08), DK, sx * (BW / 2 + 0.02), BH2 / 2 + 0.04, z);
       d.add(box(0.12, 0.1, BL), DK, sx * 0.42, -0.04, BL / 2);
     }
-    d.add(box(BW, 1.04, 0.08), RD, 0, 0.52, BL);                                    // front wall
-    d.add(box(BW, 0.06, 0.6), RD, 0, 1.04, BL + 0.28);                              // cab guard
+    d.add(box(BW, 1.04, 0.08), BC, 0, 0.52, BL);                                    // front wall
+    d.add(box(BW, 0.06, 0.6), BC, 0, 1.04, BL + 0.28);                              // cab guard
     for (const x of [-0.6, 0, 0.6]) d.add(box(0.06, 0.06, 0.6), DK, x, 1.0, BL + 0.28, 0, 0, 0, false);
     d.add(box(BW + 0.06, 0.08, 0.08), DK, 0, 1.06, BL + 0.58);
     FD.dumpBed(d, BL, BW, BH2);
@@ -53,7 +62,7 @@ export class DumpTruck extends TruckBase {
     const gate = new THREE.Group(); gate.name = 'gate';
     gate.position.set(0, BH2 + 0.04, -0.02);
     const g = new CB();
-    g.add(box(BW - 0.08, BH2, 0.06), RD, 0, -BH2 / 2, 0);
+    g.add(box(BW - 0.08, BH2, 0.06), BC, 0, -BH2 / 2, 0);
     g.add(box(BW - 0.08, 0.06, 0.08), DK, 0, -BH2 + 0.03, -0.02);
     for (const sx of [-1, 1]) g.add(pin(0.04, 0.14), ST, sx * (BW / 2 - 0.1), 0, 0);
     FD.dumpGate(g, BW, BH2);
@@ -78,14 +87,31 @@ export class DumpTruck extends TruckBase {
     this.bring([{ x, z, cells: null }], 1);
     return true;
   }
-  // a painted area is where the loads go: one load for each part of it (up to three); the paint fades as each lands
+  // a painted area is where the loads go: one load for each part of it (up to three; built up higher with the mouse
+  // wheel, input.js: that many times more, up to eight); the paint fades as each lands
   planArea(reg) {
     if (this.job && this.job.kind === 'away') this.endJob();
     const zone = reg.cover(2.2, 6, 1.5);
     reg.assign(zone);
-    this.bring(zone, clamp(zone.length, 1, 3), true);
+    const lift = this.planStroke && this.planStroke.lift > 1 ? Math.round(this.planStroke.lift) : 1;
+    this.bring(zone, Math.min(8, clamp(zone.length, 1, 3) * lift), true);
     return [];
   }
+  // Where its loads go (the only order a dump truck takes from the child: a dump zone). Carrying a digger's sand: that
+  // task's unload spot (teamup.js, shared by the digger and its trucks). Otherwise this truck's own loads: the next one
+  // goes there (one it carries now, or one a friend fills for it, as a painted dump zone). x null: the child's spot
+  // of the task is taken away.
+  setUnloadSpot(x, z, opt) {
+    const j = this.job;
+    if ((j && j.kind === 'away' && j.mate) || x === null || x === undefined) return setUnloadSpot(this, x, z, opt);
+    if (this.parked) return null;
+    const [cx, cz] = this.clampXZ(x, z, 0.5), p = this.root.position;
+    const S = sandSpots(pileAxes(cx, cz, p.x, p.z, this.heading), this.sand);
+    if (j && j.kind === 'bring' && !j.build) { this.dumpZone = S; this.dumpNext = 0; }
+    else if (!j) this.bring(S, 1);
+    return unloadSpotOf(this);
+  }
+  get unloadSpot() { return unloadSpotOf(this); }
   bring(spots, loads, isArea = false) {
     let j = this.job;
     if (!j) { j = this.job = { kind: 'bring', left: 0, mate: null, src: null, tryT: 0, lonely: 0 }; this.dumpZone = []; this.dumpNext = 0; }
@@ -126,7 +152,16 @@ export class DumpTruck extends TruckBase {
   // called by a digger that has a painted area and nobody to carry its sand
   haulAway(dig) {
     if (this.job || this.parked || !dig.area) return false;
-    const F = dropFor(dig, this);   // the team's unload flag (teamup.js), if the child planted one
+    // the task's unload spot (teamup.js): the child's flag, or the spot the team picked before; else a spot picked
+    // now, kept on the digger (and shown as its flag) for every load of the task from now on
+    let F = dropFor(dig, this);
+    if (!F) {
+      const S = haulAwaySpots(this.sand, this.fleet, dig.area);
+      if (!S.length) return false;
+      const I = dig.area.info();
+      showAuto(dig, pileAxes(S[0].x, S[0].z, I.cx, I.cz));
+      F = dropFor(dig);
+    }
     const zone = F ? sandSpots(F, this.sand) : haulAwaySpots(this.sand, this.fleet, dig.area);
     if (!zone.length) return false;
     this.job = { kind: 'away', mate: dig, left: Infinity, src: null };
@@ -144,6 +179,16 @@ export class DumpTruck extends TruckBase {
     if (!this.hauling()) this.dumpZone = null;
   }
   cancelOrders() { this.endJob(); super.cancelOrders(); }
+  // An idle, empty truck goes and waits beside a working digger (truckbase.js readyTick). With four trucks only one
+  // waits beside each digger: a digger another truck already waits for (or is on its way to) is left to that truck.
+  // A truck on a team job always goes to its own friend.
+  findDigger() {
+    const dig = super.findDigger();
+    const mine = dig && this.job && this.job.mate === dig;
+    if (dig && !mine && this.fleet.some((t) => t !== this && t.waitsFor === dig && t.kind === 'dumptruck' && waiting(t))) { this.waitsFor = null; return null; }
+    this.waitsFor = dig;
+    return dig;
+  }
   update(dt, time) { if (this.job) this.teamTick(Math.min(dt, 0.05)); return super.update(dt, time); }
   // a few times a second: keep the friend busy, call one if there is none, and end the job when it is done
   teamTick(dt) {
@@ -232,7 +277,12 @@ export class DumpTruck extends TruckBase {
     this.bedRam.set(this._a, this._b);
     const f = this.load / this.capacity;
     this.loadMesh.visible = f > 0.004;
-    if (this.loadMesh.visible) { this.loadMesh.scale.set(0.9, 0.08 + 0.75 * Math.pow(f, 0.8), 1.25 * (0.55 + 0.45 * Math.min(1, f * 2))); this.loadMesh.material = loadLook(this.loadMat); }
+    // the heap in the bed: a low mound where the first grains land, spreading to the walls and rising as more come
+    if (this.loadMesh.visible) {
+      const sp = Math.min(1, Math.sqrt(f * 2.2));
+      this.loadMesh.scale.set(0.3 + 0.6 * sp, 0.05 + 0.78 * Math.pow(f, 0.8), 1.25 * (0.3 + 0.7 * sp));
+      this.loadMesh.material = loadLook(this.loadMat);
+    }
   }
   // the heap in the bed stays roughly level as the truck tips over bumps, and wobbles a moment after a jolt
   sloshLoad(dt) {
@@ -245,30 +295,63 @@ export class DumpTruck extends TruckBase {
     this.loadMesh.rotation.x = sl.x; this.loadMesh.rotation.z = sl.z;
   }
 
+  // Tipping: the bed rises, the load slides out over the tailgate as a stream of real grains for as long as it takes
+  // (the bed stays up until it is empty, a few seconds), and the bed comes down. The heap behind the truck is built by
+  // the grains themselves, each laying its sand where it lands (grains.js), so it grows as the stream runs.
   plan(o) {
     return [
       ...this.approachRear(o, 2.75),
       { k: 'anim', dur: 2.4, fn(k, dt) { this.tilt = ease(k) * 0.95; this.pour(dt); this.work = 0.8; return 0.85; } },
-      { k: 'anim', dur: 1.6, fn(k, dt) { this.pour(dt, 1.6); this.work = 0.6; return 0.7; } },
-      { k: 'anim', dur: 2.0, fn(k, dt, s) { if (!s.flushed) { s.flushed = true; this.pour(0, 1, true); } this.tilt = (1 - ease(k)) * 0.95; this.work = 0.6; return 0.6; } },
+      { k: 'anim', dur: 8, fn(k, dt, s) { this.pour(dt); if (s.t > 1.2 && this.load <= 0) s.t = s.dur; this.work = 0.6; return 0.7; } },
+      { k: 'anim', dur: 2.0, fn(k, dt) { this.tilt = (1 - ease(k)) * 0.95; this.pour(dt, k > 0.4 ? 4 : 1.5); this.work = 0.6; return 0.6; } },
       this.straight(1.8),
     ];
   }
-  // sand slides out of the tipped bed behind the truck
-  pour(dt, boost = 1, all = false) {
-    if (this.load <= 0 || (this.tilt < 0.3 && !all)) return;
-    const out = all ? this.load : Math.min(this.load, this.capacity * dt / 3.2 * boost * clamp((this.tilt - 0.3) / 0.5, 0.2, 1.4));
-    const P = this.local(0, -2.45 - this.tilt * 0.5);
-    this.sand.addMound(clamp(P.x, -LIM - 1, LIM + 1), clamp(P.z, -LIM - 1, LIM + 1), 0.75, out, this.loadMoist, this.loadMat);
-    this.load = Math.max(0, this.load - out);
-    const T = this.local((Math.random() - 0.5) * 1.4, -2.15);
-    _w.set(T.x, this.root.position.y + 0.95, T.z);
-    this.particles.pour(_w, this.ground(P.x, P.z), 5, this.loadMoist, this.loadMat);
-    if (this.loadMat !== 2 && Math.random() < dt * 8) { _w.set(P.x, this.ground(P.x, P.z) + 0.1, P.z); this.particles.dust(_w, 1); }
+  // sand slides out of the tipped bed behind the truck: grains of it, thrown from the tailgate (the bed's hinge end,
+  // across its width), faster the steeper the bed. boost: a quicker run (the last of it as the bed comes down).
+  pour(dt, boost = 1) {
+    if (this.load <= 0 || this.tilt < 0.3 && boost < 2) return;
+    const want = this.capacity * dt / 3.6 * boost * clamp((this.tilt - 0.25) / 0.5, 0.25, 1.3);
+    const G = this.particles.grains, h = this.heading, fx = Math.sin(h), fz = Math.cos(h);
+    const lx = (Math.random() - 0.5) * 1.5, ly = 1.02 + Math.random() * 0.3 * Math.min(1, this.load / (this.capacity * 0.4));
+    const T = this.local(lx, -2.12), sp = 0.7 + 0.9 * clamp(this.tilt, 0, 1);
+    const out = G.pourLoad(this, want, T.x, this.root.position.y + ly, T.z, -fx * sp, -0.3, -fz * sp, 0.22, null);
+    if (!out) return;
+    const P = this.local(0, -2.7 - this.tilt * 0.3);
+    _w.set(T.x, this.root.position.y + ly, T.z);
+    if (Math.random() < 0.5) this.particles.fines(_w, 1, this.loadMoist, this.loadMat);
+    if (this.loadMat !== 2 && this.loadMoist < 0.5 && Math.random() < dt * 6) { _w.set(P.x, this.ground(P.x, P.z) + 0.1, P.z); this.particles.dust(_w, 1); }
   }
+  // Grains thrown at the bed (a digger's pour, grains.js): caught where they reach the heap in the bed (or the floor),
+  // and their sand goes into the load, so the heap grows grain by grain. Not while the bed is up.
+  catchGrain(x, y, z, frame) {
+    if (this.tilt > 0.05 || this.parked) return false;
+    const v = partLocal(this, this.bed, x, y, z, frame);
+    if (v.x < -0.92 || v.x > 0.92 || v.z < 0.06 || v.z > 2.54 || v.y > 1.2) return false;
+    const S = this.loadMesh.scale, on = this.loadMesh.visible;
+    const ex = on ? v.x / S.x : 9, ez = on ? (v.z - 1.3) / S.z : 9, q = 1 - ex * ex - ez * ez;
+    return v.y < 0.1 + (q > 0 ? S.y * Math.sqrt(q) : 0);
+  }
+  takeGrain(vol, moist, mat) { return this.receive(vol, moist, mat >= 0 ? mat : this.loadMat); }
   dropLoad() { /* the load stays in the bed */ }
   animateMore(dt) { this.applyBed(); this.sloshLoad(Math.min(dt, 0.05)); }
 }
+
+// ------------------------------------------------------------------ four of them, each a different bed
+// (Eddie: "give me four dump trucks total. each a different color bed"). The same truck in every way (orders, teamwork,
+// loads, the foreman's crews: they are all kind 'dumptruck'), only the bed's paint, the tool bar picture and the
+// tooltip differ. Red is the original DumpTruck; the cab stays the usual yellow on all four.
+function painted(name, color) {
+  const Name = name[0].toUpperCase() + name.slice(1);
+  const spec = { ...DUMP, label: Name + ' Dump Truck', bedColor: color, look: 'dumptruck-' + name, tray: 'dumptruck-' + name };
+  const C = class extends DumpTruck { static SPEC = spec; };
+  Object.defineProperty(C, 'name', { value: Name + 'DumpTruck' });
+  return C;
+}
+export const YellowDumpTruck = painted('yellow', 0xf7c823);
+export const BlueDumpTruck = painted('blue', BL);
+export const GreenDumpTruck = painted('green', 0x3f9c4e);
+export const DUMP_TRUCKS = [YellowDumpTruck, DumpTruck, BlueDumpTruck, GreenDumpTruck];
 
 // ------------------------------------------------------------------ recipe
 // What this machine is, in one place: its spec (size, speed, how much it holds), its weight and springs (HEFT), and

@@ -4,11 +4,22 @@
 // use is lit, and a machine with only one natural job (bulldozer, grader, roller, water truck, crane) shows
 // none: its STOP stands alone. The cement mixer's ring is what it pours (pourpick.js): cement, sand, soil, gravel,
 // clay, rock or water; the lit one is what its next painted patch pours.
-//   Dig  : take sand away here (the machine's own dig; a dump truck calls a free digger over and carries the sand off)
-//   Fill : bring sand and drop it here (a loader or skid steer scoops it from high ground nearby; a dump truck brings a
-//          load, filled by a digger it calls over: what its tap always did)
-//   Dump : tip what the dump truck carries right here (nobody is called to fill it)
+//   Dig  : take sand away here (the machine's own dig)
+//   Fill : bring sand and drop it here (a loader or skid steer scoops it from high ground nearby)
 //   Load : dig here and put the sand in a truck (a free empty dump truck is called over to carry it away)
+//   Drop spot: where this task's loads go (a flag, teamup.js setUnloadSpot). Optional: a dig with none gets a spot the
+//          team picks itself, kept for every load until the child plants one.
+//   Team (the task wizard): a picture-only helper for setting up a team job in a few taps, made for a grown-up with a
+//          little one on the lap. A strip of big pictures across the top of the screen, one step at a time, little dots
+//          showing how far along it is: (1) the job (the machine's own job pictures), (2) the helpers (the machines
+//          that can help it, each as its own tray picture, plus a magic wand: the team picks its own; tap again to
+//          send one away; a right click or long press on a machine in the world works too), (3) the dig area (a
+//          paint-stroke picture: paint the patch as usual), (4) the unload spot (the flag: tap the ground; or the green
+//          tick for "the team picks"). Each step shows its result in the world at once (the team rings, the flag, the
+//          radio call), the green arrow moves on, and the cross closes it. teamup.js assist / autoTeam do the pairing.
+// A dump truck takes only one order from the child, a dump zone, so it shows no ring: a patch painted for it is
+// where its loads go (the unload spot of the digger it carries for, if it is carrying one's sand; else its own loads,
+// the one it carries or one a digger it calls over fills for it).
 // The buttons are plain DOM over the game, moved only when the machine moves on screen, so an idle site stays idle.
 // The job logic (tapJob, areaJob) only uses the shared Machine API and team.js, so it can be tested without a page.
 import * as THREE from 'three';
@@ -17,28 +28,29 @@ import { Region, PAINT_R } from './region.js';
 import { DIGGERS, recruit, letGo, sourceSpot, areasOf } from './team.js';
 import { machineCursorId } from './cursors.js';
 import { POUR_JOBS, POUR_SLOT, POUR_LABEL, POUR_TIP, POUR_COLORS, POUR_PICS } from './pourpick.js';
-import { setDrop, sandSpots } from './teamup.js';   // Drop spot: the team's unload flag (teamup.js)
+import { setDrop, sandSpots, assist, unassist, autoTeam, partnersFor, SUITS } from './teamup.js';   // Drop spot: the team's unload flag; Team: the wizard's pairings (teamup.js)
+import { TRAY } from './tbicons.js';
 
 // the jobs each kind of machine shows, its natural job first (that one is lit until another is picked)
 const JOBS = {
-  excavator: ['dig', 'load', 'drop'],   // Drop spot (a flag): where this digger's trucks tip their loads
-  backhoe: ['dig', 'load', 'drop'],
-  loader: ['dig', 'fill', 'load'],
-  skidsteer: ['dig', 'fill', 'load'],
-  dumptruck: ['fill', 'dump', 'dig', 'drop'],
+  excavator: ['dig', 'load', 'drop', 'team'],   // Drop spot (a flag): where this digger's trucks tip their loads
+  backhoe: ['dig', 'load', 'drop', 'team'],     // Team: the task wizard (never a job of its own: it opens the wizard)
+  loader: ['dig', 'fill', 'load', 'drop', 'team'],   // Drop spot: where its painted dig's bucketfuls are tipped
+  skidsteer: ['dig', 'fill', 'load', 'drop', 'team'],
+  dumptruck: ['dump'],                       // only ever a dump zone: where its loads go (no ring)
   logtruck: ['load', 'drop'],   // Load: fetch the logs and sticks here onto the bunk; Drop spot: where its loads go
   mixer: POUR_JOBS,             // what it pours (cement, the drum's own mix, first)
-  feller: ['fell', 'stack', 'drop'],   // Cut: fell the trees here and stack the logs; Stack: only gather the logs lying here
+  feller: ['fell', 'stack', 'drop', 'team'],   // Cut: fell the trees here and stack the logs; Stack: only gather the logs lying here
 };
 export function jobsFor(m) { return (m && JOBS[m.kind]) || []; }
 
 // where each job sits round the machine (degrees on screen, -90 is straight up where the STOP is), so a job keeps
 // its place from machine to machine
-const SLOT = { dig: -150, fill: -30, load: 165, dump: 15, fell: -150, stack: 165, drop: 60, ...POUR_SLOT };
-const LABEL = { dig: 'Dig', fill: 'Fill', dump: 'Dump', load: 'Load', fell: 'Cut', stack: 'Stack', drop: '', ...POUR_LABEL };   // drop: picture only
+const SLOT = { dig: -150, fill: -30, load: 165, dump: 15, fell: -150, stack: 165, drop: 60, team: 115, ...POUR_SLOT };
+const LABEL = { dig: 'Dig', fill: 'Fill', dump: 'Dump', load: 'Load', fell: 'Cut', stack: 'Stack', drop: '', team: '', ...POUR_LABEL };   // drop, team: picture only
 const TIP = { dig: 'Dig: take sand away here', fill: 'Fill: bring sand here', dump: 'Dump: tip the load here', load: 'Load: put the sand in a truck',
   fell: 'Cut: fell the trees here and stack the logs', stack: 'Stack: gather the logs lying here',
-  drop: 'Drop spot: tap where this team unloads (tap the flag again to take it away)', ...POUR_TIP };
+  drop: 'Drop spot: tap where this task unloads (tap the flag again to take it away)', team: 'Team: set up a job with helpers, step by step', ...POUR_TIP };
 const MAX_TAPS = 8;
 const FILL_TRIPS = { loader: 2, skidsteer: 3 };
 
@@ -69,6 +81,12 @@ export function areaJob(m, job, reg, ctx) {
     if (P && m.area !== reg) P.forget(reg);
     return true;
   }
+  if (m.kind === 'dumptruck' && m.job && m.job.kind === 'away' && m.setUnloadSpot) {
+    // carrying a digger's sand: the patch is that task's unload spot from now on (the flag shows it, not the paint)
+    const I = reg.info();
+    if (P) P.drop(reg);
+    return !!m.setUnloadSpot(I.cx, I.cz);
+  }
   if (!jobs.length || !jobs.includes(job) || job === jobs[0] || job === 'load' || m.setPour) {
     if (!m.workArea(reg)) return false;
     if (P && m.area !== reg) P.forget(reg);   // joined an area it is already working: that one shows it
@@ -78,19 +96,32 @@ export function areaJob(m, job, reg, ctx) {
   if (job === 'dump') {
     const I = reg.info();
     if (P) P.drop(reg);
+    // built up higher (the mouse wheel, input.js): this load and more after it, filled by a digger it calls over
+    const lift = liftOf(reg);
+    if (lift > 1 && m.bring && !m.parked) {
+      if (m.job && m.endJob) m.endJob();
+      const [x, z] = m.clampXZ(I.cx, I.cz, 0.5);
+      m.bring([{ x, z, cells: null }], lift);
+      return true;
+    }
     return dumpHere(m, I.cx, I.cz);
   }
   if (job === 'fill') {
-    // one bucketful for each part of the patch; the patch stays painted (as this machine's area) until each is tipped
+    // one bucketful for each part of the patch (more, built up higher: the mouse wheel, input.js); the patch stays
+    // painted (as this machine's area) until each is tipped
     const own = !m.area || m.area.finished;
     const drops = reg.cover(m.kind === 'skidsteer' ? 1.4 : 2.0, 6, 1.5);
     if (own) reg.assign(drops);
-    const ok = fillHere(m, drops, ctx, own ? reg : null, 1);
+    const ok = fillHere(m, drops, ctx, own ? reg : null, liftOf(reg));
     if (P && (!ok || !own)) P.drop(reg);
     return ok;
   }
   return false;
 }
+
+// how many times the usual a painted patch brings: 1, or more when it was built up higher with the mouse wheel
+// (input.js puts it on the stroke as lift)
+export function liftOf(reg) { const L = reg && reg.stroke && reg.stroke.lift; return L > 1 ? Math.min(8, Math.round(L)) : 1; }
 
 // Drop spot (teamup.js): plant this machine's unload flag here (a tap on its own flag takes it away). The team's
 // loads go there from now on: the feller's and its log truck's logs (feller.js dropSpot), a digger's trucks' sand
@@ -237,8 +268,31 @@ PICS.stack = wrap(`<rect x="3" y="55" width="58" height="7" rx="3.5" fill="#9fd0
     <path d="M10 51 L40 51 M18 37 L48 37 M26 51 L56 51" stroke-width="13"/><path d="M10 51 L40 51 M18 37 L48 37 M26 51 L56 51" stroke="#a8743f" stroke-width="9"/>
     <circle cx="40" cy="51" r="7" fill="#e7c28a"/><circle cx="48" cy="37" r="7" fill="#e7c28a"/><circle cx="56" cy="51" r="7" fill="#e7c28a"/>
     <circle cx="40" cy="51" r="2.5" fill="none" stroke-width="1.4"/><circle cx="48" cy="37" r="2.5" fill="none" stroke-width="1.4"/><circle cx="56" cy="51" r="2.5" fill="none" stroke-width="1.4"/>`);
+// two little machines side by side, a dotted line between them and a heart over it: "work together"
+PICS.team = wrap(`<rect x="2" y="56" width="60" height="6" rx="3" fill="${SAND}"/>
+    <rect x="4" y="40" width="20" height="9" rx="2" fill="#f6b616"/><rect x="8" y="31" width="10" height="10" rx="2" fill="#f6b616"/><path d="M10 33 L16 33 L16 38 L10 38 Z" fill="#a8dcf7"/>
+    <path d="M18 35 L27 25 L31 33" fill="none" stroke-width="5"/><path d="M18 35 L27 25 L31 33" fill="none" stroke="#f6b616" stroke-width="2.4"/>
+    <path d="M28 32 L35 33 L33 39 L28 38 Z" fill="#f6b616"/>
+    <circle cx="9" cy="52" r="4.5" fill="#34383e"/><circle cx="19" cy="52" r="4.5" fill="#34383e"/>
+    <path d="M38 37 L54 37 L54 48 L38 48 Z" fill="#d7262b"/><path d="M54 40 L60 40 L61 48 L54 48 Z" fill="#f6b616"/>
+    <circle cx="42" cy="52" r="4.5" fill="#34383e"/><circle cx="56" cy="52" r="4.5" fill="#34383e"/>
+    <path d="M14 22 Q32 2 50 22" fill="none" stroke="#f28c28" stroke-width="3" stroke-dasharray="1 6"/>
+    <path d="M32 24 C24 17 24 9 30 10 Q32 11 32 13 Q32 11 34 10 C40 9 40 17 32 24 Z" fill="#e0559b" stroke-width="1.8"/>`);
 const COLORS = { dig: ['#ffc78a', '#d9822a'], fill: ['#b8e59a', '#5ea53f'], dump: ['#ffb3a6', '#d65a4a'], load: ['#aedcf8', '#3f8fc4'],
-  fell: ['#b8e59a', '#5ea53f'], stack: ['#f3d3a5', '#b9803f'], drop: ['#dcc8f7', '#8e5cc8'], ...POUR_COLORS };
+  fell: ['#b8e59a', '#5ea53f'], stack: ['#f3d3a5', '#b9803f'], drop: ['#dcc8f7', '#8e5cc8'], team: ['#ffd1e6', '#c94683'], ...POUR_COLORS };
+// the wizard's own pictures: the magic wand (the team picks its own helpers), on to the next step, done, close,
+// and the paint stroke (now paint the patch)
+const WIZ_PICS = {
+  auto: wrap(`<path d="M12 54 L40 26" stroke-width="8"/><path d="M12 54 L40 26" stroke="#8e5cc8" stroke-width="4.4"/><path d="M35 31 L40 26" stroke="#fff" stroke-width="4.4"/>
+    <path d="M46 6 L48.5 13 L56 13 L50 17.5 L52.5 25 L46 20.5 L39.5 25 L42 17.5 L36 13 L43.5 13 Z" fill="#ffd84d"/>
+    <circle cx="20" cy="18" r="3" fill="#ffd84d"/><circle cx="56" cy="36" r="2.6" fill="#ffd84d"/><circle cx="28" cy="8" r="2" fill="#ffd84d"/>`),
+  next: wrap(`<circle cx="32" cy="32" r="27" fill="#5ea53f"/><path d="M17 32 L44 32 M34 21 L46 32 L34 43" fill="none" stroke="#fff" stroke-width="7"/>`),
+  done: wrap(`<circle cx="32" cy="32" r="27" fill="#5ea53f"/><path d="M18 33 L28 43 L47 22" fill="none" stroke="#fff" stroke-width="7"/>`),
+  close: wrap(`<circle cx="32" cy="32" r="22" fill="#d8d2c8"/><path d="M23 23 L41 41 M41 23 L23 41" fill="none" stroke="#6b6157" stroke-width="5"/>`),
+  paint: wrap(`<rect x="3" y="44" width="58" height="17" rx="6" fill="${SAND}"/>
+    <path d="M8 52 Q20 42 32 50 Q44 58 56 46" fill="none" stroke="#f28c28" stroke-width="9"/>
+    <path d="M40 30 L52 6 Q55 2 58 6 L48 32 Z" fill="#fff3d6"/><path d="M40 30 L48 32 L44 40 Z" fill="#f28c28"/>`),
+};
 Object.assign(PICS, POUR_PICS);
 
 const CSS = `
@@ -260,6 +314,29 @@ const CSS = `
   .job-ring button img{width:40px;height:40px}
   .job-ring button span{font-size:10px;line-height:13px;bottom:-15px;padding:0 6px}
   .job-ring button.on{outline-width:3px}
+}
+/* the task wizard: one strip of big pictures at the top, one step at a time, dots underneath for how far along */
+.task-wiz{position:fixed;left:50%;top:12px;transform:translateX(-50%);z-index:12;display:flex;align-items:center;gap:12px;padding:10px 14px 20px;
+  border-radius:44px;background:#fff8ec;border:3.5px solid #2a2118;box-shadow:0 5px 0 #d9c7a6,0 5px 0 2.5px #2a2118;touch-action:none;-webkit-user-select:none;user-select:none}
+.task-wiz[hidden]{display:none}
+.task-wiz button{all:unset;position:relative;width:64px;height:64px;box-sizing:border-box;border-radius:50%;border:3.5px solid #2a2118;background:var(--c,#fff);
+  box-shadow:0 5px 0 var(--d,#c9b48f),0 5px 0 2.5px #2a2118;cursor:pointer;display:flex;align-items:center;justify-content:center;touch-action:none;
+  -webkit-tap-highlight-color:transparent;flex:none}
+.task-wiz button[hidden]{display:none}
+.task-wiz button img{width:48px;height:48px;pointer-events:none;transition:transform .12s}
+.task-wiz button.plain{border:none;box-shadow:none;background:none}
+.task-wiz button.on{--c:#ffd84d !important;--d:#d48a06 !important;outline:4px solid #fff;outline-offset:2px}
+.task-wiz .hint img{animation:wizHint 2s ease-in-out infinite}
+.task-wiz button:active img{transform:scale(.86)}
+.task-wiz .sep{width:3px;height:44px;border-radius:2px;background:#e3d3b6;flex:none}
+.task-wiz .dots{position:absolute;left:50%;bottom:6px;transform:translateX(-50%);display:flex;gap:7px}
+.task-wiz .dots i{width:9px;height:9px;border-radius:50%;background:#e3d3b6;border:2px solid #2a2118;box-sizing:border-box}
+.task-wiz .dots i.on{background:#f28c28}
+@keyframes wizHint{0%,100%{transform:scale(1)}50%{transform:scale(1.1)}}
+@media (max-height:540px), (max-width:560px){
+  .task-wiz{gap:7px;padding:7px 10px 17px;top:8px}
+  .task-wiz button{width:52px;height:52px;border-width:3px}
+  .task-wiz button img{width:40px;height:40px}
 }
 `;
 
@@ -299,6 +376,125 @@ function push(p, x, y, d, q = null) {
   if (q) { q.x -= vx * k; q.y -= vy * k; }
 }
 
+// ------------------------------------------------------------------ the task wizard (Team, see the top)
+// One strip of pictures at the top of the screen for the machine whose Team button was pressed. Its steps:
+//   job  : the machine's own work jobs (the drop flag and Team left out); a tap picks it and moves on
+//   team : the machines that can help (up to WIZ_MAX, the kinds that suit the job first, then the nearest), each lit
+//          while it is teamed; a tap teams it or sends it away again; the wand lets the team pick its own
+//   area : a slowly breathing paint-stroke picture: paint the patch as usual; the job starts and the wizard moves on
+//   drop : the flag is lit on the ring: a tap on the ground plants the unload spot; the tick means "the team picks"
+// The green arrow skips on, the grey cross closes it (whatever was set up stays set up). Picking another machine
+// closes it too. The pairing itself is teamup.js assist / autoTeam, the same as a right click in the world.
+const WIZ_STEPS = ['job', 'team', 'area', 'drop'];
+const WIZ_MAX = 4;
+const svgUrl = (svg) => `data:image/svg+xml,${encodeURIComponent(svg)}`;
+
+class TaskWizard {
+  constructor(ring) {
+    this.ring = ring; this.m = null; this.step = null; this.t = 0;
+    this.el = null;   // built the first time it opens
+    this.team = [];   // [{ h, b }] the helper buttons on the team step, for their lights
+  }
+  build() {
+    this.el = document.createElement('div'); this.el.className = 'task-wiz'; this.el.hidden = true;
+    for (const t of ['pointerdown', 'pointerup', 'click', 'contextmenu']) this.el.addEventListener(t, (e) => { e.preventDefault(); e.stopPropagation(); });
+    this.row = document.createElement('div'); this.row.style.cssText = 'display:flex;align-items:center;gap:inherit';
+    this.dots = document.createElement('div'); this.dots.className = 'dots';
+    this.dots.innerHTML = WIZ_STEPS.map(() => '<i></i>').join('');
+    this.el.append(this.row, this.dots);
+    document.body.appendChild(this.el);
+  }
+  get open() { return !!this.m; }
+
+  start(m) { if (!this.el) this.build(); this.m = m; this.show('job'); this.el.hidden = false; }
+  close() {
+    const m = this.m;
+    if (!m) return;
+    if (this.step === 'drop' && this.ring.job(m) === 'drop') this.ring.dropped(m, false);   // the flag was not planted: back to the job
+    this.m = null; this.step = null; this.team = [];
+    this.el.hidden = true; this.row.textContent = '';
+  }
+
+  // one round picture button; tip: the hover text for a grown-up's mouse (the pictures carry the meaning)
+  button(svg, colors, tip, onTap, cls = '') {
+    const b = document.createElement('button');
+    b.type = 'button'; b.title = tip; b.setAttribute('aria-label', tip);
+    if (cls) b.className = cls;
+    if (colors) { b.style.setProperty('--c', colors[0]); b.style.setProperty('--d', colors[1]); }
+    b.innerHTML = `<img alt="" src="${svgUrl(svg)}">`;
+    b.addEventListener('pointerdown', (e) => {
+      e.preventDefault(); e.stopPropagation();
+      const A = this.ring.audio;
+      if (A && A.ready && A.tock) A.tock();
+      onTap(b);
+    });
+    this.row.appendChild(b);
+    return b;
+  }
+  sep() { const d = document.createElement('div'); d.className = 'sep'; this.row.appendChild(d); }
+
+  show(step) {
+    const m = this.m, R = this.ring;
+    this.step = step; this.team = []; this.row.textContent = '';
+    this.dots.querySelectorAll('i').forEach((d, i) => d.classList.toggle('on', i <= WIZ_STEPS.indexOf(step)));
+    if (step === 'job') {
+      const cur = R.job(m);
+      for (const j of jobsFor(m)) {
+        if (j === 'drop' || j === 'team') continue;
+        this.button(PICS[j], COLORS[j], TIP[j], () => {
+          R.jobOf.set(m, j); if (m.setPour) m.setPour(j);
+          R.light(m); if (R.onPick) R.onPick(m, j);
+          this.show('team');
+        }, j === cur ? 'on' : '');
+      }
+    } else if (step === 'team') {
+      for (const h of this.helpers(m)) {
+        const b = this.button(TRAY[h.tray] || TRAY[h.kind] || TRAY.excavator, null, h.label || h.kind, () => {
+          if (h.assisting === m) unassist(h);
+          else if (!assist(m, h)) h.shake = Math.max(h.shake || 0, 0.35);   // cannot help just now: a little shake, as in the world
+          this.lights();
+        });
+        this.team.push({ h, b });
+      }
+      this.sep();
+      this.button(WIZ_PICS.auto, ['#efe3ff', '#8e5cc8'], 'The team picks its own helpers', () => { autoTeam(m); this.lights(); });
+      this.lights();
+    } else if (step === 'area') {
+      this.button(WIZ_PICS.paint, ['#fff3d6', '#d9b27a'], 'Paint the patch', () => {}, 'hint');
+    } else if (step === 'drop') {
+      // the flag on the ring is lit: the next tap on the ground (or patch) is where the loads go
+      if (jobsFor(m).includes('drop') && R.job(m) !== 'drop') R.pick('drop', R.buttons.drop);
+      this.button(PICS.drop, COLORS.drop, 'Tap the ground where the loads go', () => {}, 'on hint');
+      this.button(WIZ_PICS.done, null, 'Done: the team picks the spot', () => this.close(), 'plain');
+    }
+    if (step === 'team' || step === 'area') this.button(WIZ_PICS.next, null, 'Next', () => this.show(WIZ_STEPS[WIZ_STEPS.indexOf(step) + 1]), 'plain');
+    this.button(WIZ_PICS.close, null, 'Close', () => this.close(), 'plain');
+  }
+  // the machines offered on the team step: the ones already helping, then the kinds that suit the job, nearest first
+  helpers(m) {
+    const all = partnersFor(m, this.ring.ctx.fleet), suits = SUITS[m.kind] || [];
+    const rank = (h) => (h.assisting === m ? 0 : suits.includes(h.kind) ? 1 : 2);
+    return all.map((h, i) => [h, i]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).slice(0, WIZ_MAX).map((a) => a[0]);
+  }
+  lights() {
+    for (const { h, b } of this.team) {
+      const on = h.assisting === this.m;
+      if (b.classList.contains('on') !== on) { b.classList.toggle('on', on); b.setAttribute('aria-pressed', on ? 'true' : 'false'); }
+    }
+  }
+
+  // from the ring: a patch was painted for m (ok: its job took it), the flag was planted, and every frame
+  painted(m, ok) { if (ok && m === this.m && this.step === 'area') this.show('drop'); }
+  planted(m) { if (m === this.m && this.step === 'drop') { this.step = null; this.close(); } }
+  update(m, on) {
+    if (!this.m) return;
+    if (m !== this.m) { this.close(); return; }
+    if (this.el.hidden === on) this.el.hidden = !on;
+    const now = performance.now();
+    if (this.step === 'team' && now - this.t > 500) { this.t = now; this.lights(); }   // a pairing can end by itself (parked, sent away)
+  }
+}
+
 export class JobRing {
   // stop: the StopSign (the ring keeps clear of it); tray: the Toolbar; ctx: { fleet, sand, paint }; onPick(m, job)
   constructor({ camera, canvas, stop, tray, audio, ctx, onPick }) {
@@ -324,6 +520,7 @@ export class JobRing {
     document.body.appendChild(this.el);
     this.small = window.matchMedia ? window.matchMedia('(max-height:540px), (max-width:560px)') : { matches: false };
     this.v = new THREE.Vector3(); this.rects = { t: -1 };
+    this.wiz = new TaskWizard(this);   // Team: the task wizard
   }
 
   // the job a tap or a painted patch does for m now (null: m has no ring)
@@ -340,7 +537,11 @@ export class JobRing {
     return j;
   }
   tap(m, w) { const j = this.job(m), ok = tapJob(m, j, w, this.ctx); if (j === 'drop') this.dropped(m, ok); return ok; }
-  area(m, reg) { const j = this.job(m), ok = areaJob(m, j, reg, this.ctx); if (j === 'drop') this.dropped(m, ok); return ok; }
+  area(m, reg) {
+    const j = this.job(m), ok = areaJob(m, j, reg, this.ctx);
+    if (j === 'drop') this.dropped(m, ok); else this.wiz.painted(m, ok);   // the wizard moves on to the unload spot
+    return ok;
+  }
   // the flag is one tap: then the ring is back on the job it had before (a soft pop as the flag goes in)
   dropped(m, ok) {
     const back = this.prev.get(m);
@@ -348,6 +549,7 @@ export class JobRing {
     this.light(m);
     if (ok && this.audio && this.audio.ready && this.audio.bonk) this.audio.bonk(0.22, 1.5);
     if (this.onPick) this.onPick(m, this.job(m));
+    if (ok) this.wiz.planted(m);   // the wizard's last step is done
   }
 
   pick(j, b) {
@@ -355,6 +557,7 @@ export class JobRing {
     if (!m || !jobsFor(m).includes(j)) return;
     b.classList.add('pressed'); setTimeout(() => b.classList.remove('pressed'), 160);
     if (this.audio && this.audio.ready && this.audio.tock) this.audio.tock();
+    if (j === 'team') { if (this.wiz.m === m) this.wiz.close(); else this.wiz.start(m); return; }   // opens (or closes) the wizard, never a job
     if (j === 'drop' && this.job(m) !== 'drop') this.prev.set(m, this.job(m));
     this.jobOf.set(m, j);
     if (m.setPour) m.setPour(j);   // the mixer's drum shows the pick at once
@@ -380,6 +583,7 @@ export class JobRing {
       for (const [j, b] of Object.entries(this.buttons)) { const want = jobs.includes(j); if (b.hidden === want) b.hidden = !want; }
       if (m) this.light(m);
     }
+    this.wiz.update(m, on);
     if (!on) { if (!this.el.hidden) this.el.hidden = true; return; }
     // screen rectangle of the selection box: its eight corners projected
     const now = performance.now(), R = this.rects;

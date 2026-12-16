@@ -14,11 +14,24 @@
 //   drop(x, y, z, vol, moist, n, spread, mat)                  let n grains fall from above, a pouring stream
 //   chips(x, y, z, n, moist, speed, mat)                       grains for show only, flicked up
 //   roll(x, z, dirx, dirz, moist, mat)                         one grain for show tumbling down a slope
+//   stream(x, y, z, vx, vy, vz, vol, moist, n, jit, mat, to)    n grains of real sand thrown with velocity v (each a
+//                                                               little different), a steady pouring stream; to: what
+//                                                               catches them in the air (below), or null
+//   pourLoad(o, want, x, y, z, vx, vy, vz, jit, to)            pour a machine's load out as a stream of real grains
+//   toss(vol, x, y, z, tx, ty, tz, moist, mat, to)             a scoop's grains thrown up into the bucket
 //   inFlight()                                                 sand still in the air (for tests)
 //   update(dt)                                                 returns true while any grain is alive
 //   mat (optional, last): the kind of ground (index into GROUND in sim.js). It colours and sizes the grains (gravel
 //   comes off as bigger grey stones) and is laid down where real sand lands. Left out: grains take the colour of the
 //   ground they start over, and their sand lands without changing the kind of ground.
+//
+// Catching: a grain may be thrown at something that catches it in the air: a truck's bed, a bucket (fling's, drop's
+// and stream's last argument, `to`). Every frame each such grain asks to.catchGrain(x, y, z, frame) (true: it has
+// reached the heap there) and then hands its sand over with to.takeGrain(vol, moist, mat), which returns how much it
+// took (a full bed takes no more: the rest falls on, over the side). to.incoming is the sand on its way to it (kept
+// here), so a bucket or bed does not ask for more than it can hold. A grain that misses lands on the ground as any
+// other. partLocal() below helps a catchGrain: the grain in the own frame of the part that holds the load.
+
 import * as THREE from 'three';
 import { toonGradient } from './toon.js';
 import { GROUND } from './sim.js';
@@ -30,6 +43,23 @@ const GRAV = 10.5;
 // grain colours per kind of ground: dry, damp, soaked
 const GCOL = GROUND.map((g) => g.gcol.map((h) => new THREE.Color(h)));
 const HIDE = new THREE.Matrix4().makeScale(0, 0, 0);
+const CATCH_AGE = 0.08;   // a grain is caught only after this long in the air (it starts at the lip, right by the load)
+const _cv = new THREE.Vector3();
+
+// about how much sand one grain of a pour carries (cell-height units). A grain of this size (0.1 to 0.2 across) holds
+// about as much sand as its own lump would, so a pour of real grains looks as big as the sand it moves.
+export const GRAIN_VOL = 0.5;
+
+// For a catcher's catchGrain: (x, y, z) in the own frame of `part` (a bucket or a tipper body). o keeps the part's
+// inverse matrix for the frame (one inversion a frame, however many grains ask). The answer is shared: use it at once.
+export function partLocal(o, part, x, y, z, frame) {
+  if (o._gF !== frame || o._gP !== part) {
+    o._gF = frame; o._gP = part;
+    part.updateWorldMatrix(true, false);
+    (o._gInv || (o._gInv = new THREE.Matrix4())).copy(part.matrixWorld).invert();
+  }
+  return _cv.set(x, y, z).applyMatrix4(o._gInv);
+}
 
 export class Grains {
   constructor(sand, particles) {
@@ -56,6 +86,9 @@ export class Grains {
     this.vol = new Float32Array(MAX);
     this.moist = new Float32Array(MAX);
     this.gm = new Int8Array(MAX);          // kind of ground the grain's sand is (-1: lands without changing the ground)
+    this.rc = new Int8Array(MAX).fill(-1); // what catches it in the air (an index into recv), -1: nothing
+    this.recv = []; this.recvN = [];       // the catchers grains are on their way to, and how many to each
+    this.frame = 0;
     this.t = new Float32Array(MAX);        // time left in the current state
     this.bounced = new Uint8Array(MAX);
     this.free = new Int32Array(MAX);
@@ -87,8 +120,13 @@ export class Grains {
     this.colorsDirty = true;
   }
 
-  spawn(x, y, z, vx, vy, vz, r, vol, moist, state = FLY, mat = -1) {
-    if (!this.nFree) { this.deposit(x, z, vol, moist, mat); return -1; }
+  spawn(x, y, z, vx, vy, vz, r, vol, moist, state = FLY, mat = -1, to = null) {
+    if (!this.nFree) {
+      // no grain free: the sand goes straight where it was going (into the catcher, else the ground below)
+      const took = to && vol > 0 ? to.takeGrain(vol, moist, mat) : 0;
+      this.deposit(x, z, vol - took, moist, mat);
+      return -1;
+    }
     // the kind it is made of (or, for show, the kind of ground it starts over): its colour and size
     const g = mat >= 0 && mat < GROUND.length ? mat : this.sand.materialAt(x, z);
     r *= GROUND[g].grain;
@@ -107,15 +145,34 @@ export class Grains {
     this.bounced[i] = 0;
     this.t[i] = state === ROLL ? 0.5 + Math.random() * 0.6 : 3;
     this.gm[i] = mat >= 0 && mat < GROUND.length ? mat : -1;
+    this.rc[i] = -1;
+    if (to && vol > 0 && state === FLY) this.aim(i, to);
     this.colour(i, moist, g);
     return i;
+  }
+
+  // grain i is on its way to catcher `to`
+  aim(i, to) {
+    let k = this.recv.indexOf(to);
+    if (k < 0) { k = this.recv.indexOf(null); if (k < 0) { if (this.recv.length >= 127) return; k = this.recv.length; this.recv.push(null); this.recvN.push(0); } this.recv[k] = to; }
+    this.rc[i] = k; this.recvN[k]++;
+    to.incoming = (to.incoming || 0) + this.vol[i];
+  }
+  // grain i is no longer on its way to anything (caught, landed, gone)
+  release(i) {
+    const k = this.rc[i];
+    if (k < 0) return;
+    this.rc[i] = -1;
+    const o = this.recv[k];
+    o.incoming = this.recvN[k] > 1 ? Math.max(0, (o.incoming || 0) - this.vol[i]) : 0;
+    if (--this.recvN[k] <= 0) { this.recvN[k] = 0; this.recv[k] = null; }
   }
 
   // damp sand comes off in bigger clumps than dry sand. Eddie, Dec 15: "larger more visible particles": about one and
   // a half times the old size, and a third fewer of them (fling and drop), so the pool and the iPad's load stay the same
   size(moist) { return (0.1 + Math.random() * 0.085) * (1 + Math.min(1, moist) * 0.45); }
 
-  fling(x, y, z, vol, moist, n, speed = 2, up = 3, dirx = 0, dirz = 0, mat = -1) {
+  fling(x, y, z, vol, moist, n, speed = 2, up = 3, dirx = 0, dirz = 0, mat = -1, to = null) {
     n = Math.max(1, Math.round(n * FEWER));
     const each = vol > 0 ? vol / n : 0, aimed = dirx || dirz;
     for (let k = 0; k < n; k++) {
@@ -123,17 +180,56 @@ export class Grains {
       if (aimed) { const a = Math.atan2(dirz, dirx) + this.rnd(1.6); cx = Math.cos(a); cz = Math.sin(a); }
       else { const a = Math.random() * 6.283; cx = Math.cos(a); cz = Math.sin(a); }
       const sp = speed * (0.45 + Math.random() * 0.8);
-      this.spawn(x + this.rnd(0.2), y + 0.05 + Math.random() * 0.1, z + this.rnd(0.2), cx * sp, up * (0.55 + Math.random() * 0.6), cz * sp, this.size(moist), each, moist, FLY, mat);
+      this.spawn(x + this.rnd(0.2), y + 0.05 + Math.random() * 0.1, z + this.rnd(0.2), cx * sp, up * (0.55 + Math.random() * 0.6), cz * sp, this.size(moist), each, moist, FLY, mat, to);
     }
   }
 
-  drop(x, y, z, vol, moist, n, spread = 0.4, mat = -1) {
+  drop(x, y, z, vol, moist, n, spread = 0.4, mat = -1, to = null) {
     n = Math.max(1, Math.round(n * FEWER));
     const each = vol > 0 ? vol / n : 0;
     for (let k = 0; k < n; k++) {
       // staggered heights, so a pour arrives as a stream rather than all at once
-      this.spawn(x + this.rnd(spread), y + Math.random() * 0.5, z + this.rnd(spread), this.rnd(0.5), -0.3 - Math.random() * 0.8, this.rnd(0.5), this.size(moist), each, moist, FLY, mat);
+      this.spawn(x + this.rnd(spread), y + Math.random() * 0.5, z + this.rnd(spread), this.rnd(0.5), -0.3 - Math.random() * 0.8, this.rnd(0.5), this.size(moist), each, moist, FLY, mat, to);
     }
+  }
+
+  // a steady stream of real sand: n grains sharing vol, all thrown about the same way (v) from about the same place
+  // (jit: how far apart they start, and how much their speeds differ). No grains are left out here (unlike fling and
+  // drop): the caller picks n from how much sand goes this frame (about GRAIN_VOL each, see stream users).
+  stream(x, y, z, vx, vy, vz, vol, moist, n, jit = 0.2, mat = -1, to = null) {
+    if (!(vol > 0) || n < 1) return;
+    const each = vol / n, sj = 0.25 + jit;
+    for (let k = 0; k < n; k++) {
+      this.spawn(x + this.rnd(jit), y + this.rnd(jit * 0.5), z + this.rnd(jit), vx + this.rnd(sj), vy + this.rnd(sj * 0.6), vz + this.rnd(sj), this.size(moist), each, moist, FLY, mat, to);
+    }
+  }
+
+  // Pour up to `want` of machine o's load (o.load, o.loadMoist, o.loadMat) out as a stream of real grains this frame,
+  // from (x, y, z) at about velocity v: whole grains of about GRAIN_VOL each, so a slow pour throws a grain every few
+  // frames rather than many tiny ones (what is owed is kept on o and thrown with the next grain; the last of the load
+  // goes as it is). `to`: what catches them (a truck's bed), or null for the ground. Returns the sand thrown.
+  pourLoad(o, want, x, y, z, vx, vy, vz, jit = 0.2, to = null) {
+    const L = o.load;
+    if (!(L > 1e-9) || !(want > 0)) { if (!(L > 1e-9)) o._gOwe = 0; return 0; }
+    o._gOwe = (o._gOwe || 0) + Math.min(want, L);
+    let v;
+    if (o._gOwe >= L - 1e-6 || L < GRAIN_VOL * 0.5) v = L;
+    else { const n = Math.floor(o._gOwe / GRAIN_VOL); if (!n) return 0; v = n * GRAIN_VOL; }
+    o._gOwe = Math.max(0, o._gOwe - v);
+    o.load = L - v > 1e-7 ? L - v : 0;
+    this.stream(x, y, z, vx, vy, vz, v, o.loadMoist || 0, Math.max(1, Math.round(v / GRAIN_VOL)), jit, o.loadMat ?? -1, to);
+    return v;
+  }
+
+  // A scoop's grains: throw `vol` just cut from the ground at (x, y, z) as grains of about `each` (a frame's bite too
+  // small for a whole grain goes now and then, on average all of it) up into the bucket (`to`, which catches them: its takeGrain puts them in the load), aimed to reach (tx, ty, tz) in
+  // about T seconds. Returns the sand thrown; the caller puts the rest straight into the load.
+  toss(vol, x, y, z, tx, ty, tz, moist, mat, to, each = 0.3, T = 0.22) {
+    const n = Math.min(3, Math.floor(vol / each + Math.random()));   // on average vol / each grains
+    if (n < 1 || !(vol > 0)) return 0;
+    const v = vol, vx = (tx - x) / T, vy = (ty - y) / T + 0.5 * GRAV * T, vz = (tz - z) / T;
+    for (let k = 0; k < n; k++) this.spawn(x + this.rnd(0.25), y + 0.04, z + this.rnd(0.25), vx + this.rnd(0.5), vy + this.rnd(0.4), vz + this.rnd(0.5), this.size(moist) * 0.85, v / n, moist, FLY, mat, to);
+    return v;
   }
 
   chips(x, y, z, n, moist = 0.2, speed = 1.6, mat = -1) { this.fling(x, y, z, 0, moist, n, speed, 2.6, 0, 0, mat); }
@@ -146,7 +242,7 @@ export class Grains {
   }
 
   clear() {
-    for (let i = 0; i <= this.hi; i++) if (this.st[i]) { this.vol[i] = 0; this.kill(i); }
+    for (let i = 0; i <= this.hi; i++) if (this.st[i]) { this.release(i); this.vol[i] = 0; this.kill(i); }
     this.hi = -1; this.mesh.count = 0; this.sand.slideN = 0;
     this.mesh.instanceMatrix.needsUpdate = true;
   }
@@ -167,6 +263,7 @@ export class Grains {
   // the grain hit the ground for good: its sand joins the ground, and it tumbles a little way downhill
   land(i, x, g, z) {
     const s = this.sand, i3 = i * 3;
+    this.release(i);
     const wet = s.inside(x, z) ? s.sample(s.w, x, z) : 0;
     this.deposit(x, z, this.vol[i], wet > 0.02 ? 1 : this.moist[i], this.gm[i]);
     this.vol[i] = 0;
@@ -193,6 +290,7 @@ export class Grains {
       s.slideN = 0;
     }
     if (!this.alive) { if (this.mesh.count) { this.mesh.count = 0; } return false; }
+    const frame = ++this.frame;
     const P = this.p, V = this.v, lim = s.size / 2 - 0.05, e = s.dx * 1.5, ox = s.ox || 0, oz = s.oz || 0;
     let hi = -1;
     for (let i = 0; i <= this.hi; i++) {
@@ -208,7 +306,24 @@ export class Grains {
         if (x < ox - lim) { x = ox - lim; V[i3] = Math.abs(V[i3]) * 0.3; } else if (x > ox + lim) { x = ox + lim; V[i3] = -Math.abs(V[i3]) * 0.3; }
         if (z < oz - lim) { z = oz - lim; V[i3 + 2] = Math.abs(V[i3 + 2]) * 0.3; } else if (z > oz + lim) { z = oz + lim; V[i3 + 2] = -Math.abs(V[i3 + 2]) * 0.3; }
         this.ang[i] += this.spin[i] * dt;
-        const g = s.heightAt(x, z);
+        // on its way to a bed or a bucket: caught there, its sand goes into the load (what does not fit falls on)
+        const ri = this.rc[i];
+        let caught = false;
+        if (ri >= 0 && 3 - this.t[i] > CATCH_AGE) {
+          const o = this.recv[ri];
+          if (o.catchGrain(x, y, z, frame)) {
+            const v = this.vol[i];
+            this.release(i);
+            const took = v > 0 ? o.takeGrain(v, this.moist[i], this.gm[i]) : 0;
+            this.vol[i] = Math.max(0, v - took);
+            if (this.vol[i] <= 1e-9) {
+              // it sinks into the heap: a short rest where it landed
+              this.vol[i] = 0; this.st[i] = REST; this.t[i] = 0.18;
+              caught = true;
+            }
+          }
+        }
+        const g = caught ? -Infinity : s.heightAt(x, z);
         if (y - this.r[i] * 0.6 < g) {
           if (!this.bounced[i] && V[i3 + 1] < -2.4 && s.sample(s.w, x, z) < 0.02) {
             // one hop: it skips off the sand and loses most of its speed
@@ -221,7 +336,7 @@ export class Grains {
             y = P[i3 + 1];
           }
         }
-        if ((this.t[i] -= dt) <= 0 && this.st[i] === FLY) { this.deposit(x, z, this.vol[i], this.moist[i], this.gm[i]); this.vol[i] = 0; this.kill(i); continue; }
+        if ((this.t[i] -= dt) <= 0 && this.st[i] === FLY) { this.release(i); this.deposit(x, z, this.vol[i], this.moist[i], this.gm[i]); this.vol[i] = 0; this.kill(i); continue; }
       } else if (st === ROLL) {
         // roll down the slope: gravity along the ground, a lot of rolling friction
         const gx = (s.heightAt(x + e, z) - s.heightAt(x - e, z)) / (2 * e);

@@ -11,11 +11,14 @@ const wrap = (a) => { a = (a + Math.PI) % TAU; return a < 0 ? a + Math.PI : a - 
 // one move of signed length d with heading change d*k, from (x, z, h), exactly as moveBy does it in small slices
 export function advance(x, z, h, d, k, pivot, slices = SUB) {
   const pz = d > 0 ? pivot : 0, sd = d / slices;
+  // each slice starts at the heading the last one ended on, so its sine and cosine carry over (four calls a slice, not six)
+  let sh = Math.sin(h), ch = Math.cos(h);
   for (let i = 0; i < slices; i++) {
     const dh = sd * k, nh = h + dh, mh = h + dh / 2;
-    x += Math.sin(h) * pz + Math.sin(mh) * sd - Math.sin(nh) * pz;
-    z += Math.cos(h) * pz + Math.cos(mh) * sd - Math.cos(nh) * pz;
-    h = nh;
+    const snh = Math.sin(nh), cnh = Math.cos(nh);
+    x += sh * pz + Math.sin(mh) * sd - snh * pz;
+    z += ch * pz + Math.cos(mh) * sd - cnh * pz;
+    h = nh; sh = snh; ch = cnh;
   }
   return [x, z, wrap(h)];
 }
@@ -56,12 +59,24 @@ export function* routeSearch(m, goal, opts = {}) {
   // when driving so routes keep a sensible gap; the machine's own footprint as it is now (a low bucket included)
   const obs = obstacleDiscs(m);
   const discs = feet(m).map((d) => d.slice());
+  // pen is asked about every step tried, and most obstacles are nowhere near: a first pass picks the ones within
+  // reach of any of the machine's circles (by the machine's middle), and only those are checked circle by circle.
+  // They are summed in the same order as before, so the answer is exactly the same.
+  let reachD = 0, reachR = 0;
+  for (const [za, ra, xa] of discs) { reachD = Math.max(reachD, Math.hypot(za, xa)); reachR = Math.max(reachR, ra); }
+  const near = new Int32Array(obs.length / 3);
   const pen = (x, z, h) => {
-    let s = 0;
+    let s = 0, nn = 0;
+    for (let j = 0; j < obs.length; j += 3) {
+      const l = reachD + reachR + obs[j + 2] + 0.19;
+      if (Math.abs(x - obs[j]) <= l && Math.abs(z - obs[j + 1]) <= l) near[nn++] = j;
+    }
+    if (!nn) return s;
     const sh = Math.sin(h), ch = Math.cos(h);
     for (const [za, ra, xa] of discs) {
       const ax = x + sh * za + ch * xa, az = z + ch * za - sh * xa;
-      for (let j = 0; j < obs.length; j += 3) {
+      for (let q = 0; q < nn; q++) {
+        const j = near[q];
         const l = ra + obs[j + 2] + 0.18, dx = ax - obs[j], dz = az - obs[j + 1];
         if (Math.abs(dx) > l || Math.abs(dz) > l) continue;
         const d = Math.hypot(dx, dz);
@@ -135,10 +150,15 @@ export function* routeSearch(m, goal, opts = {}) {
         // back onto the spot on one steady lock: try a few locks, and stop where the tail passes over the spot
         const had = n.dir < 0 ? n.run : 0;
         for (const k of rearKs) {
-          let x = n.x, z = n.z, h = n.h, bestE = 1e9, bestL = 0;
+          let x = n.x, z = n.z, h = n.h, bestE = 1e9, bestL = 0, sh, ch;
           for (let L = 0.1; L <= 7.01; L += 0.1) {
-            [x, z, h] = advance(x, z, h, -0.1, k, 0, 1);
-            const e = Math.hypot(x - Math.sin(h) * reach - gx, z - Math.cos(h) * reach - gz);
+            // advance(x, z, h, -0.1, k, 0, 1) written out: backing turns about the middle, so its pivot terms are zero and
+            // drop out, and the heading's sine and cosine serve the tail's distance too (this loop runs thousands of times
+            // a search; two calls a step instead of eight, and no new array)
+            const dh = -0.1 * k, mh = h + dh / 2;
+            x += Math.sin(mh) * -0.1; z += Math.cos(mh) * -0.1;
+            h = wrap(h + dh); sh = Math.sin(h); ch = Math.cos(h);
+            const e = Math.hypot(x - sh * reach - gx, z - ch * reach - gz);
             if (e < bestE) { bestE = e; bestL = L; } else if (e > bestE + 0.5) break;
           }
           if (bestE > tol * 0.8 || had + bestL < minRun) continue;

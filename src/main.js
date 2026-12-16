@@ -283,7 +283,43 @@ function placeCamera() {
   camera.position.set(t.x + Math.sin(AZ) * Math.cos(cam.elev) * D, t.y + Math.sin(cam.elev) * D, t.z + Math.cos(AZ) * Math.cos(cam.elev) * D);
   camera.lookAt(t);
   camera.updateMatrixWorld();
-  daylight.setFocus(t.x, t.z);
+  snapToPixels();
+  snapShadowFocus(t.x, t.z);
+}
+
+// Row 15 (Eddie: "when i right click drag camera, the game has this weird artifacting"). Dragging or following moves
+// the camera by fractions of a screen pixel (any pixel ratio that is not a whole number, as a desktop's 125% or 150%
+// or the pixel budget gives, and every frame of the follow spring). The ground's fine grain (terrain.js: a speckle much
+// smaller than a pixel when zoomed out) is sampled afresh at each new fraction, so it sparkled and crawled like TV
+// static while the view moved. The drawn camera now sits on whole drawing-buffer pixels: the ground slides by whole
+// pixels and its grain stays put. It is less than a pixel from where the camera wants to be, so nothing else changes.
+const _ax = new THREE.Vector3(), _ay = new THREE.Vector3();
+function snapToPixels() {
+  const bw = canvas.width, bh = canvas.height;
+  if (!(bw > 0 && bh > 0)) return;
+  const pw = (camera.right - camera.left) / bw, ph = (camera.top - camera.bottom) / bh;
+  _ax.setFromMatrixColumn(camera.matrixWorld, 0); _ay.setFromMatrixColumn(camera.matrixWorld, 1);
+  const a = camera.position.dot(_ax), b = camera.position.dot(_ay);
+  camera.position.addScaledVector(_ax, Math.round(a / pw) * pw - a).addScaledVector(_ay, Math.round(b / ph) * ph - b);
+  camera.updateMatrixWorld();
+}
+// The same for the sun's shadow map, which follows the view: its middle moves in whole shadow-map texels, so the
+// shadows' edges do not swim while the view is dragged. The middle stays on the ground and moves less than a texel.
+const _L = new THREE.Vector3(), _UP = new THREE.Vector3(0, 1, 0);
+function snapShadowFocus(x, z) {
+  const sun = daylight.sun, sc = sun.shadow.camera;
+  _L.subVectors(sun.position, sun.target.position);
+  const texel = (sc.right - sc.left) / (sun.shadow.mapSize.x || 2048);
+  if (_L.lengthSq() < 1e-6 || !(texel > 0)) { daylight.setFocus(x, z); return; }
+  _L.normalize();
+  _ax.crossVectors(_UP, _L).normalize();   // the shadow map's right (level), as the light's camera looks at its target
+  _ay.crossVectors(_L, _ax);               // and its up
+  const a = x * _ax.x + z * _ax.z, b = x * _ay.x + z * _ay.z;
+  const da = Math.round(a / texel) * texel - a, db = Math.round(b / texel) * texel - b;
+  // a step (gx, 0, gz) on the ground that moves the middle by da along the map's right and db along its up
+  const det = _ax.x * _ay.z - _ax.z * _ay.x;
+  if (Math.abs(det) < 0.05) { daylight.setFocus(x, z); return; }
+  daylight.setFocus(x + (da * _ay.z - db * _ax.z) / det, z + (db * _ax.x - da * _ay.x) / det);
 }
 
 // keep the middle of the screen over the sand, with a little grass showing at most
@@ -392,7 +428,7 @@ function endOfDay() {
   // every machine settles down right where it is and goes to sleep; taps only get a soft hush now
   for (const m of fleet) { m.home = { x: m.root.position.x, z: m.root.position.z, heading: m.heading }; m.park(); }
   marker.cancel();
-  input.carry = 0;
+  input.putDownAll();   // the shovel's load and what the hand holds go down where they are (no sand is lost)
   input.asleep = true;
   input.updateCursor(null);
   goodnight.show();   // a happy sleepy moon: time to stop
@@ -485,12 +521,13 @@ const input = new Input({
     commanded,
     poke: (w) => extras.poke(w) | crew.poke(w),
     stamp: (w, r) => extras.stamp(w, r),
+    props: () => fleet.props || extras,   // what the hand can pick up (the preserve's logs and rocks join the toys)
     trip: preserve ? (m, w) => preserve.trip(m, w) : null,
     areaTrip: preserve ? (m, reg, go) => preserve.areaTrip(m, reg, go) : null,   // paint far away: drive there, then work it   // the preserve: a far tap is a long drive there (travel.js)
   },
 });
 input.setBrush(store.data.brush || 'L');
-scene.add(input.load);
+scene.add(input.load, input.hand);
 const toolbar = new Toolbar({
   onTool(id) { audio.unlock(); select(id); },
   onMachine(m) { audio.unlock(); if (!started) { started = true; daylight.start(); } select(m); },
@@ -586,7 +623,27 @@ function frame(now) {
   else slowFrames = 0;
 }
 
-if (preserve) { preserve.buildHold = () => builder.work.active; preserve.buildDrop = () => { builder.work.drop(); builder.busy = false; wakeRender(); }; }   // the window holds still under a quick build
+// the preserve's window and quick build: the window holds still under a build; while a plan is still being placed it
+// follows the plan (wherever the player puts it on the map), and the check waits while the window slides (buildjob.js)
+if (preserve) {
+  preserve.buildHold = () => builder.work.active && !builder.work.placing;
+  preserve.buildDrop = () => { builder.work.drop(); builder.busy = false; wakeRender(); };
+  // While a scene is built the window's focus is the scene, so the machines driving over from far away (the yard) do
+  // not pull the window off it; only a machine the player follows that is not building it can (then play has gone
+  // elsewhere, and if it goes far the build stops).
+  const focus0 = preserve.focus.bind(preserve);
+  preserve.focus = () => {
+    const W = builder.work, f = cam.follow;
+    if (W.placing) return W.placingAt();
+    const b = W.buildAt();
+    if (b) return f && fleet.includes(f) && !W.owns(f) ? f.root.position : b;
+    return focus0();
+  };
+  builder.windowBusy = () => preserve.win.busy;
+  // machines far from a scene being built drive over first (buildjob.js gather): the preserve's long drives
+  builder.farTrip = (m, x, z) => preserve.travel.go(m, x, z);
+  builder.driving = (m) => preserve.travel.driving(m);
+}
 if (preserve) preserve.attach({ scene, camera, cam, canvas, scenery, select, wake: wakeRender, layout: layoutCamera, hideFar: [selBox, crew.group, extras.group] });   // far ground, icons, yard button
 layoutCamera();
 select(TOOLS.includes(store.data.tool) ? store.data.tool : 'shovel');

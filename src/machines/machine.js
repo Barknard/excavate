@@ -45,7 +45,7 @@ export class Machine {
     this.mo = { v: 0 };
     LIM = (sand.bound ?? sand.size / 2) - 2;   // bound: half the sandbox (the Nature Preserve: most of its map)
 
-    this.model = template(spec.kind, () => this.constructor.buildTemplate());
+    this.model = template(spec.look || spec.kind, () => this.constructor.buildTemplate(spec));   // look: a painted variant (dumptruck.js)
     this.body.add(this.model);
     this.rig();
     this.contacts = gatherContacts(this.model);
@@ -65,7 +65,15 @@ export class Machine {
   addInstanceParts() {
     const s = this.spec;
     const bm = this.part('beaconAt');
-    this.beacon = new Beacon({ dotTexture: this.dotTexture, scale: s.beaconScale || 1, drop: bm ? bm.position.y : 2, ground: (x, z) => this.ground(x, z) });
+    // the beacon's pool of light fades where it would fall under the machine's own body (its selection box seen from
+    // above): the cab and the bed are between the lamp and that ground
+    const hs = this.halfSize, bo = this.boxOffset;
+    const shade = hs ? (x, z) => {
+      const [lx, lz] = this.toLocal(x, z);
+      const out = Math.max(Math.abs(lx - bo.x) - hs.x, Math.abs(lz - bo.z) - hs.z);
+      return clamp((out + 0.1) / 0.8, 0, 1);
+    } : null;
+    this.beacon = new Beacon({ dotTexture: this.dotTexture, scale: s.beaconScale || 1, drop: bm ? bm.position.y : 2, ground: (x, z) => this.ground(x, z), shade });
     (bm || this.body).add(this.beacon.group);
     this.exhaustTip = this.part('exhaustAt') || this.body;
     this.lensMat = new THREE.MeshBasicMaterial({ color: 0x6d6a5c });
@@ -295,7 +303,9 @@ export class Machine {
       this.startOrder(p);
       return true;
     }
-    this.orders.push(p);   // busy with a job: it goes there once this part of the job is done
+    // busy with a job: it goes there as soon as this part of the job is done, ahead of the rest of the job (a move is
+    // the child's newest wish, so it never waits behind a whole painted patch)
+    this.orders.unshift(p);
     return true;
   }
   // the steps of a move: drive to the spot (the tools stay as they are; every job ends with them tucked in)
@@ -328,6 +338,8 @@ export class Machine {
       const p = new THREE.Vector3(x, this.ground(x, z), z);
       p.order = true; p.area = true;
       if (st) { p.base = st.base; if (o.seq !== undefined) p.seq = seq0 + o.seq; }
+      // dug deeper (the mouse wheel's depth, input.js): the level it works to is that much under the stroke's start
+      if (st && st.deep > 0) { p.base = st.base - st.deep; p.deep = st.deep; }
       if (o.to) p.to = { x: clamp(o.to.x, -LIM, LIM), z: clamp(o.to.z, -LIM, LIM) };
       if (o.dumpAt) p.dumpAt = { x: clamp(o.dumpAt.x, -LIM, LIM), z: clamp(o.dumpAt.z, -LIM, LIM) };
       if (o.cells) p.cells = o.cells;
@@ -363,6 +375,7 @@ export class Machine {
   // while more than `left` of the painted ground along it stands over `tol` above that level. `lead`: how far ahead
   // of the machine's middle its blade works (the pass's first stretch is where it drives on).
   passAgain(T, lead, most, left = 0.25, tol = 0.08) {
+    if (T && T.deep > 0) most += Math.min(10, Math.ceil(T.deep / 0.15));   // set deeper: more goes to get down there
     if (!T || !T.to || T.base === undefined || (T.rep || 0) >= most) return false;
     const L = Math.hypot(T.to.x - T.x, T.to.z - T.z);
     if (L < 0.5) return false;
@@ -377,7 +390,27 @@ export class Machine {
     if (!n || high / n <= left) return false;
     const p = new THREE.Vector3(T.x, T.y, T.z);
     p.order = true; p.area = true; p.to = T.to; p.base = T.base; p.rep = (T.rep || 0) + 1;
+    if (T.deep) p.deep = T.deep;
     if (T.cells) p.cells = T.cells;
+    if (T.seq !== undefined) p.seq = T.seq - 0.5;
+    this.orders.unshift(p);
+    return true;
+  }
+  // A spot of a painted Dig that was set deeper than usual (T.deep, the mouse wheel's depth, input.js) is dug again,
+  // right away, while the ground round it still stands over `floor`: up to a few more times, more the deeper it was
+  // set. A spot at the usual depth is dug once, as always.
+  spotAgain(T, floor, r = 0.6, tol = 0.06) {
+    if (!T || !(T.deep > 0) || T.go || T.fill || T.help || T.haul || (this.orders[0] && this.orders[0].go)) return false;
+    if ((T.rep || 0) >= 1 + Math.min(8, Math.ceil(T.deep / 0.2))) return false;
+    let g = 0, n = 0;
+    for (const [a, b] of [[0, 0], [r, 0], [-r, 0], [0, r], [0, -r]]) {
+      if (!this.sand.inside(T.x + a, T.z + b, 0.2)) continue;
+      g += this.ground(T.x + a, T.z + b); n++;
+    }
+    if (!n || g / n <= floor + tol) return false;
+    const p = T.clone();
+    for (const k of ['order', 'area', 'base', 'deep', 'cells', 'dumpAt', 'to']) if (T[k] !== undefined) p[k] = T[k];
+    p.rep = (T.rep || 0) + 1;
     if (T.seq !== undefined) p.seq = T.seq - 0.5;
     this.orders.unshift(p);
     return true;

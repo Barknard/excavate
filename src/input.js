@@ -1,14 +1,18 @@
 // Touch handling for very small hands.
 // The tool bar picks what a finger does: one of four hand tools, or one of the machines.
 //  Hand tools
-//   - Shovel: press to scoop a big shovelful (drag to keep digging until it is full), the load rides along
-//     with your finger, let go to drop it. A quick tap scoops; the next tap drops it there.
-//   - Push: drag to shove the sand along like a blade; a pile builds up in front.
+//   - Shovel: press to scoop a big shovelful, drag to dig a trench (it keeps digging until the shovel is full). What
+//     was dug stays on the shovel when the finger lifts (it shows as a heap on the shovel's spot, and follows the
+//     mouse); the next tap puts it all down there. A drag with a load on keeps it on, topping it up if there is room.
+//   - Hand: press on a rock, a stick, a log or a toy to pick it up; it lifts a little, with a soft shadow under it,
+//     and follows the finger; lift the finger to set it down there. A quick tap picks it up and keeps holding it (it
+//     follows the mouse); the next tap sets it down where that tap lands. Anywhere else the hand does nothing.
 //   - Bucket: drag (or hold still) to pour new sand; a quick tap stamps a wet sand tower.
 //   - Water: hold or drag to pour water; it runs downhill into holes and trenches.
 //  A machine
-//   - tap the sand: a move. The machine just drives there (no digging, dumping or other job); a newer tap replaces a
-//     move still waiting, and turns a move under way to the new spot. The tower crane swings its hook over there.
+//   - tap the sand: a move. The machine just drives there (no digging, dumping or other job); a newer tap replaces the
+//     move at once: a move under way turns straight to the new spot, and no moves ever queue up (one waits at most,
+//     while the current part of a job finishes). The tower crane swings its hook over there.
 //   - drag: spray a fat stroke of orange marking paint; let go and the machine works exactly the painted patch
 //     (painting again while it works adds to the patch). This is the only way to give a machine a job: the one lit
 //     on its job ring (jobring.js: Dig, Fill, Dump or Load), or its own job for a machine with no ring. A tiny wobble
@@ -17,6 +21,9 @@
 //     orange. The tower crane paints nothing: its drag hooks or sets down where the finger lifts.
 //  Anywhere
 //   - tap a machine: select it (and wake it). Tap it again for a friendly rev.
+//   - mouse wheel with a machine picked whose job digs or builds up: how deep its next painted patch digs (Dig, Load),
+//     or how high it builds up (Fill, Dump), in LEVELS steps (1: what it always did). A little picture by the pointer
+//     shows the level (depthgauge.js). Ctrl + wheel (a trackpad pinch) still zooms.
 //   - two fingers: pinch to zoom, drag to look around. Mouse: wheel zooms, right or middle drag looks around,
 //     arrow keys or WASD look around, + and - zoom, [ and ] change the tool size, 1 to 4 pick a hand tool.
 //   - two fingers held in the top-left corner for 2 seconds: the grown-up panel
@@ -27,6 +34,8 @@ import * as THREE from 'three';
 import { cursorFor, machineCursorId } from './cursors.js';
 import { GROUND } from './sim.js';
 import { PAINT_R } from './region.js';
+import { DepthGauge, LEVELS } from './depthgauge.js';
+import { assist } from './teamup.js';   // crew hook: right click / long press on another machine = assist (see assistPick)
 
 // hand tool sizes (world units of radius). The default is L: a big shovel.
 export const BRUSHES = { S: 0.3, M: 0.5, L: 0.8, XL: 1.3 };
@@ -34,10 +43,20 @@ export const SIZES = ['S', 'M', 'L', 'XL'];
 export const TOOLS = ['shovel', 'push', 'bucket', 'water'];
 
 const COMBO = ['R', 'L', 'R', 'L'], COMBO_GAP = 1500;
+const ASSIST_MS = 600;   // crew hook: a press on another machine held this long assists (assistPick)
 const TAP_MS = 450, TAP_PX = 12, HOLD_MS = 2000, CORNER_PX = 140, EDGE_PX = 34, PALM_PX = 75;
 const SAND_COLOR = new THREE.Color(0xe3c286), WET_COLOR = new THREE.Color(0xb08f5c);
 // the shovel's load, dry and wet, for each kind of ground (sand, soil, gravel, clay, and the rest of GROUND)
 const LOAD_COLOR = GROUND.map((g, q) => q === 0 ? [SAND_COLOR, WET_COLOR] : [new THREE.Color(g.gcol[0]), new THREE.Color(g.gcol[2])]);
+// the hand: how high what it holds is lifted, and how long setting it down takes (seconds)
+const HAND_LIFT = 0.5, HAND_DOWN = 0.2;
+// the mouse wheel's depth: each level past the first digs this much deeper than a painted job always did
+export const DEEP_STEP = 0.3;
+const WHEEL_NOTCH = 50;    // wheel travel (pixels) for one level
+// what a painted patch does with each job on the job ring (jobring.js): digs ground away or builds it up
+const DIG_JOBS = new Set(['dig', 'load']), BUILD_JOBS = new Set(['fill', 'dump']);
+// machines with no job ring whose painted patch digs (a blade or plow cuts down to a level)
+const DIG_KINDS = new Set(['bulldozer', 'grader', 'snowplow']);
 
 export class Input {
   constructor({ canvas, camera, sand, fleet, scenery, audio, marker, particles, hooks }) {
@@ -63,6 +82,17 @@ export class Input {
     // how much of each kind the shovel holds (every kind, so the preserve's snow or a scoop of rock counts too)
     this.carryMat = 0; this.bucketMat = 0; this.carryK = new Float32Array(GROUND.length);
     this.load = this.makeLoad();
+    // the hand: what it holds (a prop: extras.js toys and the preserve's logs and rocks, fell.js), where it is taking
+    // it, how far it is lifted (0..1) and, while it is being set down, how far down (-1: not setting it down)
+    this.held = null; this.handAt = null; this.handLift = 0; this.handDown = -1;
+    this.hand = new THREE.Group(); this.hand.name = 'hand';   // main adds it to the scene: the soft shadow under it
+    this.handShadow = new THREE.Mesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({ map: particles.dotTexture || null, color: 0x000000, transparent: true, opacity: 0, depthWrite: false }));
+    this.handShadow.visible = false; this.handShadow.renderOrder = 2;
+    this.hand.add(this.handShadow);
+    // the mouse wheel's depth or height for each machine's next painted patch ({ dig, build }, 1..LEVELS)
+    this.levels = new Map(); this.wheelAcc = 0;
+    this.gauge = new DepthGauge();
     this.updateCursor(null);
     const opt = { passive: false };
     canvas.addEventListener('pointerdown', (e) => this.down(e), opt);
@@ -90,10 +120,12 @@ export class Input {
     canvas.addEventListener('wheel', (e) => {
       e.preventDefault();
       if (this.hooks.panelOpen()) return;
-      const d = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+      const d = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
+      // a machine picked whose job digs or builds: the wheel sets how deep or how high (ctrl: a trackpad pinch zooms)
+      if (!e.ctrlKey && this.wheelLevel(d, e.clientX, e.clientY)) return;
       hooks.zoomBy(Math.exp(Math.max(-200, Math.min(200, d)) * 0.0015));
     }, opt);
-    canvas.addEventListener('pointerleave', () => { this.hover = null; this.workHint = null; this.craneHint = null; });
+    canvas.addEventListener('pointerleave', () => { this.hover = null; this.workHint = null; this.craneHint = null; this.gauge.hide(); });
   }
 
   // ---------- picking ----------
@@ -177,13 +209,17 @@ export class Input {
 
   setSelection(s) {
     if (this.machine && s !== this.sel) this.marker.cancel();
+    if (s !== 'push') this.letGo();   // the hand puts down what it holds
     this.sel = s;
-    this.workHint = null; this.craneHint = null;
+    this.workHint = null; this.craneHint = null; this.wheelAcc = 0;
+    if (!this.levelKind(this.machine)) this.gauge.hide();
     this.updateCursor(null);
   }
 
   setCursor(c) { if (c !== this.cursor) { this.cursor = c; this.canvas.style.cursor = c; } }
   updateCursor(overMachine) {
+    // a quick-build plan waiting to be placed (buildjob.js): taps and drags move it, so its own picture everywhere
+    if (!this.asleep && this.hooks.place && this.hooks.place.placing) return this.setCursor(cursorFor('place'));
     if (overMachine) return this.setCursor(cursorFor('pick'));
     if (this.asleep) return this.setCursor('default');
     // a machine shows its job: the one lit on its job ring (jobring.js, set as this.jobs by main) or its own
@@ -192,6 +228,7 @@ export class Input {
     if (m && this.workHint === false && typeof m.canWorkAt === 'function') return this.setCursor(cursorFor('no'));
     // the tower crane: its picture over something the hook can pick up, a "no" sign where the hook can't reach
     if (m && this.craneHint) return this.setCursor(cursorFor(this.craneHint === 'hook' ? 'crane' : 'no'));
+    if (!m && this.tool === 'push') return this.setCursor(cursorFor(this.held ? 'grab' : 'push'));   // the hand: open, or holding
     this.setCursor(m ? cursorFor(this.jobs ? this.jobs.cursorId(m) : machineCursorId(m.action)) : cursorFor(this.tool));
   }
   // the selected machine's order for a tap: a move, it just drives there (no digging, dumping or other job). Only a
@@ -233,6 +270,11 @@ export class Input {
     this.craneHint = !over && w && m && typeof m.hookHint === 'function' ? m.hookHint(w.x, w.z) : null;
     this.updateCursor(over);
     if (this.hover && this.carry > 0 && this.ptrs.size === 0) this.carryAt = this.hover.clone();
+    // the hand's catch follows the mouse (on the preserve's whole map, not only the sim window)
+    if (this.held && this.ptrs.size === 0 && this.handDown < 0 && w && this.onMap(w)) { this.handAt = { x: w.x, z: w.z }; this.hooks.wake(); }
+    // the depth or height picture by the pointer, while a machine that digs or builds is picked
+    const kind = !over && w && this.onMap(w) ? this.levelKind(m) : null;
+    if (kind) this.gauge.show(kind, this.levelOf(m, kind), e.clientX, e.clientY); else this.gauge.hide();
   }
 
   // ---------- events ----------
@@ -247,7 +289,7 @@ export class Input {
     if (this.ptrs.size === 0 && this.cornerCombo(e.clientX - r.left, e.clientY - r.top, r.width, r.height)) return;
     try { this.canvas.setPointerCapture(e.pointerId); } catch (err) { /* fine */ }
     const p = { id: e.pointerId, x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, t0: performance.now(), moved: false,
-      machine: null, mode: null, last: null, cur: null, scooped: false, hadLoad: this.carry > 0, blade: 0 };
+      machine: null, mode: null, last: null, cur: null, scooped: false, hadLoad: this.carry > 0, hand: null };
     this.ptrs.set(e.pointerId, p);
     // a second finger: pinch to zoom and drag to look around. Whatever the first finger was doing stops.
     if (this.ptrs.size === 2) {
@@ -259,7 +301,7 @@ export class Input {
     }
     if (this.ptrs.size > 2) return;
     // the mouse's right or middle button looks around
-    if (e.pointerType === 'mouse' && (e.button === 1 || e.button === 2)) { p.mode = 'pan'; return; }
+    if (e.pointerType === 'mouse' && (e.button === 1 || e.button === 2)) { p.mode = 'pan'; if (e.button === 2 && this.machine && !this.asleep) p.assistTo = this.machineAt(p.x, p.y); return; }   // (crew hook: assistPick)
     if (this.asleep) return;
     if (this.hooks.place && this.hooks.place.placing) { p.mode = 'place'; p.grab = this.hooks.place.grab(p.x, p.y); return; }   // a quick-build plan waiting to be placed (buildjob.js)
     p.machine = this.machineAt(p.x, p.y);
@@ -268,10 +310,10 @@ export class Input {
     p.cur = w && this.sand.inside(w.x, w.z, 0.05) ? w : null;
     if (this.machine) { p.mode = 'machine'; return; }
     p.mode = this.tool;
+    if (p.mode === 'push') { this.handPress(p, w && this.onMap(w) ? w : null); this.checkCornerHold(); return; }
     if (!p.cur) return;
     p.last = p.cur.clone();
     if (p.mode === 'shovel' && this.carry <= 0) { this.scoop(p.cur); p.scooped = true; }
-    if (p.mode === 'push') p.blade = Math.max(0, this.sand.heightAt(p.cur.x, p.cur.z) - this.brushR * 0.3);
     if (p.mode === 'water') this.pourWater(p.cur, 0.05, true);
     this.checkCornerHold();
   }
@@ -297,6 +339,7 @@ export class Input {
     if (p.mode === 'pan') { this.hooks.panBy(p.x - px, p.y - py); return; }
     if (p.mode === 'place') { if (p.grab) this.hooks.place.dragTo(p.x, p.y); else if (p.moved && this.ptrs.size === 1) this.hooks.panBy(p.x - px, p.y - py); this.hooks.wake(); return; }
     if (!p.moved || p.machine || this.asleep || this.ptrs.size > 1 || !p.mode) return;
+    if (p.mode === 'push') { this.handMove(p); return; }
     const w = this.worldAt(p.x, p.y);
     const inWin = !!w && this.sand.inside(w.x, w.z, 0.05);
     p.cur = inWin ? w : null;
@@ -315,11 +358,10 @@ export class Input {
       if (P.to(w)) this.fingerLevel = Math.min(1, this.fingerLevel + 0.15);
       return;
     }
-    if (!p.last) { p.last = w.clone(); if (p.mode === 'push') p.blade = Math.max(0, this.sand.heightAt(w.x, w.z) - this.brushR * 0.3); return; }
+    if (!p.last) { p.last = w.clone(); return; }
     const d = Math.hypot(w.x - p.last.x, w.z - p.last.z);
     if (d < this.sand.dx * 0.8) return;
     if (p.mode === 'shovel') this.shovelDrag(p, w);
-    else if (p.mode === 'push') this.pushDrag(p, w);
     else if (p.mode === 'bucket') this.bucketDrag(w, d);
     else if (p.mode === 'water') this.pourWater(w, d * 0.35, false);
     p.last = w.clone();
@@ -332,20 +374,22 @@ export class Input {
     if (!p) return;
     e.preventDefault();
     if (this.ptrs.size < 2) this.pinch = null;
-    if (p.mode === 'pan' || p.mode === 'pan2') return;
+    if (p.mode === 'pan' || p.mode === 'pan2') { if (p.assistTo && !p.moved) this.assistPick(p.assistTo); return; }   // (crew hook: assistPick)
     const quick = performance.now() - p.t0 < TAP_MS && !p.moved;
-    if (p.mode === 'place') { this.hooks.place.letGo(p.x, p.y, !p.moved); this.hooks.wake(); return; }
+    if (p.mode === 'place') { this.hooks.place.letGo(p.x, p.y, !p.moved); this.hooks.wake(); this.updateCursor(null); return; }
     if (this.asleep) { if (quick && this.ptrs.size === 0) this.sleepyTap(); return; }
-    if (p.machine) { if (!p.moved) this.tapMachine(p.machine); return; }
+    if (p.machine) { if (!p.moved && !(performance.now() - p.t0 >= ASSIST_MS && this.assistPick(p.machine))) this.tapMachine(p.machine); return; }   // (crew hook: a long press assists)
+    if (p.mode === 'push') { this.handUp(p, quick); return; }
     // toys hop, crabs hide, the gull flies off and the worker waves when tapped
     // (not with the crane picked: then a tap on a toy, rock or stick is for the hook)
     const craneTap = p.mode === 'machine' && this.machine && this.machine.kind === 'crane';
     const poked = quick && p.cur && this.hooks.poke && !craneTap ? this.hooks.poke(p.cur) : false;
     if (p.mode === 'machine') { this.machineUp(p, quick); return; }
     if (p.mode === 'shovel') {
-      // a tap that just filled the shovel keeps the load; anything else puts it down where the finger lifts
-      if (quick && p.scooped) { if (p.cur) this.carryAt = p.cur.clone(); return; }
-      if (p.cur && this.carry > 0) this.dump(p.cur);
+      // what this press dug (a tap's scoop, a drag's trench) stays on the shovel, and so does a load dragged along;
+      // only a tap with a load on (no drag) puts it down, there
+      if (p.scooped || p.dug || p.moved) { if (p.cur && this.carry > 0) this.carryAt = p.cur.clone(); return; }
+      if (p.hadLoad && p.cur && this.carry > 0) this.dump(p.cur);
       return;
     }
     if (p.mode === 'bucket' && quick && p.cur) {
@@ -360,6 +404,7 @@ export class Input {
   cancel(e) {
     const p = this.ptrs.get(e.pointerId);
     if (p && p.mode === 'machine') this.marker.cancel();
+    if (p && p.hand) this.letGo();
     this.ptrs.delete(e.pointerId); this.clearHold();
     if (this.ptrs.size < 2) this.pinch = null;
   }
@@ -369,6 +414,16 @@ export class Input {
     if (now - this.lastSleepy > 700) { this.lastSleepy = now; this.audio.sleepy(); }
   }
 
+  // ---- crew hook (teamup.js assist) ----
+  // left click picks a machine; with one picked, a right click (or a long press, on touch) on another machine teams it
+  // up to help the picked one on its job: a dump truck carries a digger's sand, a digger fills a truck, two dozers share
+  // a patch... (teamup.js). A pair that can't help each other gets the soft "no". False: nothing picked to help.
+  assistPick(o) {
+    const m = this.machine;
+    if (!m || !o || o === m || this.asleep) return false;
+    if (assist(m, o)) { this.audio.tock(); this.hooks.wake(); } else this.nope(o);
+    return true;
+  }
   tapMachine(m) {
     if (this.sel !== m) {
       const awake = m.isAwake();
@@ -408,6 +463,7 @@ export class Input {
           if (no) P.drop(no);
           if (!s.region.count) { this.nope(m); return; }
         }
+        this.stampLevel(m, s.region);   // how deep it digs or how high it builds (the mouse wheel)
         // the preserve: paint far from the machine (or beyond the window) sends it driving there first, and the
         // painted patch becomes its job when it arrives
         const go = () => this.areaOrder(m, s.region);
@@ -472,8 +528,8 @@ export class Input {
   }
 
   shovelDrag(p, w) {
-    // keep digging until the shovel is full, then just carry the load along
-    if (!p.hadLoad && this.carry < this.capacity() * 0.97) {
+    // keep digging until the shovel is full (a part load is topped up), then just carry the load along
+    if (this.carry < this.capacity() * 0.97) {
       const r = this.brushR, mo = { v: 0 };
       const ground = this.sand.heightAt(w.x, w.z);
       const got = this.sand.cutBelow(w.x, w.z, r * 0.8, Math.max(0, ground - r * 0.3), this.capacity() - this.carry, mo);
@@ -483,6 +539,7 @@ export class Input {
         this.carryMoist = (this.carryMoist * this.carry + mo.v * keep) / (this.carry + keep);
         this.carryKind(mo.mat, keep);
         this.carry += keep;
+        p.dug = true;
         this.scrapeLevel = Math.min(1, this.scrapeLevel + 0.4);
         if (fly > 0) this.particles.spill({ x: w.x, y: ground + 0.08, z: w.z }, fly, mo.v, 3, 1.4, 2.6, 0, 0, mo.mat);
       }
@@ -507,39 +564,165 @@ export class Input {
     this.hooks.wake();
   }
 
-  // a blade: everything above the blade height moves forward into a pile that rolls along in front
-  pushDrag(p, w) {
-    const r = this.brushR, s = this.sand;
-    const a = p.last, len = Math.hypot(w.x - a.x, w.z - a.z);
-    const dirx = (w.x - a.x) / len, dirz = (w.z - a.z) / len;
-    const steps = Math.max(1, Math.ceil(len / (s.dx * 1.2)));
-    const mo = { v: 0 };
-    let moved = 0, kind = 0;
-    for (let k = 1; k <= steps; k++) {
-      const t = k / steps, x = a.x + (w.x - a.x) * t, z = a.z + (w.z - a.z) * t;
-      if (!s.inside(x, z)) continue;
-      const g = s.heightAt(x, z);
-      // the blade follows the ground down at once, and climbs only slowly (so it rides up a slope, not over its own pile)
-      p.blade = Math.min(p.blade + (len / steps) * 0.12, Math.max(0, g - r * 0.25));
-      const got = s.cutBelow(x, z, r, p.blade, 1e9, mo);
-      if (got <= 0) continue;
-      moved += got; kind = mo.mat;
-      const fx = x + dirx * r * 1.15, fz = z + dirz * r * 1.15;
-      if (s.inside(fx, fz)) s.addMound(fx, fz, r * 0.85, got, mo.v, kind);
-      else s.addMound(x, z, r * 0.85, got, mo.v, kind);   // at the wall the sand piles up against it
+  // ---------- the hand: picks things up and sets them down ----------
+  get props() { return this.hooks.props ? this.hooks.props() : null; }
+  // the thing lying out on the ground nearest the finger (a rock, a stick, a log, a toy), or null: within about a
+  // fingertip, however far out the view is
+  propAt(w) {
+    const P = this.props;
+    if (!P || !P.hookable || !w) return null;
+    const ppu = this.hooks.pixelsPerUnit ? this.hooks.pixelsPerUnit() : 0;
+    const r = Math.max(0.45, Math.min(1.6, ppu > 0 ? 30 / ppu : 0.6));
+    return P.hookable(w.x, w.z, r);
+  }
+  handPress(p, w) {
+    if (this.asleep) return;
+    if (this.held && this.handDown < 0) {
+      // holding something already: it comes over to the finger, and goes down where the finger lifts
+      p.hand = 'move';
+      if (w) this.handAt = { x: w.x, z: w.z };
+      this.hooks.wake();
+      return;
     }
-    if (moved > 0) {
-      this.scrapeLevel = Math.min(1, this.scrapeLevel + Math.min(0.6, moved * 0.01));
-      if (Math.random() < 0.6) {
-        // grains tumble off the top of the pile in front of the blade
-        const fx = w.x + dirx * r * 1.2, fz = w.z + dirz * r * 1.2, gy = s.inside(fx, fz) ? s.heightAt(fx, fz) : 0;
-        const side = (Math.random() - 0.5) * r * 1.4;
-        for (let q = 0; q < 2; q++) this.particles.grains.roll(fx - dirz * side + (Math.random() - 0.5) * 0.3, fz + dirx * side + (Math.random() - 0.5) * 0.3, dirx * 1.4, dirz * 1.4, mo.v, kind);
-        this.particles.grains.fling(fx, gy + 0.1, fz, 0, mo.v, 2, 1.2, 2, dirx, dirz, kind);
-        if (mo.v < 0.45 && kind !== 2) this.particles.dust({ x: fx, y: gy, z: fz }, 1);
-      }
-    }
+    const t = this.handDown < 0 ? this.propAt(w) : null;
+    if (!t) return;   // nothing there to pick up: the hand does nothing (the sand stays as it is)
+    p.hand = 'grab';
+    this.grab(t);
+  }
+  handMove(p) {
+    if (!p.hand || !this.held) return;
+    const w = this.worldAt(p.x, p.y);
+    if (w && this.onMap(w)) { this.handAt = { x: w.x, z: w.z }; this.hooks.wake(); }
+  }
+  handUp(p, quick) {
+    if (p.hand === 'grab' && quick) { this.hooks.wake(); return; }   // a tap picks it up and keeps holding it
+    if (p.hand) { this.handMove(p); this.letGo(); return; }
+    // nothing held: a tap still says hello (toys hop, crabs hide, the worker waves) or knocks a cone
+    if (quick && p.cur && this.hooks.poke) this.hooks.poke(p.cur);
+    else if (quick && !p.cur) this.tapScenery(p.x, p.y);
+  }
+  grab(t) {
+    this.props.hold(t);
+    this.held = t; this.handLift = 0; this.handDown = -1;
+    this.handAt = { x: t.x, z: t.z };   // it lifts where it lies, then follows the finger
+    this.heldRest = t.y - this.groundAt(t.x, t.z);   // how it sat in the ground (a log sinks in a little)
+    if (this.audio.bonk) this.audio.bonk(0.18, 1.6);   // a soft little pop
+    this.updateCursor(null);
     this.hooks.wake();
+  }
+  // set what the hand holds down: it lowers onto the ground where it is going (clear of the machines, inside the
+  // sandbox for the sandbox's own things), then lies there as before
+  letGo() {
+    const t = this.held;
+    if (!t || this.handDown >= 0) return;
+    const P = this.props, s = this.sand, r = t.spec.r || 0.5;
+    let x = this.handAt ? this.handAt.x : t.x, z = this.handAt ? this.handAt.z : t.z;
+    for (let k = 0; k < 4; k++) {
+      if (!t.loose) {   // the sandbox's own things stay in the sand (the preserve's logs and rocks go anywhere on its map)
+        const lim = s.size / 2 - r - 0.2, ox = s.ox || 0, oz = s.oz || 0;
+        x = ox + Math.max(-lim, Math.min(lim, x - ox)); z = oz + Math.max(-lim, Math.min(lim, z - oz));
+      }
+      if (!P || !P.clearance) break;
+      const c = P.clearance(x, z, this._dir || (this._dir = [0, 0])) - (r * 0.6 + 0.35);
+      if (c >= 0) break;
+      x += this._dir[0] * (-c + 0.05); z += this._dir[1] * (-c + 0.05);
+    }
+    this.handAt = { x, z };
+    this.handDown = 0;
+    this.hooks.wake();
+  }
+  groundAt(x, z) { const s = this.sand; return s.inside(x, z) || s.far ? s.heightAt(x, z) : 0; }
+  // once a frame: what the hand holds glides after the finger, lifted, with its soft shadow under it
+  updateHand(dt, time) {
+    const t = this.held, sh = this.handShadow;
+    if (!t) { if (sh.visible) { sh.visible = false; return true; } return false; }
+    if (t.st !== 'held') { this.held = null; sh.visible = false; this.updateCursor(null); return true; }   // raked smooth
+    if (this.asleep) this.letGo();
+    const a = this.handAt || t, k = Math.min(1, dt * (this.handDown >= 0 ? 20 : 12));
+    const x = t.x + (a.x - t.x) * k, z = t.z + (a.z - t.z) * k;
+    if (this.handDown >= 0) this.handDown = Math.min(1, this.handDown + dt / HAND_DOWN);
+    else this.handLift = Math.min(1, this.handLift + dt / 0.25);
+    const up = this.handDown >= 0 ? 1 - this.handDown : this.handLift;
+    const e = up * up * (3 - 2 * up);
+    const g = this.groundAt(x, z), rest = g + Math.min(0, this.heldRest || 0);
+    t.x = x; t.z = z;
+    t.y = rest + e * (HAND_LIFT + Math.sin(time * 2.4) * 0.03);
+    const o = t.obj;
+    o.position.set(t.x, t.y, t.z);
+    // held up it hangs level, turned as it lay, with a little sway as it moves
+    const sway = Math.max(-0.25, Math.min(0.25, ((a.x - t.x) + (a.z - t.z)) * 0.6));
+    this._q = this._q || new THREE.Quaternion(); this._e = this._e || new THREE.Euler();
+    this._e.set(sway * e, t.yaw, -sway * e, 'YXZ');
+    o.quaternion.slerp(this._q.setFromEuler(this._e), Math.min(1, dt * 8));
+    // the shadow: a soft dark spot on the ground, smaller and darker as it comes down
+    const R = (t.spec.r || 0.5) * (1.5 + e * 0.5);
+    sh.visible = true;
+    sh.position.set(t.x, g + 0.03, t.z);
+    sh.scale.set(R * 2, 1, R * 2);
+    sh.material.opacity = 0.38 - e * 0.14;
+    if (this.handDown >= 1) {
+      // down on the ground: it lies there as before (and is the crane's and the machines' again)
+      t.x = a.x; t.z = a.z; t.y = this.groundAt(a.x, a.z) + Math.min(0, this.heldRest || 0);
+      o.position.set(t.x, t.y, t.z);
+      this.props.release(t);
+      if (this.audio.bonk) this.audio.bonk(t.spec.heavy ? 0.3 : 0.2, t.spec.heavy ? 0.7 : 1.1);
+      this.held = null; this.handDown = -1; this.handLift = 0; this.handAt = null;
+      sh.visible = false;
+      this.updateCursor(null);
+    }
+    return true;
+  }
+
+  // the day is over: the shovel's load goes down where it is (inside the sand), and so does what the hand holds
+  putDownAll() {
+    if (this.carry > 0) {
+      const s = this.sand, a = this.carryAt, lim = s.size / 2 - 1, ox = s.ox || 0, oz = s.oz || 0;
+      const x = a ? ox + Math.max(-lim, Math.min(lim, a.x - ox)) : ox, z = a ? oz + Math.max(-lim, Math.min(lim, a.z - oz)) : oz;
+      this.dump(new THREE.Vector3(x, s.heightAt(x, z), z));
+    }
+    if (this.held) { this.letGo(); this.handDown = 1; this.updateHand(0, 0); }
+  }
+
+  // ---------- the mouse wheel's depth and height for a machine's painted patch ----------
+  // 'dig' when the picked machine's painted patch digs ground away, 'build' when it builds it up, else null
+  levelKind(m) {
+    if (!m || m.parked) return null;
+    const job = this.jobs && this.jobs.job ? this.jobs.job(m) : null;
+    if (job) return DIG_JOBS.has(job) ? 'dig' : BUILD_JOBS.has(job) ? 'build' : null;
+    return DIG_KINDS.has(m.kind) ? 'dig' : null;
+  }
+  levelOf(m, kind) { const L = this.levels.get(m); return (L && L[kind]) || 1; }
+  setLevel(m, kind, v) {
+    let L = this.levels.get(m);
+    if (!L) this.levels.set(m, L = { dig: 1, build: 1 });
+    L[kind] = Math.max(1, Math.min(LEVELS, v | 0));
+  }
+  // d: wheel travel in pixels (down is positive). Down digs deeper, up builds higher: the wheel turns the way the
+  // ground goes. True when the wheel was used for this (even at the end of the range), false to let it zoom.
+  wheelLevel(d, px, py) {
+    const m = this.machine, kind = this.levelKind(m);
+    if (!kind || this.asleep) return false;
+    if (Math.sign(d) !== Math.sign(this.wheelAcc)) this.wheelAcc = 0;
+    this.wheelAcc += d;
+    const steps = Math.trunc(this.wheelAcc / WHEEL_NOTCH);
+    if (steps) {
+      this.wheelAcc -= steps * WHEEL_NOTCH;
+      const was = this.levelOf(m, kind);
+      this.setLevel(m, kind, was + (kind === 'dig' ? steps : -steps));
+      if (this.levelOf(m, kind) !== was && this.audio.ready && this.audio.bonk) this.audio.bonk(0.12, kind === 'dig' ? 1.6 - 0.1 * this.levelOf(m, kind) : 1.2 + 0.1 * this.levelOf(m, kind));
+    }
+    this.gauge.show(kind, this.levelOf(m, kind), px, py, true);
+    this.hooks.wake();
+    return true;
+  }
+  // a painted stroke takes the picked level with it (region.js stroke): deep, how much deeper than usual it digs
+  // (world units, machines.js workArea and the diggers), and lift, how many times the usual it brings (jobring.js)
+  stampLevel(m, reg) {
+    const kind = this.levelKind(m), st = reg && reg.stroke;
+    if (!kind || !st) return;
+    const L = this.levelOf(m, kind);
+    if (kind === 'dig' && L > 1) st.deep = (L - 1) * DEEP_STEP;
+    if (kind === 'build' && L > 1) st.lift = L;
   }
 
   // count what went onto the shovel by kind; the load is whatever most of it is
@@ -669,6 +852,7 @@ export class Input {
       if (x || y) { this.hooks.panBy(-x * sp, -y * sp); busy = true; }
     }
     busy = this.updateLoad(time) || busy;
+    busy = this.updateHand(dt, time) || busy;
     this.audio.setFinger(this.fingerLevel);
     if (this.audio.setScrape) this.audio.setScrape(this.scrapeLevel);
     if (this.audio.setPour) this.audio.setPour(this.pourLevel);

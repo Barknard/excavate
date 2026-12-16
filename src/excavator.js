@@ -8,8 +8,10 @@ import * as D from './detail.js';
 import * as FD from './fleetdetail.js';
 import { ExcavatorPB as PartBuilder } from './detail.js';   // folds the plain toon paints into one atlas mesh per part
 import { Region, inArea, strokeOf, alongStroke } from './region.js';
-import { recruit, letGo, freshPart } from './team.js';
+import { recruit, letGo, freshPart, truckComing } from './team.js';
 import { GROUND } from './sim.js';
+import { partLocal } from './grains.js';
+import { setUnloadSpot, unloadSpotOf } from './teamup.js';
 import { aroundFixed, clearOfFixed } from './crane.js';
 import { settle, settled, takenBy, overlapAt, blocked, traffic, bump, backOff, sideStep, clearOf, askAside, takeGiveWay, passGiveWay, standoff, moved as movedNow } from './contact.js';
 
@@ -31,6 +33,11 @@ const CAPACITY = 46; // bucket volume in sand-cell units (a big, satisfying scoo
 const TEETH = new THREE.Vector3(0, -0.15, 0.95);   // tooth tips, bucket frame
 const CUTTER = new THREE.Vector3(0, -0.05, 0.55);  // middle of the bucket mouth, bucket frame
 const BUCKET_BACK = new THREE.Vector3(0, 0.05, 0.1); // back of the bucket shell, bucket frame
+const LOAD_C = new THREE.Vector3(0, 0.05, 0.42);     // the middle of the load in the bucket, bucket frame
+// a scoop fills the bucket over about this long of the drag (the bite is taken bit by bit as the teeth go through the
+// ground, not all at once), and this share of each bite is thrown up into the bucket as grains (the rest goes in
+// straight away, under them)
+const FILL_T = 0.85, TOSS = 0.4;
 
 const ease = (t) => t < 0 ? 0 : t > 1 ? 1 : t * t * (3 - 2 * t);
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -114,6 +121,8 @@ class Bar {
     this.mesh.scale.set(1, 1, len);
   }
 }
+
+const EX_VISIT = 0.3;   // about how deep one scoop digs a spot (a deeper Dig digs it again: digAgain)
 
 export class Excavator {
   constructor({ sand, audio, particles, home, terrain }) {
@@ -324,7 +333,14 @@ export class Excavator {
       l.position.set(lx, 2.06, cz + 0.61);
       this.upper.add(l);
     }
-    this.beacon = new Beacon({ dotTexture: this.particles.dotTexture, drop: 2.05 });
+    // its pool of light fades where it would fall under the digger itself (its footprint, as for the fleet's machines)
+    const shade = (x, z) => {
+      const p = this.root.position, h = this.heading, dx = x - p.x, dz = z - p.z;
+      const lx = dx * Math.cos(h) - dz * Math.sin(h), lz = dx * Math.sin(h) + dz * Math.cos(h);
+      const out = Math.max(Math.abs(lx - this.boxOffset.x) - this.halfSize.x, Math.abs(lz - this.boxOffset.z) - this.halfSize.z);
+      return Math.min(1, Math.max(0, (out + 0.1) / 0.8));
+    };
+    this.beacon = new Beacon({ dotTexture: this.particles.dotTexture, drop: 2.05, shade });
     this.beacon.group.position.set(cx + 0.25, 2.055, cz - 0.3);
     this.upper.add(this.beacon.group);
     this.exhaustTip = new THREE.Object3D();
@@ -649,7 +665,7 @@ export class Excavator {
   digArea(spots, polygon) {
     if (this.parked) return false;
     this.keepClear = polygon;
-    const pts = spots.map((s) => { const p = this.clampInside(s); p.order = true; p.area = true; if (s.cells) p.cells = s.cells; if (s.seq !== undefined) p.seq = s.seq; return p; });
+    const pts = spots.map((s) => { const p = this.clampInside(s); p.order = true; p.area = true; if (s.cells) p.cells = s.cells; if (s.seq !== undefined) p.seq = s.seq; if (s.deep) { p.deep = s.deep; p.floor = s.floor; } return p; });
     this.orders.push(...pts);
     this.idle = 0;
     if (this.state === 'asleep' || this.state === 'sleeping') this.wake();
@@ -720,7 +736,7 @@ export class Excavator {
     this.idle = 0; this.napAfter = null; this.asideGoal = null;
     if (!this.isAwake()) { this.orders.push(p); this.wake(); return true; }
     if (this.state === 'ready' || (this.state === 'driving' && this.drive && (this.drive.aside || this.drive.go))) this.startTarget(p);
-    else this.orders.push(p);   // digging: it goes there once this scoop is done
+    else this.orders.unshift(p);   // digging: it goes there once this scoop is done (ahead of the rest of a painted patch)
     return true;
   }
   // a painted Region (or an old outline polygon): dig out exactly the painted cells. Paint added while it is still
@@ -740,6 +756,9 @@ export class Excavator {
     if (part !== reg && !part.stroke) part.stroke = reg.stroke;
     const st = strokeOf(part);
     if (st) { alongStroke(spots, st, 1.0); const s0 = this.seqN = (this.seqN || 0) + 1000; for (const s of spots) s.seq += s0; }
+    // dug deeper (the mouse wheel's depth, input.js): each spot is dug again until it is that much deeper than one scoop
+    // takes it from the ground it has now (digAgain)
+    if (st && st.deep > 0) for (const s of spots) { s.deep = st.deep; s.floor = this.ground(s.x, s.z) - EX_VISIT - st.deep; }
     this.digArea(spots, this.area);
     if (!this.haulMate && this.fleet) {
       const I = this.area.info();
@@ -939,8 +958,9 @@ export class Excavator {
     // light exhaust while working
     if (running && this.state !== 'waking' && Math.random() < dt * (1 + this.rpm * 5)) this.puff(1, 0.12 + this.rpm * 0.1);
 
-    this.loadMesh.visible = this.load > 0.5;
-    if (this.loadMesh.visible) { const s = Math.min(1, 0.35 + this.load / CAPACITY * 0.75); this.loadMesh.scale.set(s * 1.05, s * 0.55, s * 1.1); this.loadMesh.material = this.mats.looks[this.loadMat] || this.mats.sand; }
+    // the load in the bucket grows from a small lump as the bite comes in (no jump to a full bucket)
+    this.loadMesh.visible = this.load > 0.15;
+    if (this.loadMesh.visible) { const s = Math.min(1, 0.15 + 0.88 * Math.sqrt(this.load / CAPACITY)); this.loadMesh.scale.set(s * 1.05, s * 0.55, s * 1.1); this.loadMesh.material = this.mats.looks[this.loadMat] || this.mats.sand; }
     const busy = this.state !== 'asleep' || this.shake > 0 || (this.ride && !this.ride.settled());
     this.restful = !busy && this.lights <= 0;
     return busy;
@@ -1185,21 +1205,7 @@ export class Excavator {
     const T = this.target;
     const pol = this.toLowerPolar(T);
     const gT = this.lower.worldToLocal(new THREE.Vector3(T.x, this.ground(T.x, T.z), T.z)).y - UPPER_Y;
-    // a dump truck waiting within reach gets the sand (the foreman's order: the fuller truck first, so it fills and goes)
-    const F = this.fleet && this.fleet.foreman;
-    if (this.fleet) for (const o of (F ? F.trucksFor(this) : this.fleet)) {
-      if (o === this || typeof o.canReceive !== 'function' || !o.canReceive()) continue;
-      const b = o.bedWorld();
-      const bp = this.toLowerPolar(b);
-      if (bp.r > 2.2 && bp.r < 4.5) {
-        this.dump = { sw: bp.swing, r: bp.r, truck: o };
-        this.plan = { swing: pol.swing, r: Math.max(2.0, Math.min(4.6, pol.r)), g: gT };
-        this.fromPose = { ...this.pose };
-        this.bitten = false;
-        return;
-      }
-    }
-    // dump side: whichever side is lower, so piles spread instead of towering
+    // dump side on the ground: whichever side is lower, so piles spread instead of towering
     const sides = [];
     for (const off of [1.55, 2.2, 2.75]) for (const sd of [1, -1]) {
       const sw = pol.swing + sd * off;
@@ -1212,11 +1218,16 @@ export class Excavator {
       sides.push({ sd, sw, score });
     }
     sides.sort((a, b) => a.score - b.score);
-    this.dump = { ...sides[0], r: 3.0, truck: null };
+    this.groundSide = sides[0];
+    // a dump truck waiting within reach gets the sand (the foreman's order: the fuller truck first, so it fills and goes);
+    // else, with a truck of its team on its way, it digs and holds the full bucket up until the truck is beside it
+    this.dump = this.truckInReach() || this.groundDump();
     this.plan = { swing: pol.swing, r: Math.max(2.0, Math.min(4.6, pol.r)), g: gT };
     this.fromPose = { ...this.pose };
     this.bitten = false;
   }
+  // tipping beside itself (holding for a truck first if one of its team is coming)
+  groundDump() { return { ...this.groundSide, r: 3.0, truck: null, wait: this.truckComing(), waited: 0 }; }
 
   updateDig(dt) {
     const p = this.pose, pl = this.plan;
@@ -1243,16 +1254,26 @@ export class Excavator {
         load = 1;
         this.applyPose(false);
         const cutter = this.pointOnBucket(CUTTER), tip = this.pointOnBucket(TEETH);
-        let got = 0;
+        let got = 0, mw = 0, gk = 0, km = 0;
         const mo = { v: 0 };
         const mid = tip.clone().lerp(cutter, 0.5);
+        // what the teeth take this frame: no more than the bucket fills by in a frame, nor than it still has room for
+        const room = Math.min(CAPACITY - this.load - (this.incoming || 0), CAPACITY * dt / FILL_T);
         for (const q of [tip, mid, cutter]) {
-          const g = this.sand.cutBelow(q.x, q.z, 0.52, Math.max(0, q.y), CAPACITY - this.load, mo);
-          if (g > 0) { this.loadMoist = (this.loadMoist * this.load + mo.v * g) / (this.load + g); loadKind(this, mo.mat, g); this.load += g; got += g; }
+          const g = this.sand.cutBelow(q.x, q.z, 0.52, Math.max(0, q.y), room - got, mo);
+          if (g > 0) { got += g; mw += g * mo.v; if (g > gk) { gk = g; km = mo.mat; } }
+        }
+        if (got > 0) {
+          // part of the bite rolls up over the teeth into the bucket as grains (caught there: takeGrain), the rest is in
+          const C = this.pointOnBucket(LOAD_C), m = mw / got;
+          const ty = Math.max(tip.y, this.sand.heightAt(tip.x, tip.z)) + 0.04;   // the teeth are in the ground: from its top
+          const up = this.particles.grains.toss(got * TOSS, tip.x, ty, tip.z, C.x, C.y + 0.1, C.z, m, km, this);
+          const rest = got - up;
+          if (rest > 0) { this.loadMoist = (this.loadMoist * this.load + m * rest) / (this.load + rest); loadKind(this, km, rest); this.load += rest; }
         }
         this.audio.setScrape(Math.min(1, got / (dt * 40)));
         this.strain = Math.min(1, got / (dt * 60));
-        if (got > 0 && Math.random() < 0.5) this.particles.spray(tip, 2, this.loadMat);
+        if (got > 0 && Math.random() < 0.3) this.particles.spray(tip, 2, km);
         break;
       }
       case 3: // lift clear
@@ -1270,23 +1291,15 @@ export class Excavator {
         p.th = lerp(f.th, -0.35, k);
         p.y = lerp(f.y, this.dumpGround() + B + 0.9, k);
         if (k > 0.25 && this.load > 0) {
-          const rate = CAPACITY * dt / (d * 0.6);
-          const out = Math.min(this.load, rate);
-          this.load -= out;
           const lip = this.pointOnBucket(TEETH);
           const c = this.pointOnBucket(CUTTER);
           const gx = (lip.x + c.x) / 2, gz = (lip.z + c.z) / 2;
-          const lim = (this.sand.bound ?? this.sand.size / 2) - 0.4;
           const tr = this.dump.truck;
-          const took = tr && tr.canReceive() ? tr.receive(out, this.loadMoist, this.loadMat) : 0;
-          if (out - took > 1e-6) {
-            // part of each pour falls as big grains from the bucket lip and piles up where they land
-            const fall = (out - took) * 0.4;
-            this.sand.addMound(Math.max(-lim, Math.min(lim, gx)), Math.max(-lim, Math.min(lim, gz)), 0.75, out - took - fall, this.loadMoist, this.loadMat);
-            this.particles.drop(lip, fall, this.loadMoist, 2, 0.45, this.loadMat);
-          }
-          this.particles.pour(lip, tr ? tr.bedWorld().y : this.ground(gx, gz), 5, this.loadMoist, this.loadMat);
-          if (this.loadMat !== 2 && Math.random() < dt * 14) this.particles.dust({ x: gx, y: this.ground(gx, gz) + 0.1, z: gz }, 2);
+          // the load runs out over the lip as a stream of real grains: into the truck's bed when one is under it (the
+          // bed catches them and its heap grows as they land), else onto the ground, where they build the heap
+          this.pourOut(CAPACITY * dt / (d * 0.6), lip, c, tr);
+          this.particles.fines(lip, 2, this.loadMoist, this.loadMat);
+          if (!tr && this.loadMat !== 2 && Math.random() < dt * 10) this.particles.dust({ x: gx, y: this.ground(gx, gz) + 0.1, z: gz }, 2);
           this.audio.setPour(1);
         } else if (this.load <= 0) this.audio.setPour(0);
         break;
@@ -1301,18 +1314,20 @@ export class Excavator {
         break;
     }
     if (this.t >= d) {
+      // lifted clear with a full bucket and no truck beside it yet, but one on its way: hold the load up and wait for
+      // it (no tipping it on the ground beside the dig while a truck is coming)
+      if (this.phase === 3) {
+        // the truck it was going to fill has gone (full, or sent off) while it dug: another one, or wait, or beside
+        const D = this.dump, tr = D.truck;
+        if (tr && !(tr.canReceive() && this.reachOf(tr))) this.dump = this.truckInReach() || this.groundDump();
+        if (this.dump.wait && this.holdFull(dt)) { this.t = d; return 0.3; }
+      }
       this.t = 0;
       this.phase++;
       this.fromPose = { ...this.pose };
       if (this.phase === 5) this.audio.clunk(0.35);
-      if (this.phase === 6 && this.load > 0) { // whatever is left falls out now
-        const lip = this.pointOnBucket(TEETH);
-        const lim = (this.sand.bound ?? this.sand.size / 2) - 0.4;
-        const tr = this.dump.truck;
-        if (tr && tr.canReceive()) this.load -= tr.receive(this.load, this.loadMoist, this.loadMat);
-        if (this.load > 1e-6) this.sand.addMound(Math.max(-lim, Math.min(lim, lip.x)), Math.max(-lim, Math.min(lim, lip.z)), 0.75, this.load, this.loadMoist, this.loadMat);
-        this.load = 0;
-      }
+      if (this.phase === 6 && this.load > 0) this.pourOut(this.load, this.pointOnBucket(TEETH), this.pointOnBucket(CUTTER), this.dump.truck);   // whatever is left falls out now
+      if (this.phase === 6) this.digAgain(this.target);
       if (this.phase === 6 && (this.queued || this.orders.length)) { this.phase = 7; }
       if (this.phase >= 7) {
         const T = this.target;
@@ -1326,6 +1341,83 @@ export class Excavator {
       }
     }
     return load;
+  }
+
+  // a spot of a Dig set deeper (T.deep, T.floor: workArea) that still stands over its floor is dug again next, a few
+  // more times at most (more the deeper it was set); a spot at the usual depth is dug once, as always
+  digAgain(T) {
+    if (!T || !(T.deep > 0) || T.help || this.parkWanted || this.queued || (this.orders[0] && this.orders[0].go)) return false;
+    if ((T.rep || 0) >= 1 + Math.min(8, Math.ceil(T.deep / 0.2))) return false;
+    let g = 0, n = 0;
+    for (const [a, b] of [[0, 0], [0.5, 0], [-0.5, 0], [0, 0.5], [0, -0.5]]) if (this.sand.inside(T.x + a, T.z + b, 0.2)) { g += this.ground(T.x + a, T.z + b); n++; }
+    if (!n || g / n <= T.floor + 0.06) return false;
+    const p = T.clone();
+    p.order = true; p.area = true; p.deep = T.deep; p.floor = T.floor; p.rep = (T.rep || 0) + 1;
+    if (T.cells) p.cells = T.cells;
+    if (T.seq !== undefined) p.seq = T.seq - 0.5;
+    this.orders.unshift(p);
+    return true;
+  }
+  // a hauler that can take sand with its bed in reach of the swing (the foreman's order: the fuller truck first, so it
+  // fills and goes): where to swing to tip into it, or null
+  truckInReach() {
+    if (!this.fleet) return null;
+    const F = this.fleet.foreman;
+    for (const o of (F ? F.trucksFor(this) : this.fleet)) {
+      if (o === this || typeof o.canReceive !== 'function' || !o.canReceive()) continue;
+      const R = this.reachOf(o);
+      if (R) return R;
+    }
+    return null;
+  }
+  // where to swing to tip into hauler o, if its bed is in reach
+  reachOf(o) {
+    const bp = this.toLowerPolar(o.bedWorld());
+    return bp.r > 2.2 && bp.r < 4.5 ? { sw: bp.swing, r: bp.r, truck: o } : null;
+  }
+  // a dump truck of its team is on its way, or will be back (team.js)
+  truckComing() { return truckComing(this); }
+  // the unload spot of this machine's task (teamup.js): set one (x null: take the child's away), or where it is now
+  setUnloadSpot(x, z, opt) { return setUnloadSpot(this, x, z, opt); }
+  get unloadSpot() { return unloadSpotOf(this); }
+
+  // holding a full bucket up for a truck: true while it should keep waiting. A truck coming into reach gets the load;
+  // a team with no truck left (or a very long wait, a truck that cannot get in) and the load goes beside as usual.
+  holdFull(dt) {
+    const D = this.dump;
+    D.waited += dt;
+    this.idle = 0; this.strain = 0;
+    const tr = this.truckInReach();
+    if (tr) { this.dump = tr; return false; }
+    if (D.waited > 120 || this.parkWanted || !this.truckComing()) { D.wait = false; return false; }
+    return true;
+  }
+  // pour up to `want` of the load out of the bucket's lip as real grains (grains.js pourLoad): caught by the truck's
+  // bed (when the truck can catch grains), else they fall and pile up where they land
+  pourOut(want, lip, c, tr) {
+    const G = this.particles.grains;
+    if (tr && typeof tr.catchGrain !== 'function') {
+      // a hauler without a bed that catches grains (the mixer's drum): straight in
+      const took = tr.canReceive() ? tr.receive(Math.min(want, this.load), this.loadMoist, this.loadMat) : 0;
+      this.load -= took; want -= took;
+      if (want <= 1e-9) return;
+    }
+    const vx = (lip.x - c.x) * 0.8, vz = (lip.z - c.z) * 0.8;
+    G.pourLoad(this, want, (lip.x + c.x) / 2, lip.y, (lip.z + c.z) / 2, vx, -0.4, vz, 0.28, tr && tr.catchGrain ? tr : null);
+  }
+  // grains thrown up into the bucket while it digs (grains.js toss): caught round the load, which takes them
+  catchGrain(x, y, z, frame) {
+    if (this.state !== 'digging' || this.phase > 4) return false;
+    const v = partLocal(this, this.bucket, x, y, z, frame);
+    return Math.hypot(v.x * 0.75, v.y - LOAD_C.y, v.z - LOAD_C.z) < 0.45;
+  }
+  takeGrain(vol, moist, mat) {
+    const a = Math.max(0, Math.min(vol, CAPACITY - this.load));
+    if (a <= 0) return 0;
+    this.loadMoist = (this.loadMoist * this.load + moist * a) / (this.load + a);
+    loadKind(this, mat >= 0 && mat < 4 ? mat : this.loadMat | 0, a);
+    this.load += a;
+    return a;
   }
 
   dumpGround() {

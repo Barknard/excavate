@@ -500,16 +500,24 @@ export class Terrain {
     return anySand || wAny;
   }
 
-  // queue rows r0..r1 of the given attributes for the GPU: just columns i0..i1 of each row when that is a small part of
-  // it (a shovel dab sends a few thousand vertices, not whole 512-vertex rows), the whole rows otherwise
+  // queue rows r0..r1 of the given attributes for the GPU: just columns i0..i1 of each row (a shovel dab sends a few
+  // thousand vertices, not whole 512-vertex rows), or the whole rows in one go, whichever costs less. Each separate
+  // piece is a call into WebGL that costs about as much as sending CALL_BYTES more (with many machines busy the pieces
+  // ran to well over a thousand calls a frame), so the slim attributes (one byte or one float a vertex) go up as whole
+  // rows, and the fat ones (three floats) row by row only while the changed columns are a small part of the row.
   queueRows(arrs, r0, r1, i0, i1) {
-    const n = this.sand.n, wide = i1 - i0 + 1;
+    const n = this.sand.n, wide = i1 - i0 + 1, rows = r1 - r0 + 1;
     for (const [a, c] of arrs) {
-      if (wide > n / 3) queueSpan(a, r0 * n * c, (r1 - r0 + 1) * n * c);
+      const bpv = c * a.array.BYTES_PER_ELEMENT;
+      if (CALL_BYTES + rows * n * bpv <= rows * (CALL_BYTES + wide * bpv)) queueSpan(a, r0 * n * c, rows * n * c);
       else for (let r = r0; r <= r1; r++) queueSpan(a, (r * n + i0) * c, wide * c);
     }
   }
 }
+
+// one more call to send a piece of a vertex buffer costs about as much as sending this many more bytes in a call
+// already made (measured in Chrome: about a microsecond a call, a quarter of a millisecond a megabyte)
+const CALL_BYTES = 4096;
 
 // the marks canvas's tiles (pixels) for knowing where there are marks to wipe
 const INK_TILE = 32;

@@ -5,7 +5,7 @@
 // rock).
 // Beside the reset sits quick build: it opens a picker of picture cards (lake, road, hill, nature, castle, quarry), and a
 // tapped card grows that scene in the sand in front of the camera (build.js). A tap outside the cards closes it.
-import { TRAY, HANDLE, HANDLE_UP, GROUND_ICONS, GROUND_COLORS, GROUND_PICK, bucketIcon, BUILD_ICON, SCENE_CARDS } from './tbicons.js';
+import { TRAY, TRAY_TINT, HANDLE, HANDLE_UP, GROUND_ICONS, GROUND_COLORS, GROUND_PICK, bucketIcon, BUILD_ICON, SCENE_CARDS } from './tbicons.js';
 const src = (svg) => 'data:image/svg+xml,' + encodeURIComponent(svg);
 
 const CSS = `
@@ -60,6 +60,7 @@ const CSS = `
   box-shadow:0 0 0 0 rgba(255,154,31,.6);animation:tb-beacon 1.6s ease-in-out infinite}
 @keyframes tb-beacon{0%,100%{box-shadow:0 0 0 0 rgba(255,154,31,.55)}50%{box-shadow:0 0 0 6px rgba(255,154,31,0)}}
 #tools .machines button.awake b{display:block}
+#tools .machines button.tint:not(.on){--c:var(--tc);--d:var(--td)}
 #tools button.reset{--p:0;--c:#fff8ec;--d:#3f8a4c;background:conic-gradient(#7fd18f calc(var(--p)*1turn), var(--c) 0)}
 #tools button.build{--c:#c8f0d2;--d:#3f9a6a}
 #buildPick{position:fixed;inset:0;z-index:9;display:flex;align-items:center;justify-content:center;background:rgba(42,33,24,.28);
@@ -120,7 +121,7 @@ const CSS = `
 `;
 const HOLD = 1.2;   // seconds to hold the reset button, so a stray toddler tap never wipes the sandbox
 
-const TOOLS = [['shovel', 'Shovel: drag to scoop up sand, let go to drop it'], ['push', 'Push: drag to shove sand along'],
+const TOOLS = [['shovel', 'Shovel: drag to scoop up sand, let go to drop it'], ['push', 'Hand: pick up a rock, a stick or a toy, and set it down'],
   ['bucket', 'Bucket: drag to pour new ground, tap for a tower'], ['water', 'Water: drag or hold to pour water']];
 const SIZES = ['S', 'M', 'L', 'XL'];
 // by kind of ground (an index into GROUND in sim.js)
@@ -264,7 +265,10 @@ export class Toolbar {
   setMachines(list) {
     this.mrow.innerHTML = ''; this.machineButtons.clear();
     for (const m of list) {
-      const b = this.button(TRAY[m.kind] || TRAY.excavator, m.label, () => this.onMachine(m));
+      // m.tray: a machine with a picture of its own (the four dump trucks, one per bed colour), its button tinted to match
+      const b = this.button(TRAY[m.tray] || TRAY[m.kind] || TRAY.excavator, m.label, () => this.onMachine(m));
+      const tint = TRAY_TINT[m.tray];
+      if (tint) { b.classList.add('tint'); b.style.setProperty('--tc', tint[0]); b.style.setProperty('--td', tint[1]); }
       this.machineButtons.set(m, b); this.mrow.appendChild(b);
     }
   }

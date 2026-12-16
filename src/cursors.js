@@ -1,5 +1,5 @@
 // Little picture cursors, so the mouse pointer shows what will happen where you click:
-// a hand tool (shovel, pushing hand, bucket, watering can) or the job of the selected machine.
+// a hand tool (shovel, the hand that picks things up, bucket, watering can) or the job of the selected machine.
 // Also used as the icons on the tool bar.
 
 const O = '#2a2118';
@@ -19,8 +19,14 @@ export const ICONS = {
     <rect x="25.5" y="1" width="6" height="4" rx="1.5" transform="rotate(45 28.5 3)" fill="#f5b335"/>
     <path d="M14.5 13.8 L18.2 17.5 L11 26.5 Q6 31 2 30 Q1 26 5.5 21 Z" fill="#9aa3ab"/>
     <path d="M12.5 19.5 L6.5 25.5" stroke="#d7dde2" stroke-width="1.4"/>`, 2, 30),
-  push: svg(`<path d="M6 27 Q3 20 6 15 L9 9 Q10.5 7 12 9 L12 14 L13 5 Q14.5 3 16 5 L16 13 L17 4 Q18.5 2 20 4 L20 13 L21.5 6 Q23 4.5 24.5 6.5 L24 16 Q27 12 29 13.5 Q30 15 28 18 L23 26 Q20 30 14 30 Q9 30 6 27 Z" fill="#ffd9b0"/>
-    <path d="M2 30 L30 30" stroke="#c9a877" stroke-width="2.4"/>`, 16, 29),
+  // the hand: open, ready to pick something up (the palm's middle is the hot spot)
+  push: svg(`<path d="M7 27 Q3 21 6 15 L8.5 10 Q10 8 11.5 10 L12 15 L12.5 5.5 Q14 3.5 15.5 5.5 L16 14 L16.8 4 Q18.3 2 19.8 4 L20 14 L21.5 6.5 Q23 4.8 24.5 6.8 L24 17 Q26.5 13.5 28.8 14.5 Q30.2 16 28.3 19 L23.5 26.5 Q20.5 30.5 15 30.5 Q10 30.5 7 27 Z" fill="#ffd9b0"/>
+    <path d="M12 15 L12 18 M16 14 L16 17.5 M20 14 L20 17.5" stroke="#d99a6c" stroke-width="1.2"/>`, 16, 20),
+  // the hand holding something: a closed fist with a grey pebble in its grip (the pebble is the hot spot)
+  grab: svg(`<path d="M8.5 30 Q8 23 16 22.5 Q24 23 23.5 30 Z" fill="#a3a7ab"/><path d="M12 26 Q13.5 24.5 15.5 24.5" fill="none" stroke="#e6e8ea" stroke-width="1.2"/>
+    <path d="M6 13 Q6 7 11.5 7 L22 7 Q27.5 7 27.5 12.5 L27.5 19 Q27.5 24.5 22 24.5 L11.5 24.5 Q6 24.5 6 19 Z" fill="#ffd9b0"/>
+    <path d="M11.5 7.5 L11.5 13 M16.5 7.5 L16.5 13 M21.8 7.5 L21.8 13" stroke="#d99a6c" stroke-width="1.3"/>
+    <path d="M6.5 15 Q2.5 16 4 20.5 Q7 23.5 12.5 21" fill="#ffd9b0"/>`, 16, 27),
   bucket: svg(`<path d="M7 11 L25 11 L22.5 29 L9.5 29 Z" fill="#f5b335"/><path d="M8 15 L24 15" stroke="#d99a00" stroke-width="1.2"/>
     <path d="M7 11 Q16 -2 25 11" fill="none"/><ellipse cx="16" cy="11" rx="9" ry="2.6" fill="#e3c286"/>
     <circle cx="11" cy="7" r="1.6" fill="#e3c286"/><circle cx="20" cy="5.5" r="1.2" fill="#e3c286"/>`, 16, 30),
@@ -92,6 +98,14 @@ ICONS.crane = svg(`<path d="M7 30 L7 6 M11 30 L11 6" stroke-width="2.4"/><path d
   <path d="M23 11.4 L23 19" stroke-width="1.2"/><rect x="21" y="18.5" width="4" height="3.4" rx="0.8" fill="#d8402f"/>
   <path d="M23 22 L23 23.5 Q23 26 25.2 26 Q27 26 27 24" fill="none" stroke-width="2.2"/>
   <path d="M18 31 Q18 26.5 23.5 26.5 Q29 26.5 29 31 Z" fill="#a3a7ab"/>`, 23, 25);
+// placing a quick-build scene (buildjob.js): its own picture, no words. A see-through green plan tile seen from the
+// game's angle with a little hill and pond on it, and four arrows out of its corners for "move me about"; the
+// middle of the tile is the hot spot, the same spot the plan follows
+ICONS.place = svg(`<path d="M16 7.5 L28.5 16 L16 24.5 L3.5 16 Z" fill="#8fd16a" fill-opacity="0.6" stroke-dasharray="2.6 1.8"/>
+  <path d="M8.5 17 Q12 11.5 15.5 17 Z" fill="#c9965a" stroke-width="1.2"/>
+  <ellipse cx="19.5" cy="17.6" rx="4" ry="2" fill="#5fb3e6" stroke-width="1.2"/>
+  <path d="M16 0.8 L13.6 3.6 L18.4 3.6 Z M16 31.2 L13.6 28.4 L18.4 28.4 Z M0.8 16 L3.6 13.6 L3.6 18.4 Z M31.2 16 L28.4 13.6 L28.4 18.4 Z"
+    fill="#ffffff" stroke-width="1.3"/>`, 16, 16);
 // job ring jobs (jobring.js): bring sand and drop it here, tip the load here, put the sand in a truck
 ICONS.fill = svg(`<path d="M3 30 Q9 19 16 19 Q23 19 29 30 Z" fill="#e3c286"/><path d="M16 2 L16 12" stroke-width="4.2"/>
   <path d="M16 2 L16 12" stroke="#5ea53f" stroke-width="2.2"/><path d="M10.5 10 L16 16.5 L21.5 10 Z" fill="#5ea53f"/>

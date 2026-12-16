@@ -17,9 +17,10 @@ export const YIELD = { loader: 28, excavator: 46, skidsteer: 15, backhoe: 40 };
 const asleep = (m) => m.state === 'asleep' || m.state === 'sleeping';
 export const awake = (m) => !!m && !m.parked && !asleep(m);
 
-// free to be asked: nothing to do, not parked, not on anyone's team, no work area of its own
+// free to be asked: nothing to do, not parked, not on anyone's team (the child's own pairings too: teamup.js assist),
+// no work area of its own
 export function isFree(m) {
-  if (!m || m.parked || m.parkWanted || m.helping || m.job || m.haulMate || m.area) return false;
+  if (!m || m.parked || m.parkWanted || m.helping || m.job || m.haulMate || m.area || m.assisting) return false;
   if ((m.orders && m.orders.length) || m.target || m.queued) return false;
   return asleep(m) || m.state === 'ready';
 }
@@ -64,6 +65,17 @@ export function letGo(m) {
   if (m.orders) for (let i = m.orders.length - 1; i >= 0; i--) if (m.orders[i].help) m.orders.splice(i, 1);
   if (was && was.job && was.job.mate === m) was.job.mate = null;
   if (was && m.fleet && m.fleet.radio) m.fleet.radio.event('bye', m, was);   // a little "see you" on the radio
+}
+
+// a dump truck of digger m's team (carrying m's sand away, or being filled by m) that is awake and not parked: one is
+// on its way, or will be back. A digger with a full bucket waits for it rather than tip the load beside the dig.
+export function truckComing(m) {
+  if (!m.fleet) return false;
+  for (const o of m.fleet) {
+    if (o === m || !o.capacity || typeof o.canReceive !== 'function' || o.parked || o.parkWanted || asleep(o)) continue;
+    if ((o.job && o.job.mate === m) || m.haulMate === o || m.helping === o) return true;
+  }
+  return false;
 }
 
 // all the painted areas of the fleet (helpers do not dig in them, haulers do not dump in them unless sent there)
@@ -120,7 +132,12 @@ export function tickAreas(fleet) {
     if (!a) continue;
     let busy = !!(m.target && m.target.area) || !!(m.job && m.job.area === a);
     if (!busy && m.orders) for (const o of m.orders) if (o.area) { busy = true; break; }
-    if (!busy) { a.finishAll(); m.area = null; if (m.keepClear === a) m.keepClear = null; }
+    if (!busy) {
+      // a patch two machines share (teamup.js assist) stays on show while the other one still works it
+      const other = fleet.some((o) => o !== m && o.area === a && ((o.target && o.target.area) || (o.orders && o.orders.some((q) => q.area))));
+      if (!other) a.finishAll();
+      m.area = null; if (m.keepClear === a) m.keepClear = null;
+    }
   }
 }
 

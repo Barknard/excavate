@@ -930,7 +930,9 @@ export class Feller extends Machine {
     this.haul = null;
     const d = this.deck, logs = this.deckLogs();
     if (!d || !logs.length) { this.haulWanted = false; return null; }
-    const truck = recruit(this.fleet, d.x, d.z, ['logtruck'], (m) => !m.cargo || !m.cargo.length);
+    // a log truck the child teamed up with it (teamup.js assist) comes first
+    const mine = this.fleet.find((m) => m.kind === 'logtruck' && m.assisting === this && !m.parked);
+    const truck = mine || recruit(this.fleet, d.x, d.z, ['logtruck'], (m) => !m.cargo || !m.cargo.length);
     if (!truck) { this.haulWanted = true; return null; }
     this.haulWanted = false;
     hookTruck(truck);
@@ -943,10 +945,12 @@ export class Feller extends Machine {
   // Teams (teamup.js): painting trees pairs a free log truck with the feller straight away. It drives over and waits
   // back from the deck (H.state 'wait'), comes in for each full load as the deck fills (deckGrew), and takes the last
   // logs once the cutting is done: no truck sitting in the yard until the end, no truck under the falling trees.
-  teamUp() {
+  // want: the log truck the child teamed up with it (teamup.js assist), else the nearest free one
+  teamUp(want = null) {
     if (!this.autoHaul || !this.deck || (this.haul && this.haulAlive())) return null;
     const d = this.deck;
-    const truck = recruit(this.fleet, d.x, d.z, ['logtruck'], (m) => !m.cargo || !m.cargo.length);
+    const mine = this.fleet.find((m) => m.kind === 'logtruck' && m.assisting === this && !m.parked);
+    const truck = want || mine || recruit(this.fleet, d.x, d.z, ['logtruck'], (m) => !m.cargo || !m.cargo.length);
     if (!truck) return null;   // nobody free now: the deck calls one when it holds a load (callTruck, haulWanted)
     this.haulWanted = false;
     hookTruck(truck);

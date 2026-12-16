@@ -24,6 +24,16 @@
 //               the foreman when each part starts and ends, so it picks machines that suit the ground and calls the
 //               hand-over on the radio ("your turn").
 //   ground      groundCost(x, z) for route planning (nav.js): wheeled machines keep to firm, gentle ground.
+//   the plan    The site manager's pickup (machines/pickup.js) drives a quick build's site (or a patch painted for it)
+//               first and looks at the ground; what it found (newFound, sample: the kinds of ground and the rock layer
+//               under them, how wet, standing water, how bumpy, rocks and trees lying there) is what the foreman plans
+//               from, as a real crew's order of work goes: snow plowed, trees felled and rock broken first, then the
+//               digger and its trucks, the spreading and the grading, the water truck only where the ground is dry
+//               (and left out where it is already wet), the roller last, the finishing touches after. planBuild orders
+//               a quick build's parts (buildjob.js runs them in that order); planPatch makes a painted patch's steps
+//               and runs them one after the other as a chain. The plan shows as a row of picture cards
+//               (sitecards.js: a machine and what it does, the step under way lit, the done ones ticked), and the
+//               pickup hands each step out on the radio ("plan", "step").
 //
 // A child's own order always wins: a tap is never held for a truck, a machine the child sends somewhere leaves the
 // crew (its team job ends, team.js), and the foreman only ever recruits free machines (team.js isFree).
@@ -35,7 +45,11 @@
 //   swingGate(m, d, dh) -> 0 stop at the swing zone's edge, 1 go on (moveBy)   groundCost(m) -> (x, z) => extra cost
 //   phaseStart(job, part, machines), phaseEnd(job, part, state) (buildjob.js)   order(kinds, near), cost(m, x, z)
 //   roleOf(truck) -> 'queue' | 'load' | 'haul' | null (tests)
+//   newFound(), sample(region, cells, found), surveyNow(region) -> found (the plan's findings, see "the plan" above)
+//   planBuild(job, found) -> { pre, drop, damp, order } (buildjob.js)   planPatch(region, found, pickup) -> plan
+//   showPlan(cards, boss) -> plan, plan (the cards shown now, or null; .cards [{ m, act, state, who }] for tests)
 import { Region } from './region.js';
+import { SiteCards } from './sitecards.js';
 import { isFree, greet, areasOf, YIELD } from './team.js';
 import { dropFor, sandSpots, showAuto, hideAuto, pileAxes } from './teamup.js';   // the team's unload flag, planted by the child (jobring.js Drop spot)
 
@@ -51,7 +65,17 @@ const WAIT_MAX = 8;                // seconds a machine waits at the swing zone'
 const LOAD_T = 22;                 // seconds to load a dump truck (three excavator scoops)
 const TRUCK_V = 1.8;               // a dump truck's usual speed on site, units per second
 const MAX_TRUCKS = 3;
-const SNOW = 4, MUD = 5;           // sim.js ground kinds
+const SNOW = 4, MUD = 5, ROCK = 6, RED_ROCK = 7;   // sim.js ground kinds
+// the machines each step of a plan (and the spread, wet and roll after a dig or a fill) is given to
+const STEP_KINDS = { spread: ['bulldozer'], wet: ['watertruck'], roll: ['roller'], logs: ['logtruck'], grade: ['grader'],
+  plow: ['snowplow'], fell: ['feller'], break: ['rockbreaker'], dig: ['excavator', 'backhoe'] };
+const HIGH = 0.22;                 // a painted patch's spots this much over its middle height are dug down first
+const BUMPY = 0.45;                // ground that rises and falls more than this across a patch gets dug and spread
+const DRY = 0.22, WET = 0.5;       // mean moisture under DRY: the water truck wets it before rolling; over WET: no water
+// the order a quick build's parts start in, by kind (foreman.js orderParts): clearing, earthwork, water, roller, last touches
+const CLASS = { pre: 0, dig: 1, bring: 1, fill: 1, push: 1, grade: 1, pour: 1, spoil: 1, water: 2, wet: 2, spring: 2, roll: 3, props: 4, trees: 4 };
+// the picture on a card for each step of a plan (sitecards.js ACTS)
+const ACT = { spread: 'push', wet: 'wet', roll: 'roll', grade: 'grade', plow: 'plow', fell: 'fell', break: 'break', dig: 'dig', logs: 'logs' };
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const asleep = (m) => m.state === 'asleep' || m.state === 'sleeping';
 const tracked = (m) => m.kind === 'excavator' || !!(m.spec && (m.spec.steer === 'track'));
@@ -74,8 +98,11 @@ export class Foreman {
     this.chains = [];                // follow-up phases: spread, wet, roll
     this.fills = new Map();          // dump truck -> the painted area it is filling
     this.builds = new Map();         // quick build job -> { last: machines of the part that ended last }
+    this.plan = null;                // the plan shown as picture cards (sitecards.js), or null
+    this.cards = null;               // the cards (made the first time a plan shows)
     this._g = {};
-    this.stats = { crews: 0, backins: 0, turns: 0, joins: 0, holds: 0, swingWaits: 0, clears: 0, breaks: 0, fells: 0, phases: [], ms: 0, ticks: 0 };
+    this.stats = { crews: 0, backins: 0, turns: 0, joins: 0, holds: 0, swingWaits: 0, clears: 0, breaks: 0, fells: 0, phases: [], ms: 0, ticks: 0,
+      plans: 0, steps: [] };
   }
 
   // ------------------------------------------------------------------ the ground
@@ -136,6 +163,7 @@ export class Foreman {
     for (const [d, C] of this.crews) if (!this.fleet.includes(d)) this.crews.delete(d);
     this.fillTick();
     for (let i = this.chains.length - 1; i >= 0; i--) if (this.chainTick(this.chains[i])) this.chains.splice(i, 1);
+    this.planTick();
     this.stats.ticks++;
     if (t0) this.stats.ms += performance.now() - t0;
     return false;   // the foreman never keeps the picture drawing by itself
@@ -576,37 +604,217 @@ export class Foreman {
       this.chain(copyRegion(a), ['spread', 'wet', 'roll'], m, 'fill');
     }
   }
-  chain(reg, steps, from, what, after = null) {
-    if (!reg || !reg.count) return;
+  // steps: names ('spread', 'wet', 'roll', 'logs', and the plan's 'plow', 'fell', 'break', 'dig', 'grade'), or
+  // { k: name, reg } for a step that works only part of the area (the plan's dig: the high spots)
+  chain(reg, steps, from, what, after = null, plan = null) {
+    if (!reg || !reg.count) return null;
     quiet(reg);
-    this.chains.push({ reg, steps, i: 0, m: null, from, what, after, t: 0, waitT: 0 });
+    const ch = { reg, steps, i: 0, m: null, from, what, after, t: 0, waitT: 0, plan, boss: plan ? plan.boss : null };
+    this.chains.push(ch);
+    return ch;
   }
   // one phase at a time: the next machine only starts when the one before has finished (the roller waits for the spread)
   chainTick(ch) {
     if (ch.after) { if (this.busy(ch.after) && (ch.t += TICK) < 240) return false; ch.after = null; }
+    const card = (i, state, who) => { const c = ch.plan && ch.plan.cards[i + 1]; if (c) { c.state = state; if (who) c.who = who; } };
     if (ch.m) {
-      const m = ch.m;
+      const m = ch.m, R = ch.R;
       ch.t += TICK;
-      const on = m.area === ch.reg && !m.parked && (this.busy(m) || m.state === 'waking');
+      const on = m.area === R && !m.parked && (this.busy(m) || m.state === 'waking');
       if (on && ch.t < 150) return false;
+      card(ch.i, 'done');
       ch.from = m; ch.m = null; ch.i++;
     }
-    if (ch.i >= ch.steps.length) return true;
-    const step = ch.steps[ch.i];
-    const kind = { spread: 'bulldozer', wet: 'watertruck', roll: 'roller', logs: 'logtruck' }[step];
-    const I = ch.reg.info();
-    const m = this.pick([kind], I.cx, I.cz);
+    if (ch.i >= ch.steps.length) { if (ch.plan) ch.plan.over = true; return true; }
+    const st = ch.steps[ch.i], step = typeof st === 'string' ? st : st.k;
+    const R = (typeof st === 'object' && st.reg) || ch.reg;
+    const kinds = STEP_KINDS[step] || [];
+    const I = R.info();
+    const m = this.pick(kinds, I.cx, I.cz);
     if (!m) {
-      if ((ch.waitT += TICK) > 10) { ch.i++; ch.waitT = 0; }   // nobody free for this one: on to the next
+      if ((ch.waitT += TICK) > 10) { card(ch.i, 'skip'); ch.i++; ch.waitT = 0; }   // nobody free for this one: on to the next
       return false;
     }
     ch.waitT = 0; ch.t = 0;
-    if (!m.workArea(ch.reg)) { ch.i++; return false; }
+    const ok = step === 'fell' && typeof m.fellArea === 'function' ? m.fellArea(R) : m.workArea(R);
+    if (!ok) { card(ch.i, 'skip'); ch.i++; return false; }
     if (m.area) quiet(m.area);
-    ch.m = m;
-    if (ch.from && !ch.from.parked) { this.say('turn', ch.from, m); this.stats.turns++; }
+    ch.m = m; ch.R = m.area || R;
+    card(ch.i, 'run', m);
+    // the hand-over on the radio: the site manager hands the step out, or the machine before calls the next one in
+    const boss = ch.boss && !ch.boss.parked && !asleep(ch.boss) ? ch.boss : null;
+    if (boss) { this.say('step', boss, m); this.stats.turns++; }
+    else if (ch.from && !ch.from.parked) { this.say('turn', ch.from, m); this.stats.turns++; }
     this.phase(ch.what, step, [m]);
     return false;
+  }
+
+  // ------------------------------------------------------------------ the plan (the site manager's survey)
+  // what the survey found: counts over the cells looked at (sample fills it, sumUp turns it into shares)
+  newFound() {
+    return { n: 0, seen: new Set(), top: new Float64Array(16), under: new Float64Array(16), moist: 0, water: 0,
+      hMin: Infinity, hMax: -Infinity, hSum: 0, rockLayer: 0, rocks: 0, trees: 0, props: false, stops: 0 };
+  }
+  // the ground at these cells of a region (cells already looked at are skipped): its kind on top and under, how wet,
+  // standing water, its height, and rock (bare rock, or a rock layer under a thin cover a digger would hit). The first
+  // look also counts the rocks lying in the area and the standing trees a feller buncher would fell there.
+  sample(reg, cells, F) {
+    const s = this.sand;
+    for (const c of cells) {
+      if (F.seen.has(c)) continue;
+      F.seen.add(c);
+      const k = s.cellAt(reg.cx(c), reg.cz(c));
+      if (k < 0) continue;
+      const g = s.mat[k], u = s.under[k], h = s.h[k];
+      F.n++; F.top[g]++; F.under[u]++;
+      F.moist += s.m[k];
+      if (s.w[k] > 0.02) F.water++;
+      F.hSum += h; if (h < F.hMin) F.hMin = h; if (h > F.hMax) F.hMax = h;
+      if (g === ROCK || g === RED_ROCK || ((u === ROCK || u === RED_ROCK) && s.top[k] < 0.35)) F.rockLayer++;
+    }
+    if (!F.props) {
+      F.props = true;
+      const P = this.props();
+      if (P) F.rocks = P.toys.filter((t) => t.st === 'out' && /boulder|rock/.test(t.k) && reg.contains(t.x, t.z, 0.6)).length;
+      const f = this.fleet.find((m) => m.kind === 'feller' && typeof m.treesIn === 'function');
+      F.trees = f ? f.treesIn(reg).length : 0;
+    }
+    F.stops++;
+    return F;
+  }
+  // the whole area at once (no pickup to drive it, or the survey was cut short: the rest is looked at now)
+  surveyNow(reg, F = this.newFound()) { return this.sample(reg, reg.list, F); }
+  // what it comes to: shares of the area (0..1), the mean moisture and height, how far the ground rises and falls
+  sumUp(F) {
+    const n = Math.max(1, F.n), moist = F.moist / n, water = F.water / n;
+    return { n: F.n, snow: F.top[SNOW] / n, mud: F.top[MUD] / n, rock: F.rockLayer / n, water, moist,
+      bumpy: F.n ? F.hMax - F.hMin : 0, mean: F.hSum / n, rocks: F.rocks, trees: F.trees,
+      dry: moist < DRY && water < 0.05, wet: moist > WET || water > 0.15 };
+  }
+  has(kinds) { return this.fleet.some((m) => kinds.includes(m.kind) && !m.parked); }
+
+  // A quick build's plan (buildjob.js lays the parts out, the pickup has looked at the site): what goes first, what
+  // is left out and what is added, from what it found.
+  //   pre    steps before every part: plow snow, fell trees, break rock (each only with that machine in the fleet)
+  //   drop   parts left out: the water truck's wetting where the ground is already wet
+  //   damp   a part added: on dry ground with nothing wetting it, the water truck damps the graded ground
+  planBuild(J, F) {
+    const S = this.sumUp(F), out = { pre: [], drop: [], damp: null, found: S };
+    if (S.snow > 0.15 && this.has(STEP_KINDS.plow)) out.pre.push('plow');
+    if (S.trees > 0 && this.has(STEP_KINDS.fell)) out.pre.push('fell');
+    if ((S.rocks > 0 || S.rock > 0.04) && this.has(STEP_KINDS.break)) out.pre.push('break');
+    if (S.wet) for (const p of J.parts) if (p.kind === 'wet') out.drop.push(p.id);
+    if (S.dry && !J.parts.some((p) => p.kind === 'wet' || p.kind === 'water') && this.has(STEP_KINDS.wet)) {
+      const g = J.parts.slice().reverse().find((p) => (p.kind === 'grade' || p.kind === 'push') && p.def.zones);
+      if (g) out.damp = { id: 'damp', kind: 'wet', zones: g.def.zones, machines: ['watertruck'], after: [g.id], budget: 45 };
+    }
+    return out;
+  }
+  // the order the parts start in: the clearing first, then the earthwork (dig, haul, fill, push, grade, pour) in the
+  // scene's own order, then the water, then the roller, then the finishing touches (rocks set, trees planted). A part
+  // never goes before a part it waits for.
+  orderParts(parts) {
+    const out = [], placed = new Set(), left = parts.slice(), ids = new Set(parts.map((p) => p.id));
+    while (left.length) {
+      let bi = -1;
+      for (let i = 0; i < left.length; i++) {
+        const p = left[i], deps = p.after || p.def.after || [];
+        if (!deps.every((d) => placed.has(d) || !ids.has(d))) continue;
+        if (bi < 0 || (CLASS[p.kind] ?? 1) < (CLASS[left[bi].kind] ?? 1)) bi = i;
+      }
+      const [p] = left.splice(Math.max(0, bi), 1);
+      out.push(p); placed.add(p.id);
+    }
+    return out;
+  }
+  // a painted patch's plan (the pickup surveyed it): its steps in a real crew's order, run one after the other
+  planPatch(reg, F, boss = null) {
+    this.surveyNow(reg, F);   // anything the stops did not see
+    const S = this.sumUp(F), steps = [];
+    const add = (k, r = null) => { if (this.has(STEP_KINDS[k])) steps.push(r ? { k, reg: r } : k); };
+    if (S.snow > 0.15) add('plow');
+    if (S.trees > 0) add('fell');
+    if (S.rocks > 0 || S.rock > 0.04) add('break');
+    if (S.bumpy > BUMPY) {
+      const hi = this.highCells(reg, S.mean + HIGH);
+      if (hi) add('dig', hi);
+      add('spread');
+    }
+    add('grade');
+    if (S.dry) add('wet');
+    if (S.water < 0.15) add('roll');   // standing water: the roller waits for another day
+    this.stats.steps = steps.map((q) => (typeof q === 'string' ? q : q.k));
+    if (!steps.length) return null;
+    const A = copyRegion(reg);
+    const cards = [{ m: 'pickup', act: 'survey', state: 'done', who: boss }];
+    for (const q of steps) { const k = typeof q === 'string' ? q : q.k; cards.push({ m: STEP_KINDS[k][0], act: ACT[k] || k, state: 'wait', who: null }); }
+    const plan = this.showPlan(cards, boss);
+    this.chain(A, steps, boss, 'plan', null, plan);
+    this.announce(boss, STEP_KINDS[this.stats.steps[0]], A);
+    return plan;
+  }
+  // the cells of a region standing higher than level (the high spots a digger takes down), or null if hardly any
+  highCells(reg, level) {
+    const s = this.sand, r = new Region(reg.size, reg.ox, reg.oz);
+    for (const c of reg.list) { const k = s.cellAt(reg.cx(c), reg.cz(c)); if (k >= 0 && s.h[k] > level) r.add(c); }
+    r.version++;
+    return r.count >= 3 ? quiet(r) : null;
+  }
+  // the plan is ready: the site manager says so on the radio, and the first machine answers
+  announce(boss, kinds, reg) {
+    if (!boss || !kinds) return;
+    const I = reg.info();
+    let b = null, bd = Infinity;
+    for (const m of this.fleet) {
+      if (!kinds.includes(m.kind) || m === boss || m.parked) continue;
+      const d = Math.hypot(m.root.position.x - I.cx, m.root.position.z - I.cz);
+      if (d < bd) { bd = d; b = m; }
+    }
+    if (b) this.say('plan', boss, b);
+  }
+
+  // ---- the picture cards (sitecards.js) ----
+  // cards: [{ m: machine kind (its tool bar picture), act: what it does (sitecards.js ACTS), state: 'wait' | 'run' |
+  // 'done' | 'skip', who: the machine doing it (a tap on the card picks it), part: a quick build's part (its state is
+  // the card's) }]. A newer plan replaces the one shown.
+  showPlan(cards, boss = null) {
+    const plan = this.plan = { cards, boss, over: false, overT: 0, key: '' };
+    this.stats.plans++;
+    if (!this.cards && typeof document !== 'undefined' && document.body) {
+      this.cards = new SiteCards({ fleet: this.fleet, onPick: (m) => this.pickMachine(m) });
+    }
+    if (this.cards) this.cards.show(cards);
+    plan.key = this.cardKey(plan);
+    return plan;
+  }
+  endPlan(plan, now = false) {
+    if (!plan || plan !== this.plan) return;
+    plan.over = true;
+    if (now) { this.plan = null; if (this.cards) this.cards.tuck(); }
+  }
+  cardKey(plan) { return plan.cards.map((c) => c.state[0] + (c.who ? c.who.kind : '')).join(','); }
+  // a few times a second: the cards follow the parts' states; done a moment after the last step, they tuck away
+  planTick() {
+    const P = this.plan;
+    if (!P) return;
+    let open = 0;
+    for (const c of P.cards) {
+      const p = c.part;
+      if (p) {
+        c.state = p.state === 'run' ? 'run' : p.state === 'done' ? 'done' : p.state === 'skip' ? 'skip' : 'wait';
+        if (p.machines && p.machines[0]) c.who = p.machines[0];
+      }
+      if (c.state === 'wait' || c.state === 'run') open++;
+    }
+    if (!open && P.cards.length > 1) P.over = true;
+    const key = this.cardKey(P);
+    if (key !== P.key) { P.key = key; if (this.cards) this.cards.update(P.cards); }
+    if (P.over && (P.overT += TICK) > 3) { this.plan = null; if (this.cards) this.cards.tuck(); }
+  }
+  // a tap on a card picks its machine (main.js select, through the game's hooks)
+  pickMachine(m) {
+    const X = typeof window !== 'undefined' ? window.excavate : null;
+    if (m && X && typeof X.select === 'function' && !m.parked) X.select(m);
   }
 
   // ------------------------------------------------------------------ quick builds (buildjob.js)
@@ -617,7 +825,10 @@ export class Foreman {
     this.builds.set(J, B);
     // the hand-over on the radio: the machine that finished the part before calls the next one in
     const from = B.last.find((m) => !m.parked && !asleep(m)), to = machines && machines[0];
-    if (from && to && from !== to) { this.say('turn', from, to); this.stats.turns++; }
+    // the site manager who planned it hands each step out; with no pickup the machine before calls the next one in
+    const boss = J.boss && !J.boss.parked && !asleep(J.boss) ? J.boss : null;
+    if (boss && to && boss !== to) { this.say('step', boss, to); this.stats.turns++; }
+    else if (from && to && from !== to) { this.say('turn', from, to); this.stats.turns++; }
   }
   phaseEnd(J, p, state) {
     this.stats.phases.push(`${J.id}:${p.id}:${state}`);

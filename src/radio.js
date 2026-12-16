@@ -36,6 +36,7 @@ const VOICE = {
   excavator: 1.0, crane: 0.92, bulldozer: 0.8, grader: 1.06, loader: 0.9, skidsteer: 1.38, backhoe: 1.16,
   dumptruck: 0.76, mixer: 0.86, watertruck: 1.0, roller: 1.24, worker: 1.3,
   logtruck: 0.82, rockbreaker: 1.2, snowplow: 0.9, feller: 0.95,
+  pickup: 1.1,   // HOOK (row 28, foreman.js): the site manager's pickup, a brisk bright voice of its own
 };
 const GAP = [4, 8];           // seconds of quiet after an exchange, across the whole site
 const AMBIENT = [9, 15];      // a check-in when nobody has said anything for this long
@@ -59,9 +60,11 @@ const TALK = {
   backin: ['backin', 'tell', 3, 5, 'back in'], turn: ['turn', 'tell', 3, 4, 'your turn'],
   wait: ['stop', 'tell', 2, 3, 'wait'], clear: ['clear', 'tell', 3, 4, 'all clear'],
   aside: ['aside', 'ask', 3, 5, 'scoot over'],
+  // HOOK (row 28, foreman.js): the site manager's pickup tells the crew the plan, then hands each step out
+  plan: ['plan', 'tell', 5, 7, 'the plan'], step: ['plan', 'tell', 3, 5, 'your job'],
 };
 // which talk wins the waiting slot when two come close together
-const RANK = { wait: 7, aside: 6, backin: 6, turn: 6, call: 5, clear: 5, full: 4, hook: 3, drop: 3, dump: 3, bye: 2, go: 2, load: 1, check: 0 };
+const RANK = { plan: 6, step: 6, wait: 7, aside: 6, backin: 6, turn: 6, call: 5, clear: 5, full: 4, hook: 3, drop: 3, dump: 3, bye: 2, go: 2, load: 1, check: 0 };
 // what the one who answers says back: a check mark, or a little hand up for "I'll wait"
 const ANSWER = { wait: 'hold', aside: 'aside' };
 
@@ -122,6 +125,11 @@ const ICON = {
     <path d="M13 13 H16 L18 15.5 V17 H13 Z" fill="#f2b705" stroke="${INK}" stroke-width="1.3" stroke-linejoin="round"/>
     <circle cx="6" cy="18.5" r="1.9" fill="${INK}"/><circle cx="15" cy="18.5" r="1.9" fill="${INK}"/>
     <path d="M9 9 C9 4 14 3 19 3 M16.5 0.8 L19.5 3 L16.5 5.4" fill="none" stroke="#3b7fd0" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>`,
+  // the site manager's plan: a clipboard with ticks (row 28)
+  plan: `<rect x="4" y="3" width="16" height="20" rx="2" fill="#b98250" stroke="${INK}" stroke-width="1.4"/><rect x="6.5" y="6" width="11" height="15" rx="1" fill="#fffdf6"/>
+    <rect x="9" y="1.5" width="6" height="3.5" rx="1" fill="#7b8590" stroke="${INK}" stroke-width="1.1"/>
+    <path d="M8.5 10 L10 11.5 L12.5 8.5 M8.5 16 L10 17.5 L12.5 14.5" fill="none" stroke="#46b552" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M14 10.5 H16 M14 16.5 H16" stroke="${INK}" stroke-width="1.3" stroke-linecap="round"/>`,
   ok: `<circle cx="12" cy="12" r="9" fill="#7bc95a" stroke="${INK}" stroke-width="1.5"/>
     <path d="M7.5 12.5 L10.8 15.5 L16.5 9" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>`,
 };

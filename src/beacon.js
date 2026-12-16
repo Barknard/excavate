@@ -2,9 +2,19 @@
 // and a parabolic reflector turning inside it, a soft beam that sweeps round, a warm glow that swells each time
 // the beam swings toward the camera, and a soft amber pool of light sweeping across the sand around the machine.
 //
-// Photosensitive safety (hard rule, toddlers): one reflector turning at 1.2 revolutions per second gives 1.2 soft
+// Photosensitive safety (hard rule, toddlers): one reflector turning at 0.8 revolutions per second gives 0.8 soft
 // pulses per second toward the viewer (well under 3 per second), every change is smooth (no on/off flashing),
 // the glow sprite stays small and the ground pool is dim and only a few units across.
+//
+// Never through solid things: the glow and the beam are only drawn while the lamp itself can be seen. Each lit beacon
+// asks the GPU, every few frames, whether a small disc just in front of its bulb passes the depth test against
+// everything already drawn (a WebGL2 occlusion query wrapped round one tiny draw that writes no colour and no
+// depth): the machine's own bed, cab guard or raised bucket, another machine, the crane, a hill. The answer comes a
+// frame or two later and the glow and beam fade out or in over about a tenth of a second, so a lamp that goes behind
+// something dims away instead of shining through it. Cost: one tiny draw every few frames per lit beacon and no
+// waiting on the GPU (a result is only read once it is ready). Without WebGL2 queries the lamp counts as always seen.
+// The pool of light on the sand also fades where the machine's own body stands between the lamp and the ground
+// (the shade option: the machine's footprint), so it never sweeps out from under the cab or the bed.
 //
 // API:
 //   const b = new Beacon({ dotTexture, scale = 1, drop = 2.0, ground = null })
@@ -12,6 +22,8 @@
 //     scale       size of the whole lamp (1 = sized for the excavator roof)
 //     drop        height of the lamp's base above the ground, in world units (for the light pool)
 //     ground      optional (x, z) => ground height, so the light pool sits on the sand under bumps and dips
+//     shade       optional (x, z) => 0..1, how much of the light reaches that spot of ground (0: under the machine
+//                 itself); the pool fades there
 //   b.group                 Object3D to parent on a roof; origin at the base of the light
 //   b.update(dt, time, on)  on 0..1; returns true while the beacon is lit or fading
 //   b.setGround(fn), b.drop
@@ -19,10 +31,37 @@
 import * as THREE from 'three';
 import { toon, addOutlineNormals, outlineMaterial } from './toon.js';
 
-const SPIN_HZ = 1.2;
+// 0.8 turns a second: each soft swell toward the viewer lasts half as long again as it did at 1.2 (Eddie: "make that
+// effect longer by 50%")
+const SPIN_HZ = 0.8;
 const TAU = Math.PI * 2;
-const CAM_X = Math.SQRT1_2, CAM_Z = Math.SQRT1_2; // horizontal direction from the scene toward the camera (+x, +z)
 const BULB_Y = 0.118;
+// horizontal direction from the scene toward the camera; starts at the game's corner view (+x, +z) and follows the real
+// camera, read from it whenever a beacon's probe is drawn
+const VIEW = { x: Math.SQRT1_2, z: Math.SQRT1_2 };
+
+// ---------- can the lamp be seen? (occlusion queries) ----------
+// One small disc, facing the camera, a little in front of the bulb (so the lamp's own dome and reflector never count
+// as being in the way). It writes no colour and no depth; it only asks whether any of its pixels pass the depth test.
+const PROBE_VS = `
+uniform float uR;
+uniform float uPull;
+void main() {
+  vec4 c = modelViewMatrix * vec4(0.0, ${BULB_Y.toFixed(3)}, 0.0, 1.0);
+  float s = length(modelViewMatrix[0].xyz);
+  c.xy += position.xy * uR * s;
+  c.z += uPull * s;
+  gl_Position = projectionMatrix * c;
+}`;
+const PROBE_FS = 'void main() { gl_FragColor = vec4(0.0); }';
+let GL = null, QUERIES = null;   // the WebGL2 context (learnt on the first probe draw); false when queries are missing
+function queriesOn(renderer) {
+  if (QUERIES !== null) return QUERIES;
+  const gl = renderer && renderer.getContext ? renderer.getContext() : null;
+  QUERIES = !!(gl && typeof gl.createQuery === 'function' && typeof gl.beginQuery === 'function' && gl.ANY_SAMPLES_PASSED_CONSERVATIVE !== undefined);
+  if (QUERIES) GL = gl;
+  return QUERIES;
+}
 
 // ---------- vertex-coloured merging (shared with vehicles.js) ----------
 // list: [{ geo, matrix, color (THREE.Color, hex, or 'vertex' to keep the piece's own colour attribute) }]
@@ -120,6 +159,14 @@ function shared() {
   S.beamGeo.computeBoundingSphere();
   // the light pool on the ground: a flat soft quad
   S.poolGeo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+  // the visibility probe: a little disc (8 sides), drawn after everything solid, writing nothing
+  S.probeGeo = new THREE.CircleGeometry(1, 8);
+  S.probeMat = new THREE.ShaderMaterial({
+    uniforms: { uR: { value: 0.045 }, uPull: { value: 0.12 } },
+    vertexShader: PROBE_VS, fragmentShader: PROBE_FS,
+    // (one-sided on purpose: a two-sided see-through mesh is drawn twice; this disc is built facing the camera anyway)
+    transparent: true, depthWrite: false, depthTest: true, colorWrite: false, fog: false,
+  });
   return S;
 }
 
@@ -147,11 +194,16 @@ void main() {
 }`;
 
 export class Beacon {
-  constructor({ dotTexture, scale = 1, drop = 2.0, ground = null } = {}) {
+  constructor({ dotTexture, scale = 1, drop = 2.0, ground = null, shade = null } = {}) {
     const s = shared();
     this.drop = drop;
     this.scale = scale;
     this.ground = ground;
+    this.shade = shade;
+    this.seen = 1;      // 0..1, eased: how much of the lamp the camera sees (the glow and the beam are scaled by it)
+    this.seenWant = 1;  // the latest answer from the GPU
+    this.query = null; this.asking = false; this.waiting = false;
+    this.tick = (Math.random() * 3) | 0;   // its own frame count (a random start spreads the beacons' probes over frames)
     this.level = 0;
     this.angle = Math.random() * TAU;
     this.lit = true; // force the first update to settle the off look
@@ -192,6 +244,15 @@ export class Beacon {
     this.glow.renderOrder = 4;
     g.add(this.glow);
 
+    // the visibility probe (see the top of this file): shown only on the frames it asks
+    this.probe = new THREE.Mesh(s.probeGeo, s.probeMat);
+    this.probe.frustumCulled = false;
+    this.probe.renderOrder = -5;   // first among the see-through things: only solid things are in the depth buffer yet
+    this.probe.visible = false;
+    this.probe.onBeforeRender = (renderer, scene, camera) => this.probeBegin(renderer, camera);
+    this.probe.onAfterRender = () => this.probeEnd();
+    g.add(this.probe);
+
     this.poolPivot = new THREE.Group();
     g.add(this.poolPivot);
     this.poolMat = new THREE.MeshBasicMaterial({ map: dotTexture || null, color: 0xff9a2e, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
@@ -215,6 +276,33 @@ export class Beacon {
 
   show(v) {
     this.beam.visible = v; this.glow.visible = v; this.pool.visible = v;
+    if (!v) this.probe.visible = false;
+  }
+
+  // the probe's draw is wrapped in an occlusion query (one at a time per beacon; the answer is read in update)
+  probeBegin(renderer, camera) {
+    const e = camera.matrixWorld.elements, hl = Math.hypot(e[8], e[10]);
+    if (hl > 1e-3) { VIEW.x = e[8] / hl; VIEW.z = e[10] / hl; }
+    if (this.waiting || !queriesOn(renderer)) return;
+    if (!this.query) this.query = GL.createQuery();
+    GL.beginQuery(GL.ANY_SAMPLES_PASSED_CONSERVATIVE, this.query);
+    this.asking = true;
+  }
+  probeEnd() {
+    this.probe.visible = false;
+    if (!this.asking) return;
+    GL.endQuery(GL.ANY_SAMPLES_PASSED_CONSERVATIVE);
+    this.asking = false; this.waiting = true;
+  }
+  // read the answer once the GPU has it (never waits for it), and ask again every third frame or so
+  look(dt) {
+    if (this.waiting) {
+      if (GL.getQueryParameter(this.query, GL.QUERY_RESULT_AVAILABLE)) {
+        this.seenWant = GL.getQueryParameter(this.query, GL.QUERY_RESULT) ? 1 : 0;
+        this.waiting = false;
+      }
+    } else if (QUERIES !== false && ++this.tick % 3 === 0) this.probe.visible = true;
+    this.seen += (this.seenWant - this.seen) * Math.min(1, dt * 10);
   }
 
   update(dt, time, on = 1) {
@@ -229,10 +317,13 @@ export class Beacon {
         this.domeMat.color.setRGB(0.54, 0.35, 0.1);
         this.domeMat.opacity = 0.7;
         this.rotorMat.color.setRGB(0.42, 0.4, 0.38);
+        this.seen = this.seenWant = 1;   // asks afresh when it next lights up
       }
       return false;
     }
     if (!this.lit) { this.lit = true; this.show(true); }
+    this.look(dt);
+    const seen = this.seen;
     // the motor spins up and down with the power
     const spin = Math.min(1, L * 1.4);
     this.angle = (this.angle + dt * TAU * SPIN_HZ * spin) % TAU;
@@ -244,11 +335,12 @@ export class Beacon {
     const lx = Math.sin(this.angle), lz = Math.cos(this.angle);
     const wx = e[0] * lx + e[8] * lz, wz = e[2] * lx + e[10] * lz;
     const hl = Math.hypot(wx, wz) || 1;
-    const f = Math.max(0, (wx * CAM_X + wz * CAM_Z) / hl);
+    const f = Math.max(0, (wx * VIEW.x + wz * VIEW.z) / hl);
     const f2 = f * f, face = f2 * f2 * f2; // a smooth, rounded swell (no hard edge)
 
-    this.beamMat.uniforms.uI.value = L * (0.5 + 0.2 * face);
-    this.glowMat.opacity = L * (0.22 + 0.62 * face);
+    this.beamMat.uniforms.uI.value = L * (0.5 + 0.2 * face) * seen;
+    this.glowMat.opacity = L * (0.22 + 0.62 * face) * seen;
+    this.beam.visible = this.glow.visible = seen > 0.01;
     const gs = 0.36 + 0.3 * face;
     this.glow.scale.set(gs, gs, 1);
     const d = 0.55 + 0.45 * L, b = 0.1 * face * L;
@@ -257,15 +349,21 @@ export class Beacon {
     const r = 0.42 + 0.58 * L;
     this.rotorMat.color.setRGB(r, r, r);
 
-    // the light pool: dim, soft and sweeping; kept down on the sand
-    this.poolMat.opacity = L * 0.3;
-    if (this.ground && e[15] === 1) {
-      const sc = Math.hypot(e[4], e[5], e[6]) || 1;
+    // the light pool: dim, soft and sweeping; kept down on the sand, and faded where the machine itself stands between
+    // the lamp and the ground
+    let lit = 1;
+    if (e[15] === 1 && (this.ground || this.shade)) {
       const px = e[12] + wx / hl * this.poolDist, pz = e[14] + wz / hl * this.poolDist;
-      const gy = this.ground(px, pz);
-      const y = (gy + 0.05 - e[13]) / sc;
-      if (y < 0 && y > -6 / sc) this.pool.position.y = y;
+      if (this.shade) lit = this.shade(px, pz);
+      if (this.ground) {
+        const sc = Math.hypot(e[4], e[5], e[6]) || 1;
+        const gy = this.ground(px, pz);
+        const y = (gy + 0.05 - e[13]) / sc;
+        if (y < 0 && y > -6 / sc) this.pool.position.y = y;
+      }
     }
+    this.poolLit = this.poolLit === undefined ? lit : this.poolLit + (lit - this.poolLit) * Math.min(1, dt * 8);
+    this.poolMat.opacity = L * 0.3 * this.poolLit;
     return true;
   }
 }

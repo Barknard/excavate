@@ -52,6 +52,7 @@ export class Preserve {
     if (typeof console !== 'undefined' && !/[?&]seed=/.test((typeof location !== 'undefined' && location.search) || '')) console.info('nature preserve seed', seed, '(add &seed=' + seed + ' to the address to see this world again)');
     this.store = new ChunkStore(seed);
     sand.rock = new Float32Array(sand.n * sand.n);   // the rock under the loose ground (mountain, canyon): see sim.js
+    if (sand.roughSeed) sand.roughSeed(seed);         // the ground's soft and hard patches (where running water cuts first) move with the seed too
     this.win = new SimWindow(sand, this.store);
     sand.far = this.win; sand.bound = BOUND; sand.yTop = this.store.top + 2;
     this.win.loadAll();
@@ -88,9 +89,18 @@ export class Preserve {
     const ms = fleet.filter((m) => m.kind !== 'crane' && m.root);
     ms.sort((a, b) => (order.includes(a.kind) ? order.indexOf(a.kind) : 99) - (order.includes(b.kind) ? order.indexOf(b.kind) : 99));
     const S = YARD - 6, per = 8 * S, gap = per / Math.max(1, ms.length);
+    // where the first one starts: the shift (less than a gap) that keeps every machine furthest from a corner, so
+    // nobody sits on a corner facing the middle askew (half a gap alone lands one on a corner for some counts)
+    let u0 = gap / 2, best = -1;
+    for (let q = 0; q < 32; q++) {
+      const s = (q + 0.5) / 32 * gap;
+      let near = Infinity;
+      for (let k = 0; k < ms.length; k++) { const c = (s + k * gap) % (2 * S); near = Math.min(near, c, 2 * S - c); }
+      if (near > best + 1e-6) { best = near; u0 = s; }
+    }
     ms.forEach((m, k) => {
-      // walk the square from its corner nearest the camera (+x, +z), half a gap in so nobody sits on a corner
-      let u = (k + 0.5) * gap, x, z;
+      // walk the square from its corner nearest the camera (+x, +z)
+      let u = u0 + k * gap, x, z;
       const side = Math.floor(u / (2 * S)), f = u - side * 2 * S - S;
       if (side === 0) { x = -f; z = S; }
       else if (side === 1) { x = -S; z = -f; }
@@ -158,8 +168,9 @@ export class Preserve {
     const textures = new Map();
     for (const m of this.fleet || []) {
       if (!m.root) continue;
-      let tex = textures.get(m.kind);
-      if (!tex) { tex = iconTexture(TRAY[m.kind] || TRAY.excavator, () => { if (this.wake) this.wake(); }); textures.set(m.kind, tex); }
+      const key = TRAY[m.tray] ? m.tray : m.kind;   // the four dump trucks each show their own bed colour
+      let tex = textures.get(key);
+      if (!tex) { tex = iconTexture(TRAY[key] || TRAY.excavator, () => { if (this.wake) this.wake(); }); textures.set(key, tex); }
       const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, depthWrite: false, fog: false, transparent: true }));
       sp.renderOrder = 30; sp.userData.machine = m;
       this.icons.add(sp);

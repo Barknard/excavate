@@ -474,8 +474,10 @@ export class TowerCrane {
     const p = new THREE.Vector3(x, this.sand.heightAt(x, z), z);
     p.order = true; p.go = true;
     this.orders = this.orders.filter((o) => !o.go);
-    this.orders.push(p);
     this.idle = 0; this.litFor = 0; this.quiet = false;
+    // swinging over to an earlier tap's spot: turn to this one straight away (a newer tap never waits behind an older)
+    if (this.state === 'working' && this.task && this.task.go) { this.startTask(p); return true; }
+    this.orders.unshift(p);   // busy lifting or setting down: this is the next thing it does
     if (this.state === 'asleep' || this.state === 'sleeping') this.wake();
     else if (this.state === 'ready') this.nextOrder();
     return true;

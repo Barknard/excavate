@@ -5,12 +5,18 @@ import { alongStroke } from '../region.js';
 import { LIM, Machine, _w } from './machine.js';
 import { BK, CB, DK, LR, Ram, ST, Y, YD, axle, box, cab, clamp, cyl, ease, gridInside, lamp, lampMarker, lerp, lerpAngle, loadKind, loadLook, marker, mats, pin, pointInPolygon, precleaner, profile, rbox, stack, steerWheel, tube, HEFT } from './kit.js';
 import { loaderBucket } from './loaderbase.js';
+import { partLocal } from '../grains.js';
+import { truckComing } from '../team.js';
+import { setUnloadSpot, unloadSpotOf } from '../teamup.js';
 
 // ======================================================================================================================
 //                                                    Backhoe loader
 // ======================================================================================================================
 const BH = { SW: [0, 0.92, -1.62], P0z: 0.2, P0y: 0.15, L1: 1.6, L2: 1.2 };
 const BH_TEETH = new THREE.Vector3(0, -0.09, 0.6), BH_CUT = new THREE.Vector3(0, -0.03, 0.34);
+const BH_LOAD = new THREE.Vector3(0, 0.08, 0.27);   // the middle of the load in the bucket (bucket frame)
+// a bite fills the bucket over about this long of its drag, a share of it thrown up into the bucket as grains
+const BH_FILL_T = 0.8, BH_TOSS = 0.4;
 const BACKHOE = {
   kind: 'backhoe', label: 'Backhoe', action: 'dig', steer: 'wheel', speed: 1.6, turnR: 2.7, capacity: 14, pivot: -0.65,
   radius: 2.45, halfSize: { x: 1.25, y: 3.0, z: 2.73 }, boxOffset: { x: 0, y: 0, z: -0.27 },
@@ -20,6 +26,8 @@ const BACKHOE = {
   dust: [[0.82, -1.0], [-0.82, -1.0]],
   hits: [[0, 1.0, 0.6], [0, 1.6, -0.35], [0, 1.2, -1.8], [0, 0.6, 1.9]],
 };
+const BH_VISIT = 0.3;   // about how deep one visit's three scoops dig a spot (a deeper Dig digs again, orderDone)
+
 export class Backhoe extends Machine {
   static SPEC = BACKHOE;
   constructor(o) {
@@ -197,8 +205,9 @@ export class Backhoe extends Machine {
       }
     }
     for (let k = 0; k < 2; k++) this.stabs[k].rotation.z = (k ? -1 : 1) * lerp(2.5, sf[k], this.stab);
-    this.hload.visible = this.load > 0.4;
-    if (this.hload.visible) { this.hload.scale.setScalar(0.6 + 0.5 * this.load / this.capacity); this.hload.material = loadLook(this.loadMat); }
+    // the load in the bucket grows from a small lump as the bite comes in
+    this.hload.visible = this.load > 0.08;
+    if (this.hload.visible) { this.hload.scale.setScalar(0.25 + 0.85 * Math.sqrt(this.load / this.capacity)); this.hload.material = loadLook(this.loadMat); }
   }
 
   // target point -> swing angle, radius from the swing axis and height in the swing frame
@@ -246,23 +255,35 @@ export class Backhoe extends Machine {
         if (sc < bs) { bs = sc; best = sw; }
       }
       const W = this.worldAt(best, 2.0, this.t3);
-      let gd = this.ground(W.x, W.z) - this.pivotY(), rd = 2.0, truck = null;
-      // a truck on its team standing within reach of the swing gets the sand instead
-      const tr = this.helping || this.haulMate;
-      if (tr && tr.canReceive && tr.canReceive()) {
-        const B = tr.bedWorld(), bp = this.polar(B.x, B.z);
-        if (bp.r > 1.0 && bp.r < 4.4) { best = bp.swing; rd = clamp(bp.r, 1.4, 3.0); gd = B.y - this.pivotY() + 0.2; truck = tr; }
-      }
+      // where each bite goes: a truck of its team in reach of the swing, else the ground beside (Dp.ground). Looked at
+      // again before every swing (dumpReady), so a truck that pulls in (or leaves) between bites is seen.
+      const Dp = { ground: { sw: best, rd: 2.0, gd: this.ground(W.x, W.z) - this.pivotY() }, truck: null };
+      this.dumpReady(Dp, false);
       const list = [];
-      for (let k = 0; k < 3; k++) list.push(...this.scoop(pol.swing, clamp(pol.r + 0.45 - k * 0.45, 1.3, 2.6), g, best, gd, rd, truck));
+      for (let k = 0; k < 3; k++) list.push(...this.scoop(pol.swing, clamp(pol.r + 0.45 - k * 0.45, 1.3, 2.6), g, Dp));
       list.push(this.armStep(0.9, () => ({ swing: 0, ...this.tuck() })));
       list.push({ k: 'anim', dur: 0.9, fn(k) { this.stab = 1 - ease(k); this.front = 1 - ease(k); return 0.5; } });
       this.steps.unshift(...list);
     } });
     return steps;
   }
+  // where the next bite goes (Dp: sw, rd, gd, truck): a truck of its team standing in reach of the swing gets the sand;
+  // else the ground beside. Returns false while the bucket should be held up for a truck of its team on its way
+  // (wait: true), unless it has waited a very long time (a truck that cannot get in).
+  // the unload spot of this machine's task (teamup.js): set one (x null: take the child's away), or where it is now
+  setUnloadSpot(x, z, opt) { return setUnloadSpot(this, x, z, opt); }
+  get unloadSpot() { return unloadSpotOf(this); }
+  dumpReady(Dp, wait = true) {
+    const tr = this.helping || this.haulMate;
+    if (tr && tr.canReceive && tr.canReceive()) {
+      const B = tr.bedWorld(), bp = this.polar(B.x, B.z);
+      if (bp.r > 1.0 && bp.r < 4.4) { Dp.sw = bp.swing; Dp.rd = clamp(bp.r, 1.4, 3.0); Dp.gd = B.y - this.pivotY() + 0.2; Dp.truck = tr; return true; }
+    }
+    Object.assign(Dp, Dp.ground); Dp.truck = null;
+    return !wait || !truckComing(this);
+  }
 
-  scoop(sDig, r, g, sDump, gd, rd = 2.0, truck = null) {
+  scoop(sDig, r, g, Dp) {
     const B = 0.48, depth = 0.4;
     return [
       this.armStep(0.8, () => ({ swing: sDig, r: r + 0.45, y: g + B + 0.6, th: -1.25 })),
@@ -278,40 +299,72 @@ export class Backhoe extends Machine {
         this.root.updateMatrixWorld(true);
         let got = 0, mw = 0, gk = 0, km = 0;
         const mo = this.mo;
+        // no more than the bucket fills by in a frame, nor than it still has room for (grains on their way count)
+        const room = Math.min(this.capacity - this.load - (this.incoming || 0), this.capacity * dt / BH_FILL_T);
         for (const q of [BH_TEETH, BH_CUT]) {
           const w = this.hbucket.localToWorld(this.t3.copy(q));
           if (!this.sand.inside(w.x, w.z, 0.3)) continue;
-          const c = this.sand.cutBelow(w.x, w.z, 0.3, Math.max(0, w.y), this.capacity - this.load - got, mo);
+          const c = this.sand.cutBelow(w.x, w.z, 0.3, Math.max(0, w.y), room - got, mo);
           got += c; mw += c * mo.v;
           if (c > gk) { gk = c; km = mo.mat; }
         }
         if (got > 0) {
-          this.loadMoist = (this.loadMoist * this.load + mw) / (this.load + got);
-          loadKind(this, km, got);
-          this.load += got;
-          if (Math.random() < 0.4) this.particles.spray(this.hbucket.localToWorld(this.t3.copy(BH_TEETH)), 2, km);
+          // part of the bite rolls up over the teeth into the bucket as grains (caught there: takeGrain), the rest is in
+          const m = mw / got, t = this.hbucket.localToWorld(this.t3.copy(BH_TEETH)), tx = t.x, tz = t.z;
+          const ty = Math.max(t.y, this.sand.heightAt(tx, tz)) + 0.04;
+          const C = this.hbucket.localToWorld(this.t3.copy(BH_LOAD));
+          const up = this.particles.grains.toss(got * BH_TOSS, tx, ty, tz, C.x, C.y + 0.08, C.z, m, km, this, 0.25, 0.2);
+          const rest = got - up;
+          if (rest > 0) { this.loadMoist = (this.loadMoist * this.load + m * rest) / (this.load + rest); loadKind(this, km, rest); this.load += rest; }
+          if (Math.random() < 0.3) this.particles.spray(this.hbucket.localToWorld(this.t3.copy(BH_TEETH)), 2, km);
         }
         this.work = 1;
         return 1;
       } },
-      this.armStep(0.7, () => ({ r: r - 0.2, y: Math.max(g, gd) + B + 1.0, th: -2.6 })),
-      this.armStep(1.0, () => ({ swing: sDump, r: rd, y: gd + B + 0.8 })),
+      this.armStep(0.7, () => ({ r: r - 0.2, y: Math.max(g, Dp.gd) + B + 1.0, th: -2.6 })),
+      // full bucket up: with no truck in reach yet but one of its team on its way, hold it here until the truck is in
+      { k: 'anim', dur: 120, fn(k, dt, s) { this.idle = 0; if (this.dumpReady(Dp) || this.parkWanted) s.t = s.dur; return 0.3; } },
+      this.armStep(1.0, () => ({ swing: Dp.sw, r: Dp.rd, y: Dp.gd + B + 0.8 })),
       this.armStep(1.0, () => ({ th: -0.4 }), function (k, dt) {
         if (k < 0.3 || this.load <= 0) return 0.5;
-        const out = Math.min(this.load, this.capacity * dt / 0.55);
         this.root.updateMatrixWorld(true);
-        const w = this.hbucket.localToWorld(this.t3.copy(BH_TEETH));
-        let left = out;
-        if (truck) { const Bw = truck.bedWorld(); if (Math.hypot(Bw.x - w.x, Bw.z - w.z) < 2.2 && !(truck.tilt > 0.05)) left -= truck.receive(out, this.loadMoist, this.loadMat); }
-        if (left > 1e-6) this.sand.addMound(clamp(w.x, -LIM - 1, LIM + 1), clamp(w.z, -LIM - 1, LIM + 1), 0.5, left, this.loadMoist, this.loadMat);
-        this.load = Math.max(0, this.load - out);
-        this.particles.pour(w, this.ground(w.x, w.z), 3, this.loadMoist, this.loadMat);
+        const w = this.hbucket.localToWorld(this.t3.copy(BH_TEETH)), wx = w.x, wy = w.y, wz = w.z;
+        const c = this.hbucket.localToWorld(this.t3.copy(BH_CUT));
+        let want = this.capacity * dt / 0.55;
+        const truck = Dp.truck;
+        if (truck && typeof truck.catchGrain !== 'function') {
+          // a hauler without a bed that catches grains: straight in
+          const took = truck.canReceive() ? truck.receive(Math.min(want, this.load), this.loadMoist, this.loadMat) : 0;
+          this.load -= took; want -= took;
+        }
+        // the load runs out over the lip as real grains: into the truck's bed (which catches them), else onto the ground
+        if (want > 0) this.particles.grains.pourLoad(this, want, (wx + c.x) / 2, wy, (wz + c.z) / 2, (wx - c.x) * 0.8, -0.4, (wz - c.z) * 0.8, 0.2, truck && truck.catchGrain ? truck : null);
+        _w.set(wx, wy, wz);
+        this.particles.fines(_w, 1, this.loadMoist, this.loadMat);
         return 0.5;
       }),
     ];
   }
 
+  // grains thrown up into the bucket while it bites (grains.js toss): caught round the load, which takes them
+  catchGrain(x, y, z, frame) {
+    if (this.state !== 'working') return false;
+    const v = partLocal(this, this.hbucket, x, y, z, frame);
+    return Math.hypot(v.x * 0.8, v.y - BH_LOAD.y, v.z - BH_LOAD.z) < 0.32;
+  }
+  takeGrain(vol, moist, mat) {
+    const a = Math.max(0, Math.min(vol, this.capacity - this.load));
+    if (a <= 0) return 0;
+    this.loadMoist = (this.loadMoist * this.load + moist * a) / (this.load + a);
+    loadKind(this, mat >= 0 ? mat : this.loadMat, a);
+    this.load += a;
+    return a;
+  }
+
   planArea(poly) { const s = gridInside(poly, 1.7, 6); return this.planStroke ? alongStroke(s, this.planStroke, 1.7) : s; }
+  // a Dig set deeper (input.js, the mouse wheel): the spot is dug again until it is that much deeper than one visit
+  // (three scoops take about BH_VISIT off the ground the spot had when it was painted, T.y)
+  orderDone(T) { if (T) this.spotAgain(T, T.y - BH_VISIT - (T.deep || 0)); }
 
   dropLoad() {
     if (this.load <= 0) return;

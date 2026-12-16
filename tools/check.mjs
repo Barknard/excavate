@@ -6,10 +6,14 @@
 //   3 materials  every kind of ground has every field in materials.js, with sane numbers
 //   4 recipes    every machine has a recipe; its spec, weight and listed shared actions all exist
 //   5 scenes     every quick-build scene has a shape and steps; steps name real machines, zones and earlier steps
-//   6 run        the sandbox boots headless with all 13 machines; each takes an order and works 30 s with no NaN;
+//   6 run        the sandbox boots headless with every machine (the site pickup too); each takes an order and works 30 s with no NaN;
 //                no sand appears or vanishes while they do (mass check)
 //   7 speed      frame time with every machine busy stays inside the budget (BUDGET_MS, a desktop stand-in for
-//                the 2019 iPad); --fast skips 6 and 7
+//                the 2019 iPad)
+//   8 heavy      frame time (CPU time) with everything at once: every machine on a long painted work area, the crane
+//                carrying props, the player shovelling, dragging, pouring water and tipping the bucket, in a sandbox
+//                booted with fixed dice so the same scene is timed each check; stays inside BUDGET_HEAVY_MS.
+//                --fast skips 6, 7 and 8
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
@@ -20,6 +24,8 @@ const GAME = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SRC = path.join(GAME, 'src');
 const TOOLS = process.env.TOOLS || '/tmp/tools/node_modules';
 const BUDGET_MS = +(process.env.BUDGET_MS || 12);
+// heavy measured 11.2 to 12.0 ms here (CPU time, December 2026, after the perf pass); the default leaves 40% over that
+const BUDGET_HEAVY_MS = +(process.env.BUDGET_HEAVY_MS || 16);
 const FAST = process.argv.includes('--fast');
 let failed = 0;
 const ok = (stage, msg) => console.log(`ok   ${stage}: ${msg}`);
@@ -134,7 +140,7 @@ const mod = (p) => import(pathToFileURL(path.join(RUN, 'src', p)).href);
   bad.length ? fail('scenes', bad.join('; ')) : ok('scenes', [...ids].join(' '));
 }
 
-// 6 run and 7 speed (in a child, so the game's globals stay out of this process)
+// 6 run, 7 speed and 8 heavy (in children, so the game's globals stay out of this process)
 if (!FAST && !failed) {
   const runner = path.join(RUN, 'run.mjs');
   fs.writeFileSync(runner, `
@@ -149,12 +155,16 @@ const store = {}; globalThis.localStorage = { getItem: (k) => store[k] ?? null, 
 globalThis.location = { protocol: 'http:', hostname: 'x', search: '?newmachines=1' };
 globalThis.__t = 0; Object.defineProperty(globalThis, 'performance', { value: { now: () => globalThis.__t }, configurable: true });
 let raf = null; globalThis.requestAnimationFrame = (f) => { raf = f; };
+// the heavy stage boots its own sandbox with the same dice every time, so the same scene is timed on each check
+const HEAVY = process.argv[2] === 'heavy';
+if (HEAVY) { let seed = 12345; Math.random = () => { seed = (seed + 0x6d2b79f5) | 0; let r = Math.imul(seed ^ (seed >>> 15), 1 | seed); r = (r + Math.imul(r ^ (r >>> 7), 61 | r)) ^ r; return ((r ^ (r >>> 14)) >>> 0) / 4294967296; }; }
 await import('./src/main.js');
 const X = globalThis.excavate;
 let t = 0; const run = (sec) => { for (let i = 0; i < sec * 60; i++) { t += 1000 / 60; globalThis.__t = t; raf(t); } };
 run(2);
-const out = { kinds: X.fleet.map((m) => m.kind) };
+const out = { kinds: X.fleet.map((m) => m.kind), nan: [] };
 const V = X.excavator.root.position.constructor;
+if (!HEAVY) {
 const mass = () => X.sand.totalSand() + X.particles.grains.inFlight() + X.fleet.reduce((s, m) => s + (m.load || 0), 0);
 const m0 = mass();
 const p0 = X.fleet.map((m) => m.root.position.clone());
@@ -166,21 +176,75 @@ out.massDrift = +(mass() - m0).toFixed(3);
 out.mass = +m0.toFixed(1);
 for (const m of X.fleet) if (m.command) m.command(new V(m.root.position.x - 3, 0, m.root.position.z + 2));
 run(2); const tb = Date.now(); run(5); out.busyMs = +((Date.now() - tb) / 300).toFixed(2);
+} else {
+  // heavy: everything at once, as a child playing does it. Every machine gets a long painted work area ahead of it
+  // (not a short drive), the crane carries props about, and one finger shovels, drags, pours water and tips the bucket
+  // in turn, so the sand, the water, the flying grains, the redraws and the route searches all run together.
+  const { Region } = await import('./src/region.js');
+  const lim = X.sand.size / 2 - 3, ox = X.sand.ox || 0, oz = X.sand.oz || 0;
+  const clx = (v) => Math.max(ox - lim, Math.min(ox + lim, v)), clz = (v) => Math.max(oz - lim, Math.min(oz + lim, v));
+  for (const m of X.fleet) {
+    if (m === X.crane) continue;
+    const p = m.root.position, h = m.heading || 0, fx = Math.sin(h), fz = Math.cos(h);
+    const x0 = clx(p.x + fx * 3), z0 = clz(p.z + fz * 3), x1 = clx(p.x + fx * 12), z1 = clz(p.z + fz * 12);
+    const reg = new Region(X.sand.size), L = Math.hypot(x1 - x0, z1 - z0) || 1;
+    reg.line(x0, z0, x1, z1, 1.2, 0.3);
+    reg.stroke = { x: x0, z: z0, base: X.sand.heightAt(x0, z0), dx: (x1 - x0) / L, dz: (z1 - z0) / L };
+    X.select(m);
+    if (!X.input.areaOrder(m, reg) && m.command) m.command(new V(x1, 0, z1));
+  }
+  const tools = ['shovel', 'push', 'water', 'bucket', 'shovel', 'water'];
+  let ti = 0, ft = 0, pid = 1, ct = 0, leg = 0;
+  const ev = (x, y) => ({ pointerId: pid, pointerType: 'touch', clientX: x, clientY: y, width: 1, height: 1, button: 0, preventDefault() {} });
+  const tick = () => {
+    const c = X.crane;
+    if (c && (ct += 1 / 60) >= 5) {
+      ct = 0;
+      const toys = (X.extras.toys || []).filter((y) => y.st !== 'gone' && y.obj);
+      const d = (y) => Math.hypot(y.obj.position.x - c.root.position.x, y.obj.position.z - c.root.position.z);
+      if (leg++ % 2 === 0 && toys.length) c.command(toys.sort((a, b) => d(a) - d(b))[0].obj.position.clone());
+      else c.command(new V(c.root.position.x + Math.sin(leg) * 6, 0, c.root.position.z + Math.cos(leg) * 6));
+    }
+    const cx = 512 + Math.sin(ti * 1.7) * 220, cy = 400 + Math.cos(ti * 1.3) * 120;
+    ft++;
+    if (ft === 1) { X.select(tools[ti % tools.length]); pid++; X.input.down(ev(cx, cy)); }
+    else if (ft < 70) X.input.move(ev(cx + ft / 70 * 260 * Math.cos(ti), cy + ft / 70 * 140 * Math.sin(ti)));
+    else if (ft === 70) X.input.up(ev(cx + 260 * Math.cos(ti), cy + 140 * Math.sin(ti)));
+    else if (ft > 80) { ft = 0; ti++; }
+    t += 1000 / 60; globalThis.__t = t; raf(t);
+  };
+  for (let i = 0; i < 120; i++) tick();
+  // timed by the CPU the process used rather than the clock, so other work on the computer shows less in it
+  let worst = 0; const c0 = process.cpuUsage();
+  for (let i = 0; i < 360; i++) { const f0 = process.cpuUsage(); tick(); const f = process.cpuUsage(f0); worst = Math.max(worst, (f.user + f.system) / 1000); }
+  const cu = process.cpuUsage(c0);
+  out.heavyMs = +((cu.user + cu.system) / 1000 / 360).toFixed(2); out.heavyWorst = Math.round(worst);
+  for (const m of X.fleet) if (!Number.isFinite(m.root.position.x)) out.nan.push(m.kind);
+}
 console.log(JSON.stringify(out));
 process.exit(0);
 `);
-  const r = spawnSync(process.execPath, [runner], { cwd: RUN, encoding: 'utf8', timeout: 15 * 60 * 1000 });
-  const line = (r.stdout || '').trim().split('\n').pop();
-  let res = null; try { res = JSON.parse(line); } catch {}
-  if (!res) fail('run', 'the sandbox did not boot or run:\n' + String(r.stderr || r.stdout).slice(-2500));
-  else {
-    const missing = ['excavator', 'crane', 'bulldozer', 'grader', 'loader', 'skidsteer', 'backhoe', 'dumptruck', 'mixer', 'watertruck', 'flatbed', 'roller', 'logtruck', 'rockbreaker', 'snowplow'].filter((k) => !res.kinds.includes(k));
+  const go = (...a) => {
+    const r = spawnSync(process.execPath, [runner, ...a], { cwd: RUN, encoding: 'utf8', timeout: 15 * 60 * 1000 });
+    try { return JSON.parse((r.stdout || '').trim().split('\n').pop()); } catch { return { err: String(r.stderr || r.stdout).slice(-2500) }; }
+  };
+  let res = go();
+  if (res.err) { fail('run', 'the sandbox did not boot or run:\n' + res.err); res = null; }
+  if (res) {
+    const missing = ['excavator', 'crane', 'bulldozer', 'grader', 'loader', 'skidsteer', 'backhoe', 'dumptruck', 'mixer', 'watertruck', 'flatbed', 'roller', 'logtruck', 'rockbreaker', 'snowplow', 'pickup'].filter((k) => !res.kinds.includes(k));
     const probs = [];
     if (missing.length) probs.push('missing ' + missing.join(' '));
     if (res.nan.length) probs.push('NaN in ' + res.nan.join(' '));
     if (Math.abs(res.massDrift) > Math.max(1, res.mass * 1e-3)) probs.push(`sand changed by ${res.massDrift} of ${res.mass}`);
     probs.length ? fail('run', probs.join('; ')) : ok('run', `${res.kinds.length} machines worked 30 s, sand drift ${res.massDrift}${res.still.length ? ', stayed put: ' + res.still.join(' ') : ''}`);
     res.busyMs > BUDGET_MS ? fail('speed', `${res.busyMs} ms a frame with everything busy (budget ${BUDGET_MS})`) : ok('speed', `${res.busyMs} ms a frame with everything busy (budget ${BUDGET_MS})`);
+    const hres = go('heavy');
+    if (hres.err) fail('heavy', 'the sandbox did not boot or run:\n' + hres.err);
+    else {
+      const hv = `${hres.heavyMs} ms a frame with every machine on a work area, the crane carrying and the player digging and pouring (worst frame ${hres.heavyWorst} ms, budget ${BUDGET_HEAVY_MS})`;
+      if (hres.nan.length) fail('heavy', 'NaN in ' + hres.nan.join(' '));
+      else hres.heavyMs > BUDGET_HEAVY_MS ? fail('heavy', hv) : ok('heavy', hv);
+    }
   }
 }
 fs.rmSync(RUN, { recursive: true, force: true });

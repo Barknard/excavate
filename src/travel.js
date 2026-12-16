@@ -351,8 +351,13 @@ export class Travel {
       if (r.phase === 'wait' && !this.getReady(r)) continue;
       if (r.phase === 'plan') {
         if (hasJob(m) || m.parked) { this.drop(r, false); continue; }
+        // one search at a time: they share the search's arrays (g, from, seen, closed), so two searches taking turns
+        // across frames would mix up each other's paths (a loop in `from`); the others wait their turn
+        if (this.searching && this.searching !== r && this.recs.get(this.searching.m) === this.searching && this.searching.phase === 'plan') continue;
+        this.searching = r;
         const st = r.search.next();
         if (!st.done) continue;
+        this.searching = null;
         r.search = null;
         const path = st.value;
         if (!path || path.s[path.s.length - 1] < 0.6) { this.drop(r, this.near(r, 2.5)); continue; }

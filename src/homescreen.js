@@ -5,7 +5,7 @@
 //   new HomeTaps(button, { quietFirst }) counts taps on a button that already exists (the preserve's yard button,
 //   whose first tap still flies home to the yard); HomeTaps.button() makes a house button of its own (the sandbox).
 
-const TAPS = 5, RESET_MS = 2500, doc = typeof document !== 'undefined' ? document : null;
+const TAPS = 5, RESET_MS = 3000, doc = typeof document !== 'undefined' ? document : null;
 
 const CSS = `
 #homeBtn{all:unset;position:fixed;top:calc(env(safe-area-inset-top,0px) + 12px);left:calc(env(safe-area-inset-left,0px) + 130px);z-index:6;
@@ -60,14 +60,19 @@ export class HomeTaps {
     this.btn = btn; this.quietFirst = quietFirst;
     this.pop = doc.getElementById('homePop');
     if (!this.pop) { this.pop = doc.createElement('div'); this.pop.id = 'homePop'; this.pop.setAttribute('role', 'status'); doc.body.appendChild(this.pop); }
-    this.count = 0; this.timer = null; this.popTimer = null; this.leaving = false;
-    btn.addEventListener('click', () => this.tap());
+    this.count = 0; this.last = -Infinity; this.popTimer = null; this.leaving = false;
+    btn.addEventListener('click', (e) => this.tap(e && e.timeStamp));
   }
 
-  tap() {
+  // when: the tap's own time (the event's timeStamp). The pause that starts the count over is measured between the
+  // taps themselves, not by a timer: on a busy frame (the preserve on an older iPad) the taps can wait in a queue and
+  // then all arrive at once, or a timer can fire late between them, and the count used to start over mid-way.
+  tap(when) {
     if (this.leaving) return;
+    const t = Number.isFinite(when) && when > 0 ? when : performance.now();
+    if (t - this.last > RESET_MS) this.count = 0;
+    this.last = t;
     this.count++;
-    clearTimeout(this.timer);
     if (this.count >= TAPS) {
       this.count = 0; this.leaving = true;
       this.say('Going to the start screen', 0, false);
@@ -76,7 +81,6 @@ export class HomeTaps {
     }
     const left = TAPS - this.count;
     if (!(this.quietFirst && this.count === 1)) this.say(`Grown-ups: tap ${left} more ${left === 1 ? 'time' : 'times'} for the start screen`, this.count, true);
-    this.timer = setTimeout(() => { this.count = 0; }, RESET_MS);
   }
 
   // the start screen: the title, then the Sandbox and Nature Preserve cards (no studio intro this time)

@@ -20,6 +20,20 @@ const track = (x0, x1, y0, y1) => {
   return s;
 };
 
+// the dump truck, its bed in the given paint (four trucks, four bed colours: see the painted trays below TRAY)
+const dumpIcon = (bed, bedDk) => wrap(`
+    <path d="M2 16 L36 20 L36 38 L6 38 Q3 32 2 16 Z" fill="${bed}"/>
+    <path d="M8 22 L8 34 M15 22.5 L15 35 M22 23 L22 35.5 M29 23.5 L29 36" stroke="${bedDk}" stroke-width="1.6"/>
+    <path d="M3 17 Q12 6 20 11 Q28 6 35 19 Z" fill="${SAND}" stroke="${SANDD}" stroke-width="1.8"/>
+    <circle cx="12" cy="13.5" r="1.2" fill="${SANDD}" stroke="none"/><circle cx="25" cy="13" r="1.2" fill="${SANDD}" stroke="none"/>
+    <path d="M36 20 L36 12 L40 12 L40 20" fill="${bed}"/>
+    <path d="M39 42 L39 19 Q39 16 42 16 L52 16 Q56 16 58 22 L61 30 L61 42 Z" fill="${Y}"/>
+    ${glass('M43 19.5 L51.5 19.5 Q54 19.5 55 22 L57 29 L43 29 Z')}${shine(46, 21.5, 44.5, 27)}
+    ${beacon(48, 16)}
+    <rect x="57" y="35" width="5" height="3" rx="1" fill="#fff1a8"/>
+    <path d="M2 40 L62 40" stroke-width="3.2"/>
+    ${wheel(13, 47, 8)}${wheel(30, 47, 8)}${wheel(51, 47, 8)}`);
+
 export const TRAY = {
   // ---------------------------------------------------------------- machines
   excavator: wrap(`
@@ -103,18 +117,7 @@ export const TRAY = {
     <path d="M28 52 Q40 47 52 52" fill="${SAND}" stroke="${SANDD}" stroke-width="1.4"/>
     ${wheel(8, 48, 7)}${wheel(22, 48, 7)}${wheel(55, 48, 7)}`),
 
-  dumptruck: wrap(`
-    <path d="M2 16 L36 20 L36 38 L6 38 Q3 32 2 16 Z" fill="${Y}"/>
-    <path d="M8 22 L8 34 M15 22.5 L15 35 M22 23 L22 35.5 M29 23.5 L29 36" stroke="${YD}" stroke-width="1.6"/>
-    <path d="M3 17 Q12 6 20 11 Q28 6 35 19 Z" fill="${SAND}" stroke="${SANDD}" stroke-width="1.8"/>
-    <circle cx="12" cy="13.5" r="1.2" fill="${SANDD}" stroke="none"/><circle cx="25" cy="13" r="1.2" fill="${SANDD}" stroke="none"/>
-    <path d="M36 20 L36 12 L40 12 L40 20" fill="${Y}"/>
-    <path d="M39 42 L39 19 Q39 16 42 16 L52 16 Q56 16 58 22 L61 30 L61 42 Z" fill="${Y}"/>
-    ${glass('M43 19.5 L51.5 19.5 Q54 19.5 55 22 L57 29 L43 29 Z')}${shine(46, 21.5, 44.5, 27)}
-    ${beacon(48, 16)}
-    <rect x="57" y="35" width="5" height="3" rx="1" fill="#fff1a8"/>
-    <path d="M2 40 L62 40" stroke-width="3.2"/>
-    ${wheel(13, 47, 8)}${wheel(30, 47, 8)}${wheel(51, 47, 8)}`),
+  dumptruck: dumpIcon(Y, YD),
 
   // the flatbed: a long plank deck with a headboard, a round grey rock and a stick riding on it
   flatbed: wrap(`
@@ -169,6 +172,19 @@ export const TRAY = {
     <circle cx="47" cy="45" r="3" fill="${Y}" stroke-width="1.6"/>
     <path d="M38 38 Q42 34 47 33" fill="none" stroke="#ffffff" stroke-width="2" opacity=".85"/>
     ${wheel(15, 49, 8)}`),
+
+  // the site manager's pickup: white with a yellow stripe, an amber light on the roof, two cones in the bed
+  pickup: wrap(`
+    <path d="M8 33 L13 22 L18 33 Z M16 33 L20.5 23 L25 33 Z" fill="#ff8a1f"/>
+    <path d="M12 28.5 H14.5 M19.5 28.5 H22" stroke="#ffffff" stroke-width="1.8"/>
+    <path d="M3 44 L3 33 L33 33 L33 22 Q33 19 36 19 L46 19 Q49 19 51 22 L55 30 L60 32 Q62 33 62 36 L62 44 Z" fill="#f7f6f1"/>
+    ${glass('M37 22.5 L45.5 22.5 Q47.5 22.5 48.6 24.5 L51.5 30 L37 30 Z')}${shine(40, 24.5, 38.6, 28.5)}
+    <path d="M3 37.5 L62 37.5" stroke="${Y}" stroke-width="3.4"/><path d="M3 37.5 L62 37.5" stroke="${O}" stroke-width="0.9" opacity=".4"/>
+    <path d="M33 33 L33 44" stroke-width="1.6"/>
+    <rect x="35.5" y="15" width="12" height="4" rx="1.5" fill="#3a3e45"/>${beacon(41.5, 15.5)}
+    <rect x="58" y="34" width="4.5" height="3" rx="1" fill="#fff1a8"/><rect x="1.5" y="34" width="3" height="3" rx="1" fill="#e0553b"/>
+    <path d="M2 44 L62 44" stroke-width="3.2"/>
+    ${wheel(14, 47, 7.5)}${wheel(49, 47, 7.5)}`),
 
   crane: wrap(`
     <rect x="9" y="54" width="22" height="6" rx="1.5" fill="#c3beb3"/>
@@ -263,10 +279,14 @@ export const TRAY = {
     <path d="M27 36 L14 50" stroke="#eef2f5" stroke-width="2.4"/>
     <path d="M7 57 Q10 48 18 49 Q22 52 19 57 Z" fill="${SAND}" stroke="${SANDD}" stroke-width="1.6"/>`),
 
+  // the hand: lifting a grey rock off the sand, its soft shadow on the ground below
   push: wrap(`
-    <path d="M14 50 Q8 40 12 31 L17 21 Q20 17 23 21 L23 30 L25 13 Q28 9 31 13 L31 28 L33 11 Q36 7 39 11 L39 28 L42 15 Q45 12 48 16 L46 34 Q52 27 56 30 Q58 33 54 38 L45 50 Q40 57 29 57 Q19 57 14 50 Z" fill="#ffd2a6"/>
-    <path d="M23 30 L23 35 M31 28 L31 34 M39 28 L39 34" stroke="#d99a6c" stroke-width="1.6"/>
-    <path d="M2 62 Q10 50 20 58 Q30 50 40 58 Q50 50 62 60 L62 64 L2 64 Z" fill="${SAND}" stroke="${SANDD}" stroke-width="1.8"/>`),
+    <path d="M2 62 Q12 52 24 58 Q34 52 44 58 Q54 52 62 60 L62 64 L2 64 Z" fill="${SAND}" stroke="${SANDD}" stroke-width="1.8"/>
+    <ellipse cx="31" cy="58" rx="14" ry="3" fill="${O}" opacity=".22" stroke="none"/>
+    <path d="M17 42 Q16 32 27 30 Q39 29 44 37 Q47 45 39 47 L23 47 Q17 47 17 42 Z" fill="#a3a7ab"/>
+    <path d="M23 36 Q26 33 30 33" fill="none" stroke="#e6e8ea" stroke-width="2.2"/>
+    <path d="M14 26 Q12 12 24 8 L40 6 Q53 6 53 19 L53 29 Q52 35 47.5 34 L47 28 Q45.5 34 41 33.5 L41 27 Q39.5 33 35 32.5 L35 26.5 Q33.5 32 29 31.5 L29 25 Q22 27 20.5 32 Q16 34 14 26 Z" fill="#ffd2a6"/>
+    <path d="M29 12 L29 20 M35 11 L35 19 M41 10.5 L41 18.5 M47 11 L47 19" stroke="#d99a6c" stroke-width="1.6"/>`),
 
   bucket: wrap(`
     <path d="M12 22 Q32 -2 52 22" fill="none" stroke-width="3.4"/><path d="M12 22 Q32 -2 52 22" fill="none" stroke="${STEEL}" stroke-width="1.4"/>
@@ -295,6 +315,17 @@ export const TRAY = {
     <path d="M48 32 A16 16 0 1 1 41.2 18.9" fill="none" stroke="#3fae5c" stroke-width="5.6"/>
     <path d="M36.6 25.5 L45.8 12.4 L50 25.6 Z" fill="#3fae5c" stroke-width="2.4"/>
     <path d="M32 24.5 L34.2 29.6 L39.6 30.1 L35.5 33.7 L36.8 39 L32 36.2 L27.2 39 L28.5 33.7 L24.4 30.1 L29.8 29.6 Z" fill="${Y}" stroke-width="1.8"/>`),
+};
+
+// the four dump trucks' buttons, one per bed colour (yellow, red, blue, green), each also tinted with its colour so two
+// little ones can tell "the blue truck" from "the green truck" at a glance. Keys: the truck's spec.tray (dumptruck.js).
+for (const [name, bed, bedDk] of [['yellow', '#f9cf2e', '#d49a0a'], ['red', '#e0553b', '#a8361f'], ['blue', '#3d8fd6', '#255f96'], ['green', '#4caf55', '#2c7a35']]) {
+  TRAY['dumptruck-' + name] = dumpIcon(bed, bedDk);
+}
+// button colours for a machine picture that has its own (face, shadow edge); toolbar.js uses them while not picked
+export const TRAY_TINT = {
+  'dumptruck-yellow': ['#ffe58f', '#d9a21a'], 'dumptruck-red': ['#ffc1b3', '#d65a4a'],
+  'dumptruck-blue': ['#b9defa', '#3f8fc4'], 'dumptruck-green': ['#c2ebb0', '#4f9a3a'],
 };
 
 // ---------------------------------------------------------------- kinds of ground

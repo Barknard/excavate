@@ -19,6 +19,9 @@
 //   .waterfx  foam flecks and spreading rings on the water (waterfx.js)
 //   spill(p, vol, moist, n, speed, up, dirx, dirz)  throw real sand (vol already taken from the world) as grains
 //   drop(p, vol, moist, n, spread)                  let real sand fall as a stream of grains
+//   (spill and drop take one more, last argument: what catches the grains in the air, a truck's bed or a bucket,
+//    see grains.js; the grains' sand then goes into that load instead of onto the ground)
+//   fines(p, n, wet, mat)                           a few fine specks falling with a pour of real grains (for show)
 // Kinds of ground: spray, trickle, pour, spill and drop read p.mat (optional, an index into GROUND in sim.js) for
 // what the sand is made of; it tints the grains and specks and is laid down where real sand lands. Without it
 // they take the look of the ground under p.
@@ -201,8 +204,12 @@ export class Particles {
     if (Math.random() < 0.4 && wet < 0.6 && g !== 2) this.dust({ x: p.x, y: groundY + 0.1, z: p.z }, 1);   // gravel makes no dust
   }
   // real sand thrown as grains: the caller has already taken vol out of the world, and it lands where the grains do
-  spill(p, vol, moist, n, speed = 2, up = 3, dirx = 0, dirz = 0, mat) { this.grains.fling(p.x, p.y, p.z, vol, moist, n, speed, up, dirx, dirz, this.kindOf(p, mat)); }
-  drop(p, vol, moist, n, spread = 0.4, mat) { this.grains.drop(p.x, p.y, p.z, vol, moist, n, spread, this.kindOf(p, mat)); }
+  spill(p, vol, moist, n, speed = 2, up = 3, dirx = 0, dirz = 0, mat, to = null) { this.grains.fling(p.x, p.y, p.z, vol, moist, n, speed, up, dirx, dirz, this.kindOf(p, mat), to); }
+  drop(p, vol, moist, n, spread = 0.4, mat, to = null) { this.grains.drop(p.x, p.y, p.z, vol, moist, n, spread, this.kindOf(p, mat), to); }
+  fines(p, n, wet = 0, mat) {
+    const g = this.kindOf(p, mat), c = this.fineColour(p, g, wet > 0.4);
+    for (let k = 0; k < n; k++) this.spawn(GRAIN, p.x + this.rnd(0.5), p.y + this.rnd(0.15), p.z + this.rnd(0.5), this.rnd(0.3), -0.5 - Math.random(), this.rnd(0.3), 0.11 + Math.random() * 0.07, 2, c, 0, 1, 0.05);
+  }
 
   // Layered billows: a wide faint base puff that hugs the ground, and often a brighter one that rises over it.
   dust(p, n) {
