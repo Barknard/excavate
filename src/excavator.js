@@ -11,6 +11,7 @@ import { ExcavatorPB as PartBuilder } from './detail.js';   // folds the plain t
 import { Region, inArea, strokeOf, alongStroke } from './region.js';
 import { recruit, letGo, freshPart, truckComing } from './team.js';
 import { GROUND } from './sim.js';
+import { anyNear, boxPoints, liftFor } from './hull.js';
 import { partLocal } from './grains.js';
 import { setUnloadSpot, unloadSpotOf } from './teamup.js';
 import { aroundFixed, clearOfFixed } from './crane.js';
@@ -509,17 +510,26 @@ export class Excavator {
     this.link.set(new THREE.Vector3(0, 0.08, L2 - 0.28), b);
   }
 
-  // clipping guard: if the bucket teeth or the stick end would be inside the sand, raise the arm until they clear it
-  keepBucketAbove() {
+  // clipping guard: if the bucket teeth or the stick end would be inside the sand, raise the arm until they clear it;
+  // and the bucket and the stick's end never go into another machine's body (hull.js: a dump truck's bed counts as
+  // solid up to its rim, so the bucket stops above the rim and tips from there). `sand` false: the machines only (a
+  // bite going into the ground is meant to)
+  keepBucketAbove(sand = true) {
     this.upper.updateMatrixWorld(true);
-    let lift = 0;
-    for (const q of [TEETH, CUTTER, BUCKET_BACK]) {
-      const w = this.pointOnBucket(q);
-      const g = this.sand.inside(w.x, w.z) ? this.ground(w.x, w.z) : 0;
-      lift = Math.max(lift, g + 0.06 - w.y);
-    }
-    if (lift > 0.001) {
-      this.pose.y += lift;
+    const near = !!this.fleet && anyNear(this, 11);
+    for (let k = 0; k < 3; k++) {
+      let lift = 0;
+      if (sand) for (const q of [TEETH, CUTTER, BUCKET_BACK]) {
+        const w = this.pointOnBucket(q);
+        const g = this.sand.inside(w.x, w.z) ? this.ground(w.x, w.z) : 0;
+        lift = Math.max(lift, g + 0.06 - w.y);
+      }
+      if (near) {
+        const P = this._clipPts || (this._clipPts = [boxPoints(this.bucket), boxPoints(this.stick, new Set([this.bucket])), boxPoints(this.boom, new Set([this.stick]))]);
+        lift = Math.max(lift, liftFor(this, this.bucket, P[0], 0.08), liftFor(this, this.stick, P[1], 0.1), liftFor(this, this.boom, P[2], 0.1));
+      }
+      if (lift <= 0.001 || this.pose.y > 3.2) break;   // (no higher than the arm reaches up)
+      this.pose.y = Math.min(3.2, this.pose.y + lift);
       this.applyPose(false);
       this.upper.updateMatrixWorld(true);
     }
@@ -922,7 +932,7 @@ export class Excavator {
     this.audio.setTracks(moving);
     this.root.updateMatrixWorld(true);
     this.applyPose();
-    if (!(this.state === 'digging' && (this.phase === 1 || this.phase === 2))) this.keepBucketAbove();
+    this.keepBucketAbove(!(this.state === 'digging' && (this.phase === 1 || this.phase === 2)));
     this.audio.setHydraulics(running ? Math.min(1, (this.jointSpeed || 0) / dt / 2.2) : 0, running ? this.strain : 0);
 
     // idle shiver of a running diesel, and the big shake on start-up (dies away if the start-up was cut short, or an

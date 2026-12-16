@@ -5,6 +5,7 @@ import { standOff } from '../contact.js';
 import { ST, Y, YD, box, clamp, cyl, ease, lerp, loadKind, loadLook, mats, pin, pointInPolygon, profile } from './kit.js';
 import { LIM, Machine, _w } from './machine.js';
 import { partLocal } from '../grains.js';
+import { anyNear, boxPoints, liftFor } from '../hull.js';
 import { truckComing } from '../team.js';
 import { dropFor, autoUnload, sandSpots, setUnloadSpot, unloadSpotOf } from '../teamup.js';
 
@@ -317,6 +318,19 @@ export class LoaderBase extends Machine {
   applyArms() {
     this.arms.rotation.x = -this.armA;
     this.bucket.rotation.x = this.armA - this.tilt;
+    // the bucket never goes into another machine's body (hull.js): over a dump truck's side it rises until it is clear
+    // of the bed's rim, and tips from there
+    if (this.fleet && anyNear(this, 9)) {
+      const pts = this._clipPts || (this._clipPts = boxPoints(this.bucket));
+      for (let k = 0; k < 4 && this.armA < 1.15; k++) {
+        this.arms.updateMatrixWorld(true);
+        const lift = liftFor(this, this.bucket, pts, 0.08);
+        if (lift <= 0.001) break;
+        this.armA = Math.min(1.15, this.armA + clamp(lift / (this.spec.L.armL * Math.max(0.3, Math.cos(this.armA))), 0.01, 0.25));
+        this.arms.rotation.x = -this.armA;
+        this.bucket.rotation.x = this.armA - this.tilt;
+      }
+    }
     const f = this.load / this.capacity;
     // the load in the bucket grows from a small lump as the bite comes in (no jump to a full bucket)
     this.loadMesh.visible = f > 0.005;
