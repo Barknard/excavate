@@ -71,6 +71,7 @@ const TOSS_KIND = {
   bone: { e: 0.3, mu: 0.6, roll: false, arm: 1 }, skull: { e: 0.35, mu: 0.45, roll: true, arm: 0.95 },
   chest: { e: 0.08, mu: 1.1, roll: false, arm: 0.6 }, tree: { e: 0, mu: 1.4, roll: false, arm: 0.5 },
 };
+const TREE_PROBE = [2.4, 1.5, 0.7, 0];   // heights up a tree (m) where the finger's line of sight is tried, crown first
 const TOSS_ANY = { e: 0.25, mu: 0.7, roll: false, arm: 0.9 };
 // the mouse wheel's depth: each level past the first digs this much deeper than a painted job always did
 export const DEEP_STEP = 0.3;
@@ -671,6 +672,26 @@ export class Input {
     const r = Math.max(0.45, Math.min(1.6, ppu > 0 ? 30 / ppu : 0.6));
     return P.hookable(w.x, w.z, r);
   }
+  // row 58: a standing tree under the finger, lifted out of the ground whole (the preserve's trees, fell.js liftTree),
+  // or null. The finger is more often on the crown than on the trunk, so it looks up the finger's line of sight
+  // first (higher up is nearer the camera) and down to the ground last.
+  treeAt(p, w) {
+    const P = this.props;
+    if (!P || !P.liftTree || !w || !p) return null;
+    const ppu = this.hooks.pixelsPerUnit ? this.hooks.pixelsPerUnit() : 0;
+    const r = Math.max(0.5, Math.min(1.8, ppu > 0 ? 34 / ppu : 0.7));
+    const c = this.canvas.getBoundingClientRect();
+    this.v2.set(((p.x - c.left) / c.width) * 2 - 1, -((p.y - c.top) / c.height) * 2 + 1);
+    this.ray.setFromCamera(this.v2, this.camera);
+    const o = this.ray.ray.origin, d = this.ray.ray.direction;
+    if (d.y >= -1e-4) return null;
+    for (const h of TREE_PROBE) {
+      const k = (o.y - (w.y + h)) / -d.y;
+      const t = P.liftTree(o.x + d.x * k, o.z + d.z * k, h ? r * 0.8 + 0.25 : r);
+      if (t) { playlog.event('lift', { k: 'tree', kind: t.kind }); return t; }
+    }
+    return null;
+  }
   handPress(p, w) {
     if (this.asleep) return;
     if (this.held && this.handDown < 0) {
@@ -682,7 +703,7 @@ export class Input {
       this.hooks.wake();
       return;
     }
-    const t = this.handDown < 0 ? this.propAt(w) : null;
+    const t = this.handDown < 0 ? this.propAt(w) || this.treeAt(p, w) : null;
     if (!t) return;   // nothing there to pick up: the hand does nothing (the sand stays as it is)
     p.hand = 'grab';
     this.grab(t);
@@ -766,7 +787,7 @@ export class Input {
     const up = Math.min(TOSS_UPMAX, h * TOSS_UP + TOSS_UP0) * (0.6 + 0.4 * K.arm);
     // it turns over as it flies: about the line across its path, faster for small things
     const r = Math.max(0.25, t.spec.r || 0.5);
-    this.fly = { vx: ux * h, vy: up, vz: uz * h, K, spin: Math.min(10, h / r * 0.5), ax: new THREE.Vector3(uz, 0, -ux),
+    this.fly = { vx: ux * h, vy: up, vz: uz * h, K, spin: t.k === 'tree' ? 1.1 : Math.min(10, h / r * 0.5), ax: new THREE.Vector3(uz, 0, -ux),
       age: 0, down: false, settle: -1, lastHit: -1, wasGround: 0 };
     this.handAt = null; this.trail.length = 0;
     if (this.audio.whoosh) this.audio.whoosh(Math.min(1, h / TOSS_MAX)); else if (this.audio.bonk) this.audio.bonk(0.08, 2.2);
@@ -808,6 +829,19 @@ export class Input {
         }
       }
       const g2 = rest(x, z);
+      if (y <= g2 && t.k === 'tree') {
+        // row 58: a thrown tree goes over the way it was thrown where it comes down, roots and all, and lies as a log
+        t.x = x; t.z = z; t.y = g2;
+        t.obj.position.set(x, g2, z);
+        const dx = F.vx || -F.ax.z, dz = F.vz || F.ax.x;
+        this.fly = null;
+        this.props.release(t, { dx, dz });
+        this.tossBonk(t, 0.35);
+        this.held = null; this.handDown = -1; this.handLift = 0; this.handAt = null;
+        sh.visible = false;
+        this.updateCursor(null);
+        return true;
+      }
       if (y <= g2) {
         // touching down
         const hit = -F.vy, hv = Math.hypot(F.vx, F.vz);
