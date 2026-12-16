@@ -38,7 +38,19 @@ import { GROUND } from './sim.js';
 
 const MAX = 720;
 const FEWER = 0.65;   // bigger grains, fewer of them (see size)
-const DEAD = 0, FLY = 1, ROLL = 2, REST = 3;
+const DEAD = 0, FLY = 1, ROLL = 2, REST = 3, PILE = 4;
+// The hybrid (?grains=hybrid, grain-methods-research.md method 4; held behind the flag until Eddie picks): a grain
+// that lands does not melt into the ground at once. It stays a real grain (PILE) carrying its sand, knocks against the
+// other grains (position-based contacts, a spatial hash) and the ground, slides on a steep heap, and melts into the
+// column under it once it has lain still a moment. A cap on how many lie about, and on the time the contacts take,
+// keeps it inside the frame: past either, the oldest melt early. Off (the default): everything as before.
+export const HYBRID = typeof location !== 'undefined' && /[?&]grains=hybrid\b/.test(location.search || '');
+const MELT = 0.12;        // still this long (s), a lying grain melts into the ground
+const PILE_AGE = 3;       // the longest a grain lies about
+const PILE_CAP = 420;     // the most lying about at once (research: 400 to 600 on the iPad 2019 at 1.5 ms)
+const COL_MS = 1.2;       // past this a frame, the contacts run every other frame and the oldest melt
+const HB = 2048, HCELL = 0.3;   // the contact hash: buckets, cell size (world units)
+const CR = 0.75;          // contact radius as a share of a grain's drawn size
 const GRAV = 10.5;
 // grain colours per kind of ground: dry, damp, soaked
 const GCOL = GROUND.map((g) => g.gcol.map((h) => new THREE.Color(h)));
@@ -91,6 +103,11 @@ export class Grains {
     this.frame = 0;
     this.t = new Float32Array(MAX);        // time left in the current state
     this.bounced = new Uint8Array(MAX);
+    // the hybrid's: how long each has lain still, its age lying, the contact hash, how many lie about, timing
+    this.hybrid = HYBRID;
+    this.still = new Float32Array(MAX); this.age = new Float32Array(MAX);
+    this.hHead = new Int32Array(HB); this.hNext = new Int32Array(MAX);
+    this.pileN = 0; this.colMs = 0; this.colSkip = 0; this.contacts = 0;
     this.free = new Int32Array(MAX);
     for (let i = 0; i < MAX; i++) this.free[i] = MAX - 1 - i;
     this.nFree = MAX;
@@ -249,7 +266,7 @@ export class Grains {
 
   inFlight() {
     let v = 0;
-    for (let i = 0; i <= this.hi; i++) if (this.st[i] === FLY) v += this.vol[i];
+    for (let i = 0; i <= this.hi; i++) if (this.st[i] === FLY || this.st[i] === PILE) v += this.vol[i];
     return v;
   }
 
@@ -265,6 +282,12 @@ export class Grains {
     const s = this.sand, i3 = i * 3;
     this.release(i);
     const wet = s.inside(x, z) ? s.sample(s.w, x, z) : 0;
+    if (this.hybrid && wet <= 0.02) {
+      // (the hybrid: it lies as a grain, its sand still in it, until it melts in: see update's PILE)
+      if (this.moist[i] < 0.45 && Math.random() < 0.06) this.particles.dust({ x, y: g, z }, 1);
+      this.st[i] = PILE; this.still[i] = 0; this.age[i] = 0; this.p[i3 + 1] = g + this.r[i] * CR;
+      return;
+    }
     this.deposit(x, z, this.vol[i], wet > 0.02 ? 1 : this.moist[i], this.gm[i]);
     this.vol[i] = 0;
     if (wet > 0.02) {   // plop into the water: a small splash, then it sinks out of sight
@@ -277,6 +300,55 @@ export class Grains {
     this.st[i] = ROLL;
     this.t[i] = 0.2 + Math.random() * 0.4 + (1 - Math.min(1, this.moist[i] * 1.5)) * 0.3;   // dry grains roll further
     this.p[i3 + 1] = g + this.r[i] * 0.7;
+  }
+
+  // The hybrid's contacts: every flying or lying grain pushed out of every other it overlaps (half each way), the speed
+  // into each other taken away and some of the sliding along (friction), so they heap instead of passing through
+  contact() {
+    const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
+    const P = this.p, V = this.v, St = this.st, R = this.r, head = this.hHead, next = this.hNext, inv = 1 / HCELL;
+    head.fill(-1);
+    for (let i = 0; i <= this.hi; i++) {
+      const st = St[i];
+      if (st !== FLY && st !== PILE) continue;
+      const k = ((Math.floor(P[i * 3] * inv) * 73856093) ^ (Math.floor(P[i * 3 + 2] * inv) * 19349663)) & (HB - 1);
+      next[i] = head[k]; head[k] = i;
+    }
+    let n = 0;
+    // (two passes while few lie about, so a heap's grains settle out of each other; one past that, to keep the time)
+    const passes = this.pileN < 120 ? 2 : 1;
+    for (let it = 0; it < passes; it++) for (let i = 0; i <= this.hi; i++) {
+      const st = St[i];
+      if (st !== FLY && st !== PILE) continue;
+      const i3 = i * 3, ci = Math.floor(P[i3] * inv), cj = Math.floor(P[i3 + 2] * inv), ri = R[i] * CR;
+      for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
+        const k = (((ci + di) * 73856093) ^ ((cj + dj) * 19349663)) & (HB - 1);
+        for (let j = head[k]; j >= 0; j = next[j]) {
+          if (j <= i || (st === FLY && St[j] === FLY)) continue;   // (a pour's grains fly together: no knocks between them)
+          const j3 = j * 3, dx = P[j3] - P[i3], dy = P[j3 + 1] - P[i3 + 1], dz = P[j3 + 2] - P[i3 + 2];
+          const rs = ri + R[j] * CR, d2 = dx * dx + dy * dy + dz * dz;
+          if (d2 >= rs * rs || d2 < 1e-12) continue;
+          // a grain lying still under the heap is held by it: it gives way far less than one landing on it
+          const wi = st === PILE && this.still[i] > 0.02 ? 0.15 : 1, wj = St[j] === PILE && this.still[j] > 0.02 ? 0.15 : 1;
+          const ki = wi / (wi + wj), kj = wj / (wi + wj);
+          const d = Math.sqrt(d2), nx = dx / d, ny = dy / d, nz = dz / d, c = rs - d;
+          P[i3] -= nx * c * ki; P[i3 + 1] -= ny * c * ki; P[i3 + 2] -= nz * c * ki;
+          P[j3] += nx * c * kj; P[j3 + 1] += ny * c * kj; P[j3 + 2] += nz * c * kj;
+          const rvx = V[j3] - V[i3], rvy = V[j3 + 1] - V[i3 + 1], rvz = V[j3 + 2] - V[i3 + 2], vn = rvx * nx + rvy * ny + rvz * nz;
+          if (vn < 0) {
+            const tx = rvx - vn * nx, ty = rvy - vn * ny, tz = rvz - vn * nz, fr = 0.7;
+            const ax = vn * nx + tx * fr, ay = vn * ny + ty * fr, az = vn * nz + tz * fr;
+            V[i3] += ax * ki; V[i3 + 1] += ay * ki; V[i3 + 2] += az * ki;
+            V[j3] -= ax * kj; V[j3 + 1] -= ay * kj; V[j3 + 2] -= az * kj;
+          }
+          // knocked hard: no longer lying still
+          if (c > 0.03) { this.still[i] = 0; this.still[j] = 0; }
+          n++;
+        }
+      }
+    }
+    this.contacts = n;
+    if (t0) this.colMs = this.colMs * 0.8 + (performance.now() - t0) * 0.2;
   }
 
   update(dt) {
@@ -292,7 +364,13 @@ export class Grains {
     if (!this.alive) { if (this.mesh.count) { this.mesh.count = 0; } return false; }
     const frame = ++this.frame;
     const P = this.p, V = this.v, lim = s.size / 2 - 0.05, e = s.dx * 1.5, ox = s.ox || 0, oz = s.oz || 0;
-    let hi = -1;
+    let hi = -1, piles = 0;
+    const hyb = this.hybrid, over = hyb && (this.pileN > PILE_CAP || this.colMs > COL_MS);
+    if (hyb && this.alive > 1) {
+      // contacts every frame, or every other frame while they run long
+      if (this.colMs <= COL_MS || (++this.colSkip & 1)) this.contact();
+      else this.colMs *= 0.9;
+    }
     for (let i = 0; i <= this.hi; i++) {
       const st = this.st[i];
       if (!st) continue;
@@ -337,6 +415,33 @@ export class Grains {
           }
         }
         if ((this.t[i] -= dt) <= 0 && this.st[i] === FLY) { this.release(i); this.deposit(x, z, this.vol[i], this.moist[i], this.gm[i]); this.vol[i] = 0; this.kill(i); continue; }
+      } else if (st === PILE) {
+        // the hybrid: a grain lying on the ground or the heap, its sand still in it
+        V[i3 + 1] -= GRAV * dt;
+        x += V[i3] * dt; y += V[i3 + 1] * dt; z += V[i3 + 2] * dt;
+        x = ox + Math.max(-lim, Math.min(lim, x - ox)); z = oz + Math.max(-lim, Math.min(lim, z - oz));
+        const g = s.drawnAt(x, z), cr = this.r[i] * CR;
+        let sp2 = V[i3] * V[i3] + V[i3 + 2] * V[i3 + 2];
+        if (y - cr <= g) {
+          y = g + cr;
+          if (V[i3 + 1] < 0) V[i3 + 1] = 0;
+          // on the ground: it slides down a slope steeper than its kind lies at (damp sand stands steeper), else stops
+          const gx = (s.drawnAt(x + e, z) - s.drawnAt(x - e, z)) / (2 * e), gz = (s.drawnAt(x, z + e) - s.drawnAt(x, z - e)) / (2 * e);
+          const sl = Math.sqrt(gx * gx + gz * gz), rest = 0.62 + Math.min(1, this.moist[i]) * 0.35;
+          if (sl > rest) { const a = GRAV * 0.5 * (sl - rest) / sl * dt; V[i3] -= gx * a; V[i3 + 2] -= gz * a; }
+          const f = Math.max(0, 1 - (14 + this.moist[i] * 10) * dt);
+          V[i3] *= f; V[i3 + 2] *= f;
+          sp2 = V[i3] * V[i3] + V[i3 + 2] * V[i3 + 2];
+        }
+        this.ang[i] += Math.sqrt(sp2) / this.r[i] * dt * 0.5;
+        // still a moment: it melts into the column under it (too many lying about, or the contacts running long: the
+        // oldest go early)
+        this.still[i] = sp2 + V[i3 + 1] * V[i3 + 1] < 0.06 ? this.still[i] + dt : 0;
+        const age = (this.age[i] += dt);
+        if (this.still[i] > MELT || age > PILE_AGE || (over && age > 0.35)) {
+          this.deposit(x, z, this.vol[i], s.sample(s.w, x, z) > 0.02 ? 1 : this.moist[i], this.gm[i]);
+          this.vol[i] = 0; this.st[i] = REST; this.t[i] = 0.2;
+        } else piles++;
       } else if (st === ROLL) {
         // roll down the slope: gravity along the ground, a lot of rolling friction
         const gx = (s.heightAt(x + e, z) - s.heightAt(x - e, z)) / (2 * e);
@@ -367,6 +472,7 @@ export class Grains {
       hi = i;
     }
     this.hi = hi;
+    this.pileN = piles;
     this.mesh.count = hi + 1;
     // send the GPU only the grains in use (the pool's live end), not all 720
     const im = this.mesh.instanceMatrix;
