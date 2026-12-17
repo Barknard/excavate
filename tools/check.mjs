@@ -390,15 +390,13 @@ if (!FAST && !failed && !process.env.NOYCYCLE && fs.existsSync(path.join(GAME, '
   if (r.status === 0) ok('ycycle', `${n} Y-cycle checks passed (wheel loader and skid steer at the truck)`);
   else fail('ycycle', (bad.length ? bad.join('; ') : 'the ycycle check did not run:\n' + String(r.stderr || out).slice(-2000)));
 }
-// 16 stress (row 76): every machine with 3 orders and the particle sand on, sandbox and preserve, against 16.7 ms a frame
-// on the iPad 2019 (estimated from this box at 2.5 to 4 times slower, tools/stress.mjs). It reports, it does not fail
-// on time yet (the game is over that budget today, row 76 is bringing it under); it fails if the scene does not run.
-if (!FAST && !failed && !process.env.NOSTRESS && fs.existsSync(path.join(GAME, 'tools/stress.mjs'))) {
-  const r = spawnSync(process.execPath, [path.join(GAME, 'tools/stress.mjs'), '60', '1'], { cwd: GAME, encoding: 'utf8', timeout: 20 * 60 * 1000 });
+// 15 paint: a brush stroke stays drawn on top of the ground while a heap rises through it and follows a dig down (Lane C's meter, row 79, tools/paintcheck.mjs, fixed dice)
+if (!FAST && !failed && !process.env.NOPAINT && fs.existsSync(path.join(GAME, 'tools/paintcheck.mjs'))) {
+  const r = spawnSync(process.execPath, [path.join(GAME, 'tools/world/harness.mjs'), path.join(GAME, 'tools/paintcheck.mjs'), '1'], { cwd: GAME, encoding: 'utf8', timeout: 3 * 60 * 1000 });
   const out = String(r.stdout || '');
-  const lines = out.split('\n').filter((l) => l.startsWith('ok ') || l.startsWith('FAIL')).map((l) => l.replace(/^ok /, ''));
-  if (r.status === 0 && lines.length) ok('stress', lines.join('\n          '));
-  else fail('stress', (lines.length ? lines.join('; ') : 'the stress scene did not run:\n' + String(r.stderr || out).slice(-2000)));
+  const line = out.split('\n').find((l) => l.startsWith('paint:')) || '';
+  if (r.status === 0) ok('paint', line.replace(/^paint: /, '') + ' (a stroke over a rising heap)');
+  else fail('paint', (out.split('\n').filter((l) => l.startsWith('FAIL') || l.startsWith('paint:')).join('; ') || 'the paint check did not run:\n' + String(r.stderr || out).slice(-2000)));
 }
 fs.rmSync(RUN, { recursive: true, force: true });
 console.log(failed ? `\n${failed} stage(s) failed: do not push` : '\nall checks passed');
