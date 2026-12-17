@@ -83,6 +83,7 @@ export class Travel {
     this.ep = 1;
     this.recs = new Map();
     this.budget = SLICE;
+    this.seq = 0;
     this.stats = { plans: 0, exp: 0, maxExp: 0, fails: 0, replans: 0 };
   }
 
@@ -320,7 +321,8 @@ export class Travel {
     if (!m || !m.root || m.kind === 'crane' || m.parked) return false;
     this.stop(m);
     if (m.cancelOrders) m.cancelOrders();
-    this.recs.set(m, { m, mode: 'trip', x, z, phase: 'wait', tries: 0, then: opts.then || null, stopped: false, t: 0, s: 0 });
+    // row 92: a child's own long drive (no `then`: homing and the crew's trips pass one) plans ahead of the others
+    this.recs.set(m, { m, mode: 'trip', x, z, phase: 'wait', tries: 0, then: opts.then || null, stopped: false, t: 0, s: 0, kid: opts.kid ?? !opts.then, at: ++this.seq });
     m.idle = 0;
     return true;
   }
@@ -346,7 +348,15 @@ export class Travel {
   update(dt) {
     this.budget = SLICE;
     let busy = false;
-    for (const r of [...this.recs.values()]) {
+    // row 92 (Eddie: "quite a delay in a series of actions and commands"): the machine a child just sent plans first.
+    // Searches share one set of arrays, so only one runs at a time; a crew or homing search under way when a child's
+    // drive is waiting to plan is put back (it starts over after), instead of the child's machine waiting it out.
+    const recs = [...this.recs.values()].sort((a, b) => (b.kid ? b.at : 0) - (a.kid ? a.at : 0));
+    const S0 = this.searching;
+    if (S0 && !S0.kid && S0.phase === 'plan' && recs.some((r) => r.kid && r !== S0 && (r.phase === 'plan' || (r.phase === 'wait' && r.mode === 'trip' && this.readyNow(r.m))))) {
+      S0.search = null; S0.phase = 'wait'; this.searching = null; this.stats.yielded = (this.stats.yielded || 0) + 1;
+    }
+    for (const r of recs) {
       busy = true;
       r.t += dt;
       const m = r.m;
@@ -373,6 +383,8 @@ export class Travel {
     return busy;
   }
 
+  // awake and free to set off this frame (its plan would start now)
+  readyNow(m) { return !m.parked && m.state !== 'asleep' && m.state !== 'sleeping' && m.state !== 'waking' && m.state !== 'stowing' && isFree(m); }
   // wake it, or have it put down what it was doing; then start the plan (trips) or the following
   getReady(r) {
     const m = r.m;
