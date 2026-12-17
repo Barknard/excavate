@@ -44,6 +44,7 @@ const HEAD_REACH = 4.4;           // the furthest a felling head reaches from th
 
 // bodies, fitted to the models (see the head comment): two or three circles as wide as the body along its length
 const STAB_X = 0.62, STAB_L = 0.83;   // a backhoe's stabiliser mount (out from its middle) and leg length (backhoe.js)
+const STAB_UP = 1.6;   // past this turn a leg is folded up for driving (row 66)
 // a cement mixer's pump outriggers (pump.js LEGS: z of the front and back pair, sliding out from out0 to out1 beside
 // it, as the mixer's legs go 0 .. 1): a circle round each jack's foot while they are out (row 66)
 const MLEG_Z = [0.72, -2.0], MLEG_X0 = 0.55, MLEG_X1 = 1.72, MLEG_R = 0.26;
@@ -72,6 +73,7 @@ const PROPS = { boulder: [[0, 0.72]], boulder2: [[0, 0.66]], log: [[-0.36, 0.3],
 // width hx; corners rounded by r), fitted to the models from above (row 66: the circles above leave a truck's corners
 // 0.3 outside, so two trucks met corner into corner). Bodies touch bodies and props by these boxes; the circles stay
 // for the route planners (nav, travel), the grains and the trees (fell.js), and a machine without a box.
+const INSET = new Set(['pickup', 'backhoe', 'skidsteer', 'grader', 'dumptruck', 'flatbed', 'mixer', 'watertruck', 'roller', 'logtruck', 'feller']);   // (see body())
 const BOX = {
   // (not the excavator: it keeps its two body circles, see TURN)
   pickup: [[-0.04, 1.96, 0, 0.95, 0.05]],
@@ -126,8 +128,14 @@ function body(m) {
   for (const [zc, hz, xc, hx, r] of BOX[m.kind] || []) {
     if (hz + r < CR * 1.5 || hx + r < CR * 1.5) continue;
     // each circle passes through the box's corner, so the planner never sees less than the move rule (it stands a
-    // little out of the box's sides near the corner, which only keeps a route a touch further off)
-    const ez = hz + r - CR * Math.SQRT1_2, ex = hx + r - CR * Math.SQRT1_2;
+    // little out of the box's sides near the corner, which only keeps a route a touch further off). Every machine
+    // but the bulldozer, snowplow, rock breaker, crane and wheel loader (INSET) has its circles inside its box instead, touching its two
+    // sides at the corner (short of the very corner by under 0.15, less than the 0.18 the planner keeps clear of every
+    // circle): standing 0.1 out past a parked truck's sides, they made a backhoe zigzag its trench past the truck's front
+    // corner (row 66). The bulldozer's grading pass needs its corners through the box corners, and the wheel loader's crossing
+    // of mud and soupy sand slows the wrong way with them inset (grip check), so those five keep them
+    const cin = INSET.has(m.kind) ? CR : CR * Math.SQRT1_2;
+    const ez = hz + r - cin, ex = hx + r - cin;
     for (const sz of [1, -1]) for (const sx of [1, -1]) m._body.push([zc + sz * ez, CR, xc + sx * ex]);
   }
   let R = 0;
@@ -157,7 +165,7 @@ export function feet(m) {
       out.push(T[0], T[1]);
       R = Math.max(R, Math.hypot(z, w / 4) + r);
     }
-  } else if (m.kind === 'backhoe' && m.stabs) {
+  } else if (m.kind === 'backhoe' && m.stabs && Math.abs((m.stabs[0] && m.stabs[0].rotation.z) || 0) < STAB_UP) {
     // a backhoe's stabiliser legs stand out past its body beside its back wheels, folded up (they lean out), swinging
     // (straight out at the half-way point) or put down: a circle round each foot plate, from the leg's turn now
     for (let k = 0; k < 2; k++) {
