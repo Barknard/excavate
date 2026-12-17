@@ -8,6 +8,7 @@ import { gridOf, solidsOf } from '../hull.js';
 import { Region, strokeOf, alongStroke } from '../region.js';
 import { DIGGERS, recruit, letGo, freshPart } from '../team.js';
 import { strainStep } from './strain.js';
+import { plantedHeight, plantStep } from './plant.js';
 import { HEFT, MAX_TAPS, NAP_AFTER, SLEEP_AFTER, ZERO_END, _fg, clamp, clipLine, gatherContacts, gridInside, polyInfo, template, wrapAngle } from './kit.js';
 // row 67: the body's own grid for its underside (ride.js setUnder), one per kind. Made here and not through hullsOf, which
 // would fix the machine's hull before its model is finished (a log truck's crane then clashed with its own deck)
@@ -129,7 +130,7 @@ export class Machine {
       }
       this.ride = new Ride(hl, f.w, { samples: track ? 5 : 3, freq: H.freq, damp: H.damp, pts, heavy: !!this.heftSpec.heavy });
       H.ride = this.ride;
-      this.groundFn = (x, z) => this.ground(x, z);
+      this.groundFn = (x, z) => plantedHeight(this, x, z, this.ground(x, z));   // (plant.js: sand piled against a standing truck does not lift it)
     }
     const R = this.ride;
     // row 67: the body's underside past its feet keeps out of the ground (ride.js clear); taken from the body's own grid
@@ -159,7 +160,7 @@ export class Machine {
         for (let o = nd.parent; o && o !== root; o = o.parent) v.applyMatrix4(o.matrix);
         v.applyMatrix4(root.matrix);
         const inside = sand.inside(v.x, v.z);
-        const g = inside ? sand.heightAt(v.x, v.z) : 0;
+        const g = inside ? plantedHeight(this, v.x, v.z, sand.heightAt(v.x, v.z)) : 0;
         // soft ground gives under a tyre, more under a heavy machine or a full load, most in a puddle (slurry)
         const sk = inside ? this.heft.sinkAt(c.r, sand.sample(sand.w, v.x, v.z)) : 0;
         sink += sk; n++;
@@ -1194,6 +1195,7 @@ export class Machine {
       this.voice.beepReverse(running && this.reversing && Math.abs(this.v) > 0);
     }
     strainStep(this, dt, load, running);   // row 101: working hard, the engine lugs and puffs (strain.js)
+    plantStep(this, dt);   // a truck standing still stands on the ground it stopped on (plant.js)
     if (!running) this.work = 0;
 
     this.animate(dt, time);

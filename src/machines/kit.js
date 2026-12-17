@@ -294,18 +294,21 @@ export const gridInside = (reg, spacing, cap) => reg.cover(spacing, cap, 0.6);
 // How heavy each machine is and how it sits on its springs (see Heft in ride.js). mass: its own weight (1 = middling);
 // load: extra weight when full; spread: tracks and wide drums spread the weight (1 = tyres); bounce: how lively the
 // springs are; lean: extra roll on side slopes; freq, damp: the springs when empty; ruts: heavy tyres groove soft
-// ground; slosh: a tank of water that surges about; heavy: tracks bridge lumps and the body never jumps (ride.js, row 82).
+// ground; slosh: a tank of water that surges about; heavy: tracks bridge lumps and the body never jumps (ride.js, row 82);
+// plants: standing still, sand piled or spilled against its tyres does not lift it (plant.js).
 export const HEFT = {
   bulldozer: { mass: 1.7, spread: 2.4, track: true, bounce: 0.3, lean: 0.03, freq: 1.9, damp: 0.7, heavy: true },
   grader: { mass: 1.25, spread: 1.15, bounce: 0.85, lean: 0.12, freq: 2.5, damp: 0.33, ruts: true },
   loader: { mass: 1.4, load: 0.55, spread: 1.15, bounce: 0.9, lean: 0.12, freq: 2.6, damp: 0.32, ruts: true },
   skidsteer: { mass: 0.6, load: 0.3, spread: 0.9, bounce: 1.15, lean: 0.1, freq: 3.0, damp: 0.27, ruts: true },
   backhoe: { mass: 1.0, load: 0.25, bounce: 1.0, lean: 0.12, freq: 2.7, damp: 0.3, ruts: true },
-  dumptruck: { mass: 1.1, load: 1.2, spread: 1.15, bounce: 1.1, lean: 0.14, freq: 2.7, damp: 0.26, ruts: true },
-  mixer: { mass: 1.35, load: 0.7, spread: 1.15, bounce: 0.95, lean: 0.13, freq: 2.6, damp: 0.3, ruts: true },
-  watertruck: { mass: 1.15, load: 0.75, spread: 1.15, bounce: 1.0, lean: 0.13, freq: 2.6, damp: 0.3, ruts: true, slosh: 1 },
-  flatbed: { mass: 1.05, load: 0.6, spread: 1.15, bounce: 1.05, lean: 0.13, freq: 2.7, damp: 0.28, ruts: true },
-  logtruck: { mass: 1.15, load: 0.7, spread: 1.15, bounce: 1.05, lean: 0.13, freq: 2.7, damp: 0.28, ruts: true },
+  // thud: a load landing in the bed knocks the springs (dumptruck.js thud): drop, pitch and roll a second per share of a
+  // full load landing, a metre from the middle (Eddie Dec 17: the old 9 / 3.5 / 4 shook it far too hard)
+  dumptruck: { mass: 1.1, load: 1.2, spread: 1.15, bounce: 1.1, lean: 0.14, freq: 2.7, damp: 0.26, ruts: true, plants: true, thud: { y: 3, p: 1.1, r: 0.9 } },
+  mixer: { mass: 1.35, load: 0.7, spread: 1.15, bounce: 0.95, lean: 0.13, freq: 2.6, damp: 0.3, ruts: true, plants: true },
+  watertruck: { mass: 1.15, load: 0.75, spread: 1.15, bounce: 1.0, lean: 0.13, freq: 2.6, damp: 0.3, ruts: true, plants: true, slosh: 1 },
+  flatbed: { mass: 1.05, load: 0.6, spread: 1.15, bounce: 1.05, lean: 0.13, freq: 2.7, damp: 0.28, ruts: true, plants: true },
+  logtruck: { mass: 1.15, load: 0.7, spread: 1.15, bounce: 1.05, lean: 0.13, freq: 2.7, damp: 0.28, ruts: true, plants: true },
   rockbreaker: { mass: 1.1, spread: 2.0, track: true, bounce: 0.35, lean: 0.04, freq: 2.4, damp: 0.45 },
   snowplow: { mass: 1.2, spread: 1.15, bounce: 1.0, lean: 0.13, freq: 2.6, damp: 0.3, ruts: true },
   roller: { mass: 1.9, spread: 1.5, bounce: 0.25, lean: 0.04, freq: 2.3, damp: 0.75 },

@@ -7,6 +7,7 @@ import { BL, CB, CH, DK, RD, Ram, ST, TAU, Y, box, clamp, ease, lampMarker, tail
 import { _w } from './machine.js';
 import { partLocal } from '../grains.js';
 import { LoadHeap } from '../loadheap.js';
+import { plant } from './plant.js';
 
 const _hp = { x: 0, h: 0 };
 
@@ -19,7 +20,7 @@ const waiting = (t) => !t.parked && !t.job && !t.target && !t.orders.length && (
 const DUMP = {
   ...TRUCK_COMMON, kind: 'dumptruck', label: 'Red Dump Truck', action: 'haul', speed: 2.1, capacity: 140, helps: true,
   voice: { pitch: 0.72, gain: 0.5, kind: 'big' },
-  bed: [0, 1.62, -0.75], PIV: [0, 0.95, -2.05],
+  bed: [0, 1.62, -0.75], PIV: [0, 0.95, -2.05], TIP: 0.87,   // (TIP: the bed tips to 50 degrees, as far as a real rear dump goes; was 54, Eddie Dec 17)
   bedColor: RD, look: 'dumptruck', tray: 'dumptruck-red',
 };
 export class DumpTruck extends TruckBase {
@@ -318,9 +319,9 @@ export class DumpTruck extends TruckBase {
     return [
       ...(o.pullOut ? [this.pullOut(2.4)] : []),
       ...this.approachRear(o, 2.75),
-      { k: 'anim', dur: 2.4, fn(k, dt) { this.tilt = ease(k) * 0.95; this.pour(dt); this.work = 0.8; return 0.85; } },
+      { k: 'anim', dur: 2.4, fn(k, dt) { if (!this.plantMap) plant(this, true); this.tilt = ease(k) * DUMP.TIP; this.pour(dt); this.work = 0.8; return 0.85; } },
       { k: 'anim', dur: 8, fn(k, dt, s) { this.pour(dt); if (s.t > 1.2 && this.load <= 0) s.t = s.dur; this.work = 0.6; return 0.7; } },
-      { k: 'anim', dur: 2.0, fn(k, dt) { this.tilt = (1 - ease(k)) * 0.95; this.pour(dt, k > 0.4 ? 4 : 1.5); this.work = 0.6; return 0.6; } },
+      { k: 'anim', dur: 2.0, fn(k, dt) { this.tilt = (1 - ease(k)) * DUMP.TIP; this.pour(dt, k > 0.4 ? 4 : 1.5); this.work = 0.6; if (k >= 1) plant(this, false); return 0.6; } },
       this.straight(1.8),
     ];
   }
@@ -368,10 +369,10 @@ export class DumpTruck extends TruckBase {
   thud(vol, l, side) {
     const R = this.ride;
     if (!R) return;
-    const f = Math.min(0.5, vol / this.capacity);
-    R.vy -= 9 * f;
-    R.vp += 3.5 * f * Math.max(-2, Math.min(2, l));
-    R.vr -= 4 * f * Math.max(-1, Math.min(1, side));
+    const f = Math.min(0.5, vol / this.capacity), K = this.heftSpec.thud;
+    R.vy -= K.y * f;
+    R.vp += K.p * f * Math.max(-2, Math.min(2, l));
+    R.vr -= K.r * f * Math.max(-1, Math.min(1, side));
     this.quiet = false;
   }
   dropLoad() { /* the load stays in the bed */ }
