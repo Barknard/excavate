@@ -138,6 +138,7 @@ export function createFleet({ sand, audio, particles, terrain, fleet = [], dotTe
       if (Math.abs(cx) > H - r - 1.6 || Math.abs(cz) > H - r - 1.6) return false;
       if (Math.hypot(cx - around.x, cz - around.z) < 3 + gap + r) return false;
       if (sand.sample(sand.w, cx, cz) > 0.02) return false;   // never start in the sea
+      if (sand.keepOff && sand.keepOff(cx, cz, r)) return false;   // row 109: nor on the gravel rise, in the clay hollow or the mud (sim.js)
     }
     for (const q of placed) if (discsOverlap(S.discs, heading, x, z, q.S.discs, q.heading, q.x, q.z, gap)) return false;
     for (const o of fleet) {
