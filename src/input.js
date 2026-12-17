@@ -25,12 +25,14 @@
 //     orange. The tower crane paints nothing: its drag hooks or sets down where the finger lifts.
 //  Anywhere
 //   - tap a machine: select it (and wake it). Tap it again for a friendly rev.
-//   - mouse wheel with a machine picked whose job digs or builds up: how deep its next painted patch digs (Dig, Load),
-//     or how high it builds up (Fill, Dump), in LEVELS steps (1: what it always did). A little picture by the pointer
-//     shows the level (depthgauge.js). Ctrl + wheel (a trackpad pinch) still zooms.
-//   - brushing the same spot again: each extra painted stroke over cells that already have a dig (or fill, build) order
-//     on them adds one more level there, the same levels as the wheel (1 to 5); the paint gets darker with each level
-//     (againLevel, region.js level, paint.js; the crew plans those cells again at the new level, team.js freshPart).
+//   - (row 89) the brush is an airbrush: the longer it stays on a spot, the deeper that spot digs (Dig, Load) or the
+//     higher it builds (Fill, Dump), one level (LEVELS, 1 to 5) for each airbrush.js STEP of holding; a quick pass is
+//     level 1, and the paint goes darker as each level comes. Holding still on the sand (no drag) starts it too.
+//   - mouse wheel with a machine picked whose job digs or builds up: the most levels the airbrush may build up to there
+//     (until a grown-up turns it, up to the top level). A little picture by the pointer shows it (depthgauge.js).
+//     Ctrl + wheel (a trackpad pinch) still zooms.
+//   - brushing over cells that already have a dig (or fill, build) order on them adds the new stroke's levels past the
+//     first to theirs (againLevel, region.js level, paint.js; the crew plans those cells again, team.js freshPart).
 //   - two fingers: pinch to zoom, drag to look around. Mouse: wheel zooms, right or middle drag looks around,
 //     arrow keys or WASD look around, + and - zoom, [ and ] change the tool size, 1 to 4 pick a hand tool.
 //   - two fingers held in the top-left corner for 2 seconds: the grown-up panel
@@ -42,6 +44,7 @@ import { cursorFor, machineCursorId } from './cursors.js';
 import { GROUND } from './sim.js';
 import { PAINT_R, DEEP_STEP } from './region.js';   // DEEP_STEP: each level past the first digs this much deeper (row 41)
 import { DepthGauge, LEVELS } from './depthgauge.js';
+import { Airbrush, STEP as AIR_STEP } from './airbrush.js';
 import { assist } from './teamup.js';   // crew hook: right click / long press on another machine = assist (see assistPick)
 import { playlog } from './playlog.js';
 import { logOrder } from './orderlog.js';
@@ -60,6 +63,7 @@ const ASSIST_MS = 600;   // crew hook: a press on another machine held this long
 // says the touch was taken), then runs as if it had just been made; one that still can't, and every other touch the game
 // ignores, goes in the play log as playlog.warn('input-dropped', { reason, tool, x, z })
 const WAIT_MS = 1500, DROP_GAP = 300;
+const HOLD_START_MS = 600;   // (row 89) a still press on the sand this long with a digger picked starts airbrushing
 const TAP_MS = 450, TAP_PX = 12, HOLD_MS = 2000, CORNER_PX = 140, EDGE_PX = 34, PALM_PX = 75;
 const SAND_COLOR = new THREE.Color(0xe3c286), WET_COLOR = new THREE.Color(0xb08f5c);
 // the shovel's load, dry and wet, for each kind of ground (sand, soil, gravel, clay, and the rest of GROUND)
@@ -144,6 +148,7 @@ export class Input {
     this.hand.add(this.handShadow);
     // the mouse wheel's depth or height for each machine's next painted patch ({ dig, build }, 1..LEVELS)
     this.levels = new Map(); this.wheelAcc = 0;
+    this.air = new Airbrush();   // (row 89) the brush builds levels up the longer it stays on a spot
     this.gauge = new DepthGauge();
     this.updateCursor(null);
     const opt = { passive: false };
@@ -537,9 +542,9 @@ export class Input {
       const P = this.marker.paint;
       if (!P.painting) {
         const w0 = this.worldAt(p.x0, p.y0);
-        P.begin(this.onMap(w0) ? w0 : w, this.paintR(), this.judgeFor(this.machine));
-        this.audio.tock();
+        this.paintBegin(this.onMap(w0) ? w0 : w);
       }
+      p.paintW = w;
       if (P.to(w)) this.fingerLevel = Math.min(1, this.fingerLevel + 0.15);
       return;
     }
@@ -640,15 +645,42 @@ export class Input {
     const ppu = this.hooks.pixelsPerUnit ? this.hooks.pixelsPerUnit() : 0;
     return ppu > 0 ? Math.max(base, Math.min(base * 2.2, 26 / ppu)) : base;
   }
+  // a machine's stroke starts: the paint, and the airbrush on it (row 89) up to the wheel's cap
+  paintBegin(w) {
+    const P = this.marker.paint, m = this.machine;
+    P.begin(w, this.paintR(), this.judgeFor(m));
+    const kind = this.levelKind(m);
+    if (kind && P.stroke) this.air.start(P.stroke.region, this.airCap(m, kind)); else this.air.stop();
+    this.audio.tock();
+  }
+  // (row 89) how many levels the airbrush may build: the wheel's level once a grown-up has turned it, else the top
+  airCap(m, kind) { const L = this.levels.get(m); return L && L.set && L.set[kind] ? this.levelOf(m, kind) : LEVELS; }
+  // (row 89) while a machine's stroke is being painted, the spot under the finger soaks up levels; holding still on the
+  // sand a little past a tap starts a stroke there with nothing drawn yet. True while it works.
+  updateAir(dt) {
+    if (this.ptrs.size !== 1 || this.asleep) return false;
+    const p = this.ptrs.values().next().value, m = this.machine, P = this.marker && this.marker.paint;
+    if (!P || p.mode !== 'machine' || !m || m.kind === 'crane' || !this.levelKind(m)) return false;
+    if (!P.painting && !p.moved && p.cur && performance.now() - p.t0 > HOLD_START_MS) {
+      const w = this.worldAt(p.x, p.y);
+      if (!w || !this.onMap(w)) return false;
+      this.paintBegin(w); p.paintW = w;
+    }
+    if (!P.painting || !p.paintW || !P.stroke || P.stroke.region !== this.air.reg) return false;
+    if (this.air.soak(p.paintW.x, p.paintW.z, P.stroke.r, dt) && this.audio.ready && this.audio.bonk) this.audio.bonk(0.05, 1.5);
+    return true;
+  }
   machineUp(p, quick) {
     const m = this.machine;
     if (!m) return;
     const P = this.marker.paint;
     const s = P.painting ? P.end() : null;
+    const dwelt = this.air.dwelt; this.air.stop();
     if (s) {
       // a real stroke: the painted patch is handed to the machine, which works exactly those cells
-      // (areaOrder keeps the paint on show while it is worked, or lets it fade)
-      if (s.len >= Math.max(0.9, s.r * 1.1)) {
+      // (areaOrder keeps the paint on show while it is worked, or lets it fade). A still hold long enough to build a
+      // level counts too (row 89).
+      if (s.len >= Math.max(0.9, s.r * 1.1) || dwelt >= AIR_STEP) {
         // only the cells it can work are kept (the grey ones fade); none at all: no job, the paint fades
         if (s.region.judge) {
           const no = s.region.splitBad();
@@ -1134,6 +1166,7 @@ export class Input {
     let L = this.levels.get(m);
     if (!L) this.levels.set(m, L = { dig: 1, build: 1 });
     L[kind] = Math.max(1, Math.min(LEVELS, v | 0));
+    (L.set || (L.set = {}))[kind] = true;   // a grown-up chose it: the airbrush's cap (row 89)
   }
   // d: wheel travel in pixels (down is positive). Down digs deeper, up builds higher: the wheel turns the way the
   // ground goes. True when the wheel was used for this (even at the end of the range), false to let it zoom.
@@ -1155,9 +1188,11 @@ export class Input {
   }
   // a painted stroke takes the picked level with it (region.js stroke): deep, how much deeper than usual it digs
   // (world units, machines.js workArea and the diggers), and lift, how many times the usual it brings (jobring.js)
+  // (row 89: the airbrush sets each cell's level now and the wheel only caps it, so a stroke's own level comes from its
+  // cells, in againLevel; this stays for a region with no levels at all)
   stampLevel(m, reg) {
     const kind = this.levelKind(m), st = reg && reg.stroke;
-    if (!kind || !st) return;
+    if (!kind || !st || typeof reg.setLevel === 'function') return;
     const L = this.levelOf(m, kind);
     if (kind === 'dig' && L > 1) st.deep = (L - 1) * DEEP_STEP;
     if (kind === 'build' && L > 1) st.lift = L;
@@ -1171,8 +1206,7 @@ export class Input {
   againLevel(m, reg) {
     const kind = this.levelKind(m), st = reg && reg.stroke;
     if (!kind || !st || typeof reg.setLevel !== 'function') return null;
-    const base = this.levelOf(m, kind), hits = [];
-    if (base > 1) for (const c of reg.list) reg.setLevel(c, base);
+    const cap = this.airCap(m, kind), hits = [];
     for (const o of this.fleet) {
       const A = o.area;
       if (!A || A === reg || A.finished || !A.stroke || A.stroke.lk !== kind || typeof A.level !== 'function' || hits.some((h) => h.A === A)) continue;
@@ -1180,8 +1214,9 @@ export class Input {
       for (const c of reg.list) {
         const k = A.mapCell(reg, c);
         if (k < 0 || !A.on[k] || A.want[k] < 0.5) continue;
-        if (A.level(k) >= LEVELS) { reg.setLevel(c, LEVELS); continue; }   // at the top level already: it stays there
-        reg.setLevel(c, Math.max(reg.level(c), A.level(k) + 1));
+        // (row 89) the levels this stroke built past the first go on top of the order's own (up to the cap, never below it)
+        const nl = Math.min(LEVELS, Math.max(A.level(k), Math.min(cap, A.level(k) + reg.level(c) - 1)));
+        reg.setLevel(c, Math.max(reg.level(c), nl));
         cells.push(k, c);
       }
       if (cells.length) hits.push({ A, owner: o, cells });
@@ -1375,6 +1410,7 @@ export class Input {
 
   update(dt, time) {
     let busy = this.updateRoad(dt);
+    busy = this.updateAir(dt) || busy;
     // holding still with the bucket keeps pouring; holding the watering can keeps the water running
     if (this.ptrs.size === 1 && !this.asleep) {
       const p = this.ptrs.values().next().value;
