@@ -306,7 +306,8 @@ export function sagAt(sag, z, A) {
 //                           ...) and how boggy that is (BOG, 0..1): row 71, wheels slow and spin in mud and soupy sand,
 //                           tracks hold far better, slick clay gives little grip (so slopes stall)
 //   H.rest(dt)              a frame standing still (it loses its way, so the next start pulls away again)
-//   H.sinkAt(r, w)          how far a wheel of radius r sinks here; w: standing water under that wheel
+//   H.sinkAt(r, w)          how far a wheel of radius r sinks here (row 100: from the ground's own sink and its press);
+//                           w: standing water under that wheel
 //   H.rutDepth, H.mark      how deep a rut its tyres cut here (0 on firm ground), how dark its prints are (1 = usual)
 //   H.motion(dt, v, kappa)  squat, dive, roll in turns and tank slosh from how it moves (dt 0 resets); true while
 //                           the body still sways
@@ -316,6 +317,8 @@ const clampH = (v, a, b) => (v < a ? a : v > b ? b : v);
 const DRY = { firm: 0.4, grip: 0.75 };
 const THR0 = 0.2;   // pulling away starts at this share of full speed
 const SLURRY = 0.6; // how much softer the ground goes under standing water
+// row 100: how hard a loaded tyre presses (Heft press) for the ground's own sink figure; the deepest rut
+const SINK_REF = 1.6, RUT_MAX = 0.045;
 // row 71: how boggy each wet ground state is (mud and soupy sand drag and spin wheels; slick clay mostly lacks grip,
 // which its low grip already says; slush clogs a little). Tracks feel about a third of it (TRACK_BOG).
 export const BOG = { mud: 1, soupy: 0.85, slush: 0.6, slick: 0.35, soaked: 0.2, flooded: 1 };
@@ -329,7 +332,7 @@ export class Heft {
     this.ride = null; this.tuned = false;
     this.feel = { firm: DRY.firm, grip: DRY.grip };
     this.soft0 = 0.875; this.soft = 0.875; this.gripG = DRY.grip; this.puddle = 0;
-    this.state = 'dry'; this.bog = 0; this.bogE = 0;
+    this.state = 'dry'; this.bog = 0; this.bogE = 0; this.drag = 0;
     this.go = 1; this.base = 1; this.turnGo = 1; this.slip = 0; this.stall = 0;
     this.thr = 1; this.thrDir = 0;
     this.sp = 0; this.acc = 0; this.kap = 0; this.dp = 0; this.dr = 0; this.swaying = false;
@@ -340,7 +343,12 @@ export class Heft {
   get heavy() { return clampH(this.mass / 1.3, 0.45, 2.2); }
   // how hard it presses on the ground for its footprint (tracks and wide drums spread the weight)
   get press() { return clampH(this.mass / this.spread / 1.15, 0.35, 2.2); }
-  get rutDepth() { return Math.min(0.045, 0.035 * Math.max(0, this.press * this.soft - 0.55)); }
+  // (row 100 tried ruts as a share of the sink, deeper on soaked ground and under full loads; that changed the narrow
+  // gap's traffic enough to fail its gate, 21 of 24 with a 7.8 s standoff, so ruts stay on the old rule while the
+  // tyres themselves still sink by each ground's own figure)
+  // (row 106: none where the ground cannot sink at all, by its own sink figure: ice, rock, concrete, road, even under a
+  // puddle, which only softens ground that gives)
+  get rutDepth() { return this.sinkG === 0 ? 0 : Math.min(RUT_MAX, 0.035 * Math.max(0, this.press * this.soft - 0.55)); }
   get mark() { return clampH(1 + 0.8 * (this.press * this.soft - 0.6), 0.7, 1.8); }
 
   carry(extra) {
@@ -355,7 +363,7 @@ export class Heft {
     const f = this.feel;
     if (sand.groundFeel) {
       const g = sand.groundFeel(x, z, f);
-      if (g && g !== f) { f.firm = g.firm; f.grip = g.grip; f.state = g.state; }
+      if (g && g !== f) { f.firm = g.firm; f.grip = g.grip; f.state = g.state; f.sink = g.sink; }
       if (!Number.isFinite(f.firm)) f.firm = DRY.firm;
       if (!Number.isFinite(f.grip)) f.grip = DRY.grip;
     } else { f.firm = DRY.firm; f.grip = DRY.grip; f.state = 'dry'; }
@@ -367,9 +375,17 @@ export class Heft {
     this.soft0 = clampH((0.75 - f.firm) / 0.4, 0, 1);
     this.soft = this.soft0 + this.puddle * SLURRY;
     this.gripG = Math.max(0.15, f.grip - this.puddle * 0.2);
+    this.sinkG = f.state === 'icy' ? 0 : Number.isFinite(f.sink) ? f.sink : undefined;   // (ice: no sink at all)
   }
 
+  // row 100: how far its tyres or tracks sink here: the ground's own sink for a loaded tyre (materials.js GROUND sink:
+  // dry sand some, damp sand firm, soaked sand and wet clay deep, gravel and rock hardly; rolled ground less, fresh dug
+  // more) times how hard it presses for its footprint (heavier and loaded deeper, wide tracks shallower), deeper still
+  // under standing water
+  sinkHere(w) { return this.sinkG * this.press / SINK_REF * (1 + Math.min(1, w * 8) * SLURRY); }
   sinkAt(r, w) {
+    // (it eases toward the deepest a tyre goes, 0.3 of its radius: a heavier load still sinks a little further)
+    if (this.sinkG !== undefined) { const c = r * 0.3; return c * (1 - Math.exp(-this.sinkHere(w) / c)); }
     const s = this.soft0 + Math.min(1, w * 8) * SLURRY;
     return r * Math.min(0.3, 0.1 * this.press * s * s);
   }
@@ -391,6 +407,7 @@ export class Heft {
     const k = Math.min(1, dt * 4);
     this.bogE += (this.bog - this.bogE) * k;
     const B = this.bogE, bogDrag = B * (T ? TRACK_BOG : WHEEL_BOG / this.tread) * (0.7 + 0.3 * hv);
+    this.drag = bogDrag;   // (row 106: the engine feels it too, machine.js)
     // grip: what the climb, the slurry and pulling away ask of the ground, against what the ground can give
     const avail = this.gripG * (T ? 1.35 : this.tread);
     const needC = up * (1 + 0.35 * hv) + this.puddle * 0.15;

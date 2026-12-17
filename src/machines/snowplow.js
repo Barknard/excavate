@@ -245,7 +245,7 @@ export class Snowplow extends TruckBase {
     }
     this.plowing = 0.4;
     this.work = clamp(0.3 + got / 12, 0.3, 1);
-    return 0.7 + 0.3 * clamp(got / 20, 0, 1);
+    return 0.7 + 0.3 * clamp(got / Math.max(dt, 1e-3) / 15, 0, 1);   // engine load: how fast the blade takes ground (row 101: a full cut lugs it)
   }
   onStop() {
     const b0 = this.bladeT;

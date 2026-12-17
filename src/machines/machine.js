@@ -7,6 +7,9 @@ import { Ride, Heft, rut, wade } from '../ride.js';
 import { gridOf, solidsOf } from '../hull.js';
 import { Region, strokeOf, alongStroke } from '../region.js';
 import { DIGGERS, recruit, letGo, freshPart } from '../team.js';
+import { strainStep } from './strain.js';
+import { easeTargets, plantedHeight, plantStep } from './plant.js';
+import { shiftPose } from './shift.js';
 import { HEFT, MAX_TAPS, WAKE_GO, NAP_AFTER, SLEEP_AFTER, ZERO_END, _fg, clamp, clipLine, gatherContacts, gridInside, polyInfo, template, wrapAngle } from './kit.js';
 // row 67: the body's own grid for its underside (ride.js setUnder), one per kind. Made here and not through hullsOf, which
 // would fix the machine's hull before its model is finished (a log truck's crane then clashed with its own deck)
@@ -34,6 +37,8 @@ const HOUSE_CLEAR = 0.4;
 // row 97: the most stabilizers or outriggers tip a machine back toward level (rad, about 13 degrees). Row 106: a
 // machine's own spec.levelMax ([pitch, roll], from its legs' travel and spread) wins; this is the default
 const LEVEL_MAX = 0.22;
+// row 106: how much engine load the ground's drag adds (a wheeled machine in deep mud drags about 0.35: half again)
+const DRAG_LOAD = 1.5;
 // Row 106: the pads stand on what is under them. On wet ground (soaked sand, mud, slick clay: any boggy state) a pad
 // sinks by the ground's sink figure (materials.js sink, as a loaded tyre does) x PAD_SPREAD (a pad spreads the weight
 // wider than a tyre): the machine stands that much lower and the leg travel spent pushing it in (PAD_TRAVEL, about a
@@ -142,7 +147,7 @@ export class Machine {
       }
       this.ride = new Ride(hl, f.w, { samples: track ? 5 : 3, freq: H.freq, damp: H.damp, pts, heavy: !!this.heftSpec.heavy });
       H.ride = this.ride;
-      this.groundFn = (x, z) => this.ground(x, z);
+      this.groundFn = (x, z) => plantedHeight(this, x, z, this.ground(x, z));   // (plant.js: sand piled against a standing truck does not lift it)
     }
     const R = this.ride;
     // row 67: the body's underside past its feet keeps out of the ground (ride.js clear); taken from the body's own grid
@@ -151,6 +156,7 @@ export class Machine {
     if (k >= 1) { H.sense(this.sand, ps.x, ps.z); H.motion(0); } else H.motion(dt, this.v, this.kappa);
     H.apply(R);
     R.aim(this.groundFn, ps.x, ps.z, this.heading);
+    easeTargets(this, R, dt);   // (plant.js: a planted truck's pose changes slowly)
     if (k >= 1) R.snap(); else R.step(dt);
     ps.y = R.y - this.sinkY; this.pitch = R.pitch; this.roll = R.roll;
     // row 97: stabilizers or outriggers down (levelK, 0..1) jack the body up level on a slope, as far as their travel
@@ -190,7 +196,7 @@ export class Machine {
         for (let o = nd.parent; o && o !== root; o = o.parent) v.applyMatrix4(o.matrix);
         v.applyMatrix4(root.matrix);
         const inside = sand.inside(v.x, v.z);
-        const g = inside ? sand.heightAt(v.x, v.z) : 0;
+        const g = inside ? plantedHeight(this, v.x, v.z, sand.heightAt(v.x, v.z)) : 0;
         // soft ground gives under a tyre, more under a heavy machine or a full load, most in a puddle (slurry)
         const sk = inside ? this.heft.sinkAt(c.r, sand.sample(sand.w, v.x, v.z)) : 0;
         sink += sk; n++;
@@ -1251,7 +1257,9 @@ export class Machine {
       default: // driving, working, parking
         this.feelTraction(dt);
         load = this.runSteps(dt);
-        if (Math.abs(this.v) > 0) load = Math.min(1, load + Math.max(0, this.climb) * 0.8 + this.slip * 0.3);   // the engine works harder uphill
+        // the engine works harder uphill, spinning, and dragging through mud or soupy sand (row 106: the drag the
+        // ground puts on its wheels or tracks, ride.js, so it lugs and puffs there too, strain.js)
+        if (Math.abs(this.v) > 0) load = Math.min(1, load + Math.max(0, this.climb) * 0.8 + this.slip * 0.3 + (this.heft ? this.heft.drag : 0) * DRAG_LOAD);
         break;
     }
     const running = this.state !== 'asleep' && this.state !== 'sleeping';
@@ -1263,6 +1271,8 @@ export class Machine {
       this.voice.setMove(running ? moving : 0);
       this.voice.beepReverse(running && this.reversing && Math.abs(this.v) > 0);
     }
+    strainStep(this, dt, load, running);   // row 101: working hard, the engine lugs and puffs (strain.js)
+    plantStep(this, dt);   // a truck standing still stands on the ground it stopped on (plant.js)
     if (!running) this.work = 0;
     else if (this.state !== 'waking' && this.lights < 1) this.lights = Math.min(1, this.lights + dt * 3);   // (pulled away mid start-up)
 
@@ -1301,44 +1311,55 @@ export class Machine {
   // weight sits tilts it: a full dump bed squats the tail, a full bucket raised high dips the loader's nose, the backhoe
   // leans toward its swung-out hoe (its legs take most of that).
   heftPose(dt) {
-    const H = this.heft;
-    let fr = this.capacity > 0 ? clamp(this.load / this.capacity, 0, 1) : 0, py = 0, pp = 0, pr = 0;
-    switch (this.kind) {
+    const H = this.heft, S = this.heftSpec.shift;
+    let fr = this.capacity > 0 ? clamp(this.load / this.capacity, 0, 1) : 0, l = S ? S.at || 0 : 0, sd = 0;
+    if (S) switch (this.kind) {
       case 'dumptruck': case 'mixer': {
         // the bed or drum sits over the rear wheels; tipping the bed slides the load further back
         // (row 86: a full dump bed sinks it 10 cm on its springs, the tail more than the nose; the wheels stay on the
         // ground, feelGround, so the body is seen to come down over them)
-        const t = this.kind === 'dumptruck' ? clamp(this.tilt || 0, 0, 1) : 0, sq = this.kind === 'dumptruck' ? 0.1 : 0.05;
-        py = -sq * fr; pp = -(0.03 + 0.025 * t) * fr;
+        if (this.kind === 'dumptruck') l *= 1 + (S.back || 0) * clamp(this.tilt || 0, 0, 1);
         break;
       }
       case 'watertruck': {
         // the tank empties as it sprays and fills back up while it waits
         H.fill = clamp(H.fill + (this.state === 'working' ? -dt / 45 : this.state === 'ready' ? dt / 20 : 0), 0.2, 1);
-        fr = H.fill; py = -0.04 * fr; pp = -0.018 * fr;
+        fr = H.fill;
         break;
       }
       case 'flatbed': case 'logtruck': {
         // rocks and logs on the deck (or the log truck's bunk) weigh the tail down a little
-        fr = clamp(this.cargoW || 0, 0, 1); py = -0.04 * fr; pp = -0.022 * fr;
+        fr = clamp(this.cargoW || 0, 0, 1);
         break;
       }
       case 'loader': case 'skidsteer': {
+        // the bucket out front, carried further ahead as it rises
         const L = this.spec.L, up = clamp(((this.armA ?? L.C[0]) - L.G[0]) / (L.H[0] - L.G[0]), 0, 1.2);
-        const s = this.kind === 'loader' ? 1 : 0.8;
-        pp = s * (0.008 + 0.04 * fr) * (0.35 + 0.65 * up); py = -0.02 * fr * s;
+        l += S.raise * up;
         break;
       }
       case 'backhoe': {
+        // the hoe swung out behind (its legs, once down, take most of it)
         const p = this.pose;
-        if (!p) break;
-        const a = Math.PI + p.swing, k = (0.006 + 0.03 * fr) * clamp(p.r / 2.4, 0.3, 1.3) * (1 - 0.8 * (this.stab || 0));
-        pp = k * Math.cos(a); pr = -k * Math.sin(a);
+        if (!p) { l = 0; break; }
+        const a = Math.PI + p.swing, R = clamp(p.r / S.reach, 0.3, 1.3) * (1 - S.legs * (this.stab || 0));
+        l = R * Math.cos(a); sd = R * Math.sin(a);
+        break;
+      }
+      case 'rockbreaker': {
+        // the heavy hammer, swung round and reached out past where it rests (tucked in, the counterweight balances it)
+        const p = this.pose, R = p ? clamp((p.r - this.rest().r) / S.reach, 0, 1.2) : 0;
+        l = R * Math.cos(p ? p.swing : 0); sd = R * Math.sin(p ? p.swing : 0);
+        break;
+      }
+      case 'bulldozer': {
+        // the heap rolling in front of the blade, as high as it stands against it
+        fr = clamp((this.berm || 0) / (this.bermFull || 1), 0, 1);
         break;
       }
     }
+    shiftPose(H, S, fr, l, sd);
     H.carry((this.heftSpec.load || 0) * fr);
-    H.py = py; H.pp = pp; H.pr = pr;
   }
 
   puff(n, size) { this.particles.exhaust(this.exhaustTip.getWorldPosition(_w), n, size); }

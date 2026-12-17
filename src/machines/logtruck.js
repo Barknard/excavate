@@ -16,6 +16,8 @@ import { ringPoints, edgePoints, holdArm } from '../armclip.js';
 // logs or sticks: it parks beside each one, its grapple picks it up and lays it on the bunk (up to five). A tap away
 // from any wood (or its job ring's Dump) with a load on: it parks beside that spot and the grapple lays the load down
 // there in a neat little fan. Its own grapple does all the lifting (no tower crane needed).
+// row 106: what standing turned away from a log, or where its body would be blocked, adds to a stand spot's cost (standBy)
+const STAND_TURN = 2, STAND_BLOCKED = 20;
 const LT = { COLZ: 0.62, COLY: 1.06, PIVY: 0.72, L1: 1.45, L2: 1.45, HANG: 0.46, BUNK_Y: 0.95, BUNK_Z: -0.85, SIDE: 2.05, NEAR: 3.0,
   // a deck place the jaws miss by more than LAY_MISS: a machine within LAY_ASK of it is asked to move over (the crane
   // waits up to LAY_WAIT s), then the truck parks beside it again; after LAY_TRIES goes the log is laid where it hangs
@@ -287,12 +289,17 @@ export class LogTruck extends TruckBase {
     let ux = x - p.x, uz = z - p.z, d = Math.hypot(ux, uz);
     if (d < 3) { [ux, uz] = this.fwd(); } else { ux /= d; uz /= d; }
     let best = null, bc = Infinity;
-    for (const sd of [1, -1]) {
-      const nx = uz * sd, nz = -ux * sd;
-      const sx = x - ux * LT.COLZ - nx * LT.SIDE, sz = z - uz * LT.COLZ - nz * LT.SIDE;
+    // either side, facing toward the spot or away from it (the crane's column then still stands SIDE beside it). A place
+    // its body would stand in another machine or under an excavator's swinging house is one it cannot drive into: it
+    // edged back and forth there for half a minute (row 106, cr_logs), so that place costs the most
+    for (const fw of [1, -1]) for (const sd of [1, -1]) {
+      const fx = ux * fw, fz = uz * fw, nx = uz * sd, nz = -ux * sd;
+      const sx = x - fx * LT.COLZ - nx * LT.SIDE, sz = z - fz * LT.COLZ - nz * LT.SIDE;
       const [cx, cz] = this.clampXZ(sx, sz, 1.0);
-      const cost = this.crowd(cx, cz) * 10 + Math.hypot(cx - sx, cz - sz) * 4 + Math.hypot(cx - p.x, cz - p.z) * 0.05;
-      if (cost < bc) { bc = cost; best = [cx, cz, Math.atan2(ux, uz)]; }
+      const h = Math.atan2(fx, fz);
+      const cost = this.crowd(cx, cz) * 10 + Math.hypot(cx - sx, cz - sz) * 4 + Math.hypot(cx - p.x, cz - p.z) * 0.05
+        + (fw < 0 ? STAND_TURN : 0) + (this.collides(cx, cz, h) ? STAND_BLOCKED : 0);
+      if (cost < bc) { bc = cost; best = [cx, cz, h]; }
     }
     return best;
   }

@@ -7,8 +7,15 @@ import { BL, CB, CH, DK, RD, Ram, ST, TAU, Y, box, clamp, ease, lampMarker, tail
 import { _w } from './machine.js';
 import { partLocal } from '../grains.js';
 import { LoadHeap } from '../loadheap.js';
+import { plant } from './plant.js';
+import { SLIDE, slideStep, gateStep } from './slide.js';
 
 const _hp = { x: 0, h: 0 };
+// Row 106: the load in the bed. BED_GRIP: the most the truck's tyres can push or brake it (g), so a frame where the drive
+// stands still between two legs is not felt as a 1 g jolt; BED_HOLD: the lean (g) sand heaped over the bed's sides
+// shrugs off, so ordinary starts, stops and turns (about 0.25 g) keep it and a hard stop still slops some over
+// (lanes/vehicles2/spill.mjs; cr_assist: a load lost about 15% on the road with the default 0.05)
+const BED_GRIP = 0.35, BED_HOLD = 0.25;
 
 // still free and waiting beside (or driving over to) the digger it picked
 const waiting = (t) => !t.parked && !t.job && !t.target && !t.orders.length && (t.state === 'ready' || t.state === 'driving');
@@ -19,9 +26,23 @@ const waiting = (t) => !t.parked && !t.job && !t.target && !t.orders.length && (
 const DUMP = {
   ...TRUCK_COMMON, kind: 'dumptruck', label: 'Red Dump Truck', action: 'haul', speed: 2.1, capacity: 140, helps: true,
   voice: { pitch: 0.72, gain: 0.5, kind: 'big' },
-  bed: [0, 1.62, -0.75], PIV: [0, 0.95, -2.05],
+  bed: [0, 1.62, -0.75], PIV: [0, 0.95, -2.05], TIP: 0.87,   // (TIP: the bed tips to 50 degrees, as far as a real rear dump goes; was 54, Eddie Dec 17)
+  // row 91 (Eddie Dec 17 02:11Z, the tilt looked too dramatic): the bed rises over RAISE_T s and comes down over LOWER_T s
+  // (were 2.4 and 2.0) at a steady hydraulic pace, easing in and out over the first and last TIP_RAMP of the move
+  // (tipEase), so it is never faster than 1.33 times its average (the old ease peaked at 1.5 times a shorter move's)
+  RAISE_T: 3.6, LOWER_T: 3.0, TIP_RAMP: 0.25,
   bedColor: RD, look: 'dumptruck', tray: 'dumptruck-red',
 };
+// how far through a bed move (0 to 1) at k of its time: a steady pace with a gentle start and stop over ramp of it each
+// end, the way a hydraulic ram moves (most at full speed, 1 / (1 - ramp) times the average)
+function tipEase(k, ramp) {
+  if (k <= 0) return 0;
+  if (k >= 1) return 1;
+  const v = 1 / (1 - ramp);
+  if (k < ramp) return 0.5 * v * k * k / ramp;
+  if (k > 1 - ramp) return 1 - 0.5 * v * (1 - k) * (1 - k) / ramp;
+  return 0.5 * v * ramp + v * (k - ramp);
+}
 export class DumpTruck extends TruckBase {
   static SPEC = DUMP;
   // each painted truck below passes its own spec (new.target: the class being made)
@@ -274,19 +295,20 @@ export class DumpTruck extends TruckBase {
     // row 78: the load is a heap of the sand that went in (loadheap.js), laid where each grain landed, so no two loads
     // look alike; it stands in for the model's old mound (same name, so hulls and paint still pass it by)
     const old = this.part('loadMesh');
-    this.heap = new LoadHeap({ w: 1.84, l: 2.48, nx: 16, nz: 20, cap: this.capacity, fullH: 0.42, wallH: 0.56, lip: 'z0' });
+    this.heap = new LoadHeap({ w: 1.84, l: 2.48, nx: 16, nz: 20, cap: this.capacity, fullH: 0.42, wallH: 0.56, hold: BED_HOLD, lip: 'z0' });
     this.loadMesh = this.heap.mesh; this.loadMesh.name = 'loadMesh';
     this.loadMesh.position.set(0, 0.08, 0.06);
     old.parent.add(this.loadMesh); old.removeFromParent();
     this.bedRam = new Ram(this.model, 0.1, 0.5, CH);
     this._a = new THREE.Vector3(0, 0.5, 0.5); this._b = new THREE.Vector3();
     this.spd0 = 0; this.ax = 0; this.az = 0;
+    this.slide = {}; this.gateS = {}; this.gateA = 0;   // row 102 (slide.js)
     this.applyBed();
   }
   applyBed() {
     const th = -this.tilt, P = DUMP.PIV;
     this.bed.rotation.x = th;
-    this.gate.rotation.x = Math.min(0.9, this.tilt * 1.4);
+    this.gate.rotation.x = this.gateA || 0;   // row 102: the tailgate hangs from its top hinge and swings (gateStep)
     const y0 = -0.02, z0 = 2.3;
     this._b.set(0, P[1] + y0 * Math.cos(th) - z0 * Math.sin(th), P[2] + y0 * Math.sin(th) + z0 * Math.cos(th));
     this.bedRam.set(this._a, this._b);
@@ -298,7 +320,8 @@ export class DumpTruck extends TruckBase {
     if (dt > 0) {
       const spd = this.v / dt, a = (spd - this.spd0) / dt, lat = spd * this.turn / dt;
       this.spd0 = spd;
-      this.az += (clamp(a, -20, 20) - this.az) * 0.3; this.ax += (clamp(-lat, -12, 12) - this.ax) * 0.3;
+      const G = BED_GRIP * 9.8;
+      this.az += (clamp(a, -G, G) - this.az) * 0.3; this.ax += (clamp(-lat, -G, G) - this.ax) * 0.3;
       const v = this.tilt < 0.02 ? H.slosh(this.ax, this.az) : 0;
       if (v > 0) {
         _w.set(H.sx, 0.08 + H.wallH, H.sz + 0.06); this.bed.localToWorld(_w);
@@ -318,23 +341,32 @@ export class DumpTruck extends TruckBase {
     return [
       ...(o.pullOut ? [this.pullOut(2.4)] : []),
       ...this.approachRear(o, 2.75),
-      { k: 'anim', dur: 2.4, fn(k, dt) { this.tilt = ease(k) * 0.95; this.pour(dt); this.work = 0.8; return 0.85; } },
+      { k: 'anim', dur: this.spec.RAISE_T, fn(k, dt) { if (!this.plantMap) plant(this, true); this.tilt = tipEase(k, this.spec.TIP_RAMP) * DUMP.TIP; this.pour(dt); this.work = 0.8; return 0.85; } },
       { k: 'anim', dur: 8, fn(k, dt, s) { this.pour(dt); if (s.t > 1.2 && this.load <= 0) s.t = s.dur; this.work = 0.6; return 0.7; } },
-      { k: 'anim', dur: 2.0, fn(k, dt) { this.tilt = (1 - ease(k)) * 0.95; this.pour(dt, k > 0.4 ? 4 : 1.5); this.work = 0.6; return 0.6; } },
+      { k: 'anim', dur: this.spec.LOWER_T, fn(k, dt) { this.tilt = (1 - tipEase(k, this.spec.TIP_RAMP)) * DUMP.TIP; this.pour(dt, k > 0.4 ? 4 : 1.5); this.work = 0.6; if (k >= 1) plant(this, false); return 0.6; } },
       this.straight(1.8),
     ];
   }
   // sand slides out of the tipped bed behind the truck: grains of it, thrown from the tailgate (the bed's hinge end,
   // across its width), faster the steeper the bed. boost: a quicker run (the last of it as the bed comes down).
+  // Row 102: while the bed rises and stands up the load slides out in stages, a slab at a time, as its material allows
+  // (slide.js); as the bed comes down (boost) whatever is left runs out steadily as before.
   pour(dt, boost = 1) {
-    if (this.load <= 0 || this.tilt < 0.3 && boost < 2) return;
-    const want = this.capacity * dt / 3.6 * boost * clamp((this.tilt - 0.25) / 0.5, 0.25, 1.3);
+    if (this.load <= 0) { this.slide.rush = 0; return; }
+    let want;
+    if (boost > 1) {
+      if (this.tilt < 0.3 && boost < 2) return;
+      want = this.capacity * dt / 3.6 * boost * clamp((this.tilt - 0.25) / 0.5, 0.25, 1.3);
+    } else {
+      want = slideStep(this.slide, dt, Math.max(0, this.tilt - this.pitch), this.loadMat | 0, this.loadMoist || 0, this.load, this.capacity, this.spec.slide || SLIDE);
+      if (!(want > 0)) return;
+    }
     const G = this.particles.grains, h = this.heading, fx = Math.sin(h), fz = Math.cos(h);
     // from the heap's tailgate end: where the sand still lies across it, as high as it stands (so each dump runs out its
     // own way and lays its own heap on the ground)
     const got = this.heap.pick(_hp);
     const lx = got ? clamp(_hp.x, -0.8, 0.8) : (Math.random() - 0.5) * 1.5, ly = 1.02 + (got ? Math.min(0.4, _hp.h) : Math.random() * 0.3 * Math.min(1, this.load / (this.capacity * 0.4)));
-    const T = this.local(lx, -2.12), sp = 0.7 + 0.9 * clamp(this.tilt, 0, 1);
+    const T = this.local(lx, -2.12), sp = (0.7 + 0.9 * clamp(this.tilt, 0, 1)) * (1 + 0.4 * (this.slide.rush || 0));   // (a slab rushes out faster)
     const out = G.pourLoad(this, want, T.x, this.root.position.y + ly, T.z, -fx * sp, -0.3, -fz * sp, 0.22, null);
     if (!out) return;
     const P = this.local(0, -2.7 - this.tilt * 0.3);
@@ -368,14 +400,15 @@ export class DumpTruck extends TruckBase {
   thud(vol, l, side) {
     const R = this.ride;
     if (!R) return;
-    const f = Math.min(0.5, vol / this.capacity);
-    R.vy -= 9 * f;
-    R.vp += 3.5 * f * Math.max(-2, Math.min(2, l));
-    R.vr -= 4 * f * Math.max(-1, Math.min(1, side));
+    const f = Math.min(0.5, vol / this.capacity), K = this.heftSpec.thud;
+    R.vy -= K.y * f;
+    R.vp += K.p * f * Math.max(-2, Math.min(2, l));
+    R.vr -= K.r * f * Math.max(-1, Math.min(1, side));
     this.quiet = false;
   }
   dropLoad() { /* the load stays in the bed */ }
-  animateMore(dt) { this.applyBed(); this.sloshLoad(Math.min(dt, 0.05)); }
+  // (the gate hangs plumb, so it feels how far the truck stands nose up too: pitch is plus nose down)
+  animateMore(dt) { this.gateA = gateStep(this.gateS, Math.min(dt, 0.05), this.tilt, this.slide.rush || 0, (this.spec.slide || SLIDE).gate, -this.pitch); this.applyBed(); this.sloshLoad(Math.min(dt, 0.05)); }
 }
 
 // ------------------------------------------------------------------ four of them, each a different bed
