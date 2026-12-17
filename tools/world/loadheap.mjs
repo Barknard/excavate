@@ -13,8 +13,7 @@ fs.cpSync(path.join(GAME, 'src'), path.join(RUN, 'src'), { recursive: true });
 fs.writeFileSync(path.join(RUN, 'package.json'), '{"type":"module"}');
 globalThis.document = { createElement: () => ({ getContext: () => new Proxy({}, { get: () => () => ({}) }), width: 0, height: 0 }) };
 globalThis.location = { search: '' };
-const { LoadHeap, shellFloor, sloshSpill } = await import(pathToFileURL(path.join(RUN, 'src/loadheap.js')).href);
-sloshSpill(true);   // (off in the game for now, row 78 bounce; the spill itself is still tested here)
+const { LoadHeap, shellFloor } = await import(pathToFileURL(path.join(RUN, 'src/loadheap.js')).href);
 // (the heaps mix Math.random into their own dice, each game its own: fixed here so the check reads the same each run)
 let mseed = +(process.env.MSEED || 11); Math.random = () => { mseed = (mseed * 48271) % 2147483647; return mseed / 2147483647; };
 let seed = 7; const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };

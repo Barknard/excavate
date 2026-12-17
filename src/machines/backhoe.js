@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import * as D from '../detail.js';
 import * as FD from '../fleetdetail.js';
 import { alongStroke } from '../region.js';
-import { cutFloor } from '../bite.js';
+import { cutFloor, newBedSpot, bedSpot } from '../bite.js';
 import { LIM, Machine, _w } from './machine.js';
 import { BK, CB, DK, LR, Ram, ST, Y, YD, axle, box, cab, clamp, cyl, ease, gridInside, lamp, lampMarker, tailLamps, lerp, lerpAngle, loadKind, loadLook, marker, mats, pin, pointInPolygon, precleaner, profile, rbox, stack, steerWheel, tube, wrapAngle, HEFT } from './kit.js';
 import { loaderBucket } from './loaderbase.js';
@@ -157,7 +157,7 @@ export class Backhoe extends Machine {
     // the load in the hoe's bucket (row 78): a heap of what went in (loadheap.js), lying in the shell with its open side
     // up (its frame is the bucket's turned over); it stands in for the model's old blob (same name)
     const old = this.part('hload');
-    this.hheap = new LoadHeap({ w: 0.46, l: 0.56, nx: 8, nz: 9, cap: this.capacity, fullH: 0.22, wallH: 0.05, lip: 'z1', floor: (x, z) => -BH_IN(z - 0.03) });
+    this.hheap = new LoadHeap({ w: 0.46, l: 0.56, nx: 8, nz: 9, cap: this.capacity, fullH: 0.22, wallH: 0.05, hold: 0.6, lip: 'z1', floor: (x, z) => -BH_IN(z - 0.03) });
     this.hload = this.hheap.mesh; this.hload.name = 'hload';
     this.hload.rotation.z = Math.PI; this.hload.position.set(0, 0, -0.03);
     old.parent.add(this.hload); old.removeFromParent();
@@ -336,7 +336,10 @@ export class Backhoe extends Machine {
   dumpReady(Dp, wait = true) {
     const tr = this.helping || this.haulMate;
     if (tr && tr.canReceive && tr.canReceive()) {
-      const B = tr.bedWorld(), bp = this.polar(B.x, B.z);
+      const B0 = tr.bedWorld(), bc = this.polar(B0.x, B0.z);
+      // (row 78: each bucketful let go over its own spot on the bed, the reach check kept on the bed's middle)
+      const B = bedSpot(this, tr, this._bs || (this._bs = { x: 0, y: 0, z: 0 })), bp = this.polar(B.x, B.z);
+      bp.r = bc.r > 1.0 && bc.r < 3.5 ? bp.r : bc.r;
       // (the bucket tips 3 m out at most: a bed further off waits for the truck to pull up, rather than spill short)
       if (bp.r > 1.0 && bp.r < 3.5) { Dp.sw = bp.swing; Dp.rd = clamp(bp.r, 1.4, 3.0); Dp.gd = B.y - this.pivotY() + 0.2; Dp.truck = tr; return true; }
     }
@@ -345,6 +348,7 @@ export class Backhoe extends Machine {
   }
 
   scoop(sDig, r, g, Dp) {
+    newBedSpot(this, 0.8);   // (row 78: where over a truck's bed this bucketful goes)
     // row 78: no two bites the same: how deep, how far in, how long a drag, how full and a little to one side
     const B = 0.48, depth = 0.25 + 0.3 * dice(this), reach = 0.3 + 0.3 * dice(this), drag = 0.4 + 0.35 * dice(this);
     const fill = 0.55 + 0.45 * dice(this), curl = -2.4 - 0.3 * dice(this);

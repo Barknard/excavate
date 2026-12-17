@@ -8,6 +8,7 @@ import { partLocal } from '../grains.js';
 import { LoadHeap, shellFloor, stepBucket, dice } from '../loadheap.js';
 import { anyNear, boxPoints, liftFor } from '../hull.js';
 import { groundLift } from '../tooldepth.js';
+import { newBedSpot, bedSpot } from '../bite.js';
 import { truckComing } from '../team.js';
 import { dropFor, autoUnload, sandSpots, setUnloadSpot, unloadSpotOf } from '../teamup.js';
 
@@ -271,7 +272,9 @@ export class LoaderBase extends Machine {
       return;
     }
     if (truck) {
-      const B = truck.bedWorld();
+      // (row 78: each bucketful tipped at its own place along the bed, fore or aft of the middle)
+      if (!again) newBedSpot(this, 0.6);
+      const B = bedSpot(this, truck, this._bs || (this._bs = { x: 0, y: 0, z: 0 }), false);
       let nx = Math.cos(truck.heading), nz = -Math.sin(truck.heading);
       // which side of the truck: judged from where it will be once out of the pile (a skid steer plans before it backs)
       const p = this.root.position, back = out ? L.back : 0;

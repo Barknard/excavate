@@ -351,9 +351,29 @@ export class DumpTruck extends TruckBase {
     const top = this.heap.surfaceAt(v.x, v.z - 0.06);
     if (v.y >= 0.1 + Math.max(0, top)) return false;
     this.heap.hit(v.x, v.z - 0.06);   // (its sand lies where it landed)
+    // (row 86: where on the truck it landed, for the jolt it gives the springs)
+    const p = this.root.position, h = this.heading, dx = x - p.x, dz = z - p.z;
+    this._hitL = dx * Math.sin(h) + dz * Math.cos(h); this._hitS = dx * Math.cos(h) - dz * Math.sin(h);
     return true;
   }
-  takeGrain(vol, moist, mat) { return this.receive(vol, moist, mat >= 0 ? mat : this.loadMat); }
+  takeGrain(vol, moist, mat) {
+    const a = this.receive(vol, moist, mat >= 0 ? mat : this.loadMat);
+    if (a > 0) this.thud(a, this._hitL ?? -1.1, this._hitS ?? 0);
+    return a;
+  }
+  // row 86 (Eddie: "the truck rocks and heaves based on the heavy load. and you see it sink a bit and compress in the
+  // weight"): sand landing in the bed knocks the body down on its springs where it lands (the tail dips, the near side
+  // dips), and a whole bucketful dropped in at once (about a third of the bed) heaves it a few centimetres and rocks it,
+  // settling with a bounce. The load's weight itself squats it lower (machine.js heftPose)
+  thud(vol, l, side) {
+    const R = this.ride;
+    if (!R) return;
+    const f = Math.min(0.5, vol / this.capacity);
+    R.vy -= 9 * f;
+    R.vp += 3.5 * f * Math.max(-2, Math.min(2, l));
+    R.vr -= 4 * f * Math.max(-1, Math.min(1, side));
+    this.quiet = false;
+  }
   dropLoad() { /* the load stays in the bed */ }
   animateMore(dt) { this.applyBed(); this.sloshLoad(Math.min(dt, 0.05)); }
 }

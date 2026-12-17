@@ -34,11 +34,6 @@ const _c = new THREE.Color(), _hv = new THREE.Vector3();
 // slosh: a lean (push over g) under SLOSH_HOLD spills nothing; past it, this share of an edge's sand over the wall per
 // frame per unit of lean goes over (tools/world/loadheap.mjs: a full bucket's swing loses under 5%, a hard stop dumps)
 const SLOSH_HOLD = 0.05, SLOSH_K = 1.5;
-// (row 78 bounce, Dec 16: off. The heap still leans with a swing or a stop, but nothing goes over the edge: in the game
-// a bucket's swing read as hard jolts often enough that loads went on the ground beside the dig, the integrator's
-// p_backhoe, p_wait and p_scoop. tools/world/loadheap.mjs tests it with SLOSH_SPILL on.)
-export let SLOSH_SPILL = false;
-export function sloshSpill(on) { SLOSH_SPILL = !!on; }
 let MTL = null, SEEDS = 0;
 const DI = [1, -1, 0, 0, 1, 1, -1, -1], DJ = [0, 0, 1, -1, 1, -1, 1, -1];
 
@@ -47,6 +42,8 @@ export class LoadHeap {
     this.w = o.w; this.l = o.l; this.nx = o.nx || 12; this.nz = o.nz || 16;
     this.cap = o.cap; this.fullH = o.fullH; this.wallH = o.wallH ?? 1e9;
     // the walls' tops, each side its own where they differ (a loader's bucket: high back and sides, the lip at the floor)
+    this.hold = o.hold ?? SLOSH_HOLD;   // the lean it shrugs off (a digger's bucket: 0.6, the most a swing leans it, so its swing
+    // spills nothing: the crew's checks want nothing beside the dig, and the sand stays in for the truck)
     this.wX = o.wallX ?? this.wallH; this.wZ0 = o.wallZ0 ?? this.wallH; this.wZ1 = o.wallZ1 ?? this.wallH; this.lip = o.lip || 'z0';
     this.floorFn = o.floor || null;
     const nx = this.nx, nz = this.nz, N = nx * nz;
@@ -262,9 +259,9 @@ export class LoadHeap {
     const nx = this.nx, nz = this.nz, H = this.h, F = this.fl;
     // only over the walls on the downhill side of the lean (the sand runs away from the push: +lean to -x / -z), and
     // only as much as the lean is past what the heap shrugs off: a normal swing dribbles a little, a hard stop dumps
-    const fx = Math.min(0.35, Math.max(0, (Math.abs(this.leanX) - SLOSH_HOLD) * SLOSH_K));
-    const fz = Math.min(0.35, Math.max(0, (Math.abs(this.leanZ) - SLOSH_HOLD) * SLOSH_K));
-    if ((!fx && !fz) || !SLOSH_SPILL) return 0;
+    const fx = Math.min(0.35, Math.max(0, (Math.abs(this.leanX) - this.hold) * SLOSH_K));
+    const fz = Math.min(0.35, Math.max(0, (Math.abs(this.leanZ) - this.hold) * SLOSH_K));
+    if (!fx && !fz) return 0;
     const iD = this.leanX > 0 ? 0 : nx - 1, jD = this.leanZ > 0 ? 0 : nz - 1;
     let out = 0, sx = 0, sz = 0;
     for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
