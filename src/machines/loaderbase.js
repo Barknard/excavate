@@ -310,7 +310,10 @@ export class LoaderBase extends Machine {
         steps.push({ k: 'call', fn() {
           const p = this.root.position, ux = Math.sin(hd), uz = Math.cos(hd), dx = ax - p.x, dz = az - p.z;
           const lined = Math.abs(wrapAngle(hd - this.heading)) < 0.35 && Math.abs(dx * uz - dz * ux) < 0.8 && dx * ux + dz * uz > 0.3;
-          this.steps.unshift(lined ? { k: 'drive', x: ax, z: az, tol: 0.5, face: hd } : { k: 'drive', x: ax, z: az, tol: 0.5 });
+          // (row 106: the back-out did not swing it round and the lining-up spot is behind it: back to it rather than
+          // drive a loop forward round to it; it then turns onto the line from there)
+          const behind = dx * Math.sin(this.heading) + dz * Math.cos(this.heading) < -0.3;
+          this.steps.unshift(lined ? { k: 'drive', x: ax, z: az, tol: 0.5, face: hd } : behind ? { k: 'drive', x: ax, z: az, tol: 0.5, rev: true } : { k: 'drive', x: ax, z: az, tol: 0.5 });
         } });
       }
       // only nose in from the lined-up spot; if that leg was cut short, line up again (twice at most), else tip on the ground
