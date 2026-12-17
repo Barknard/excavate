@@ -317,9 +317,8 @@ const clampH = (v, a, b) => (v < a ? a : v > b ? b : v);
 const DRY = { firm: 0.4, grip: 0.75 };
 const THR0 = 0.2;   // pulling away starts at this share of full speed
 const SLURRY = 0.6; // how much softer the ground goes under standing water
-// row 100: how hard a loaded tyre presses (Heft press) for the ground's own sink figure; how much of the sink stays as
-// a rut once the tyre has gone by, less the little that springs back (m), and the deepest rut
-const SINK_REF = 1.6, RUT_SHARE = 0.52, RUT_FIRM = 0.015, RUT_MAX = 0.045;
+// row 100: how hard a loaded tyre presses (Heft press) for the ground's own sink figure; the deepest rut
+const SINK_REF = 1.6, RUT_MAX = 0.045;
 // row 71: how boggy each wet ground state is (mud and soupy sand drag and spin wheels; slick clay mostly lacks grip,
 // which its low grip already says; slush clogs a little). Tracks feel about a third of it (TRACK_BOG).
 export const BOG = { mud: 1, soupy: 0.85, slush: 0.6, slick: 0.35, soaked: 0.2, flooded: 1 };
@@ -344,11 +343,10 @@ export class Heft {
   get heavy() { return clampH(this.mass / 1.3, 0.45, 2.2); }
   // how hard it presses on the ground for its footprint (tracks and wide drums spread the weight)
   get press() { return clampH(this.mass / this.spread / 1.15, 0.35, 2.2); }
-  get rutDepth() {
-    // row 100: a share of how far its tyres sink here (the ground's own sink, materials.js): heavier, deeper
-    if (this.sinkG !== undefined) return Math.min(RUT_MAX, Math.max(0, RUT_SHARE * this.sinkHere(this.puddle / 8) - RUT_FIRM));
-    return Math.min(RUT_MAX, 0.035 * Math.max(0, this.press * this.soft - 0.55));
-  }
+  // (row 100 tried ruts as a share of the sink, deeper on soaked ground and under full loads; that changed the narrow
+  // gap's traffic enough to fail its gate, 21 of 24 with a 7.8 s standoff, so ruts stay on the old rule while the
+  // tyres themselves still sink by each ground's own figure)
+  get rutDepth() { return Math.min(RUT_MAX, 0.035 * Math.max(0, this.press * this.soft - 0.55)); }
   get mark() { return clampH(1 + 0.8 * (this.press * this.soft - 0.6), 0.7, 1.8); }
 
   carry(extra) {
