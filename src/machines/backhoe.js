@@ -35,6 +35,9 @@ const BACKHOE = {
 };
 const BH_VISIT = 0.3;   // about how deep one visit's three scoops dig a spot (a deeper Dig digs again, orderDone)
 
+// row 97: how far the inner leg of a stabilizer slides out (m), and how high its pad rests over the sand as built
+const STAB_TELE = 0.45, STAB_HOVER = 0.01;
+
 export class Backhoe extends Machine {
   static SPEC = BACKHOE;
   constructor(o) {
@@ -95,11 +98,18 @@ export class Backhoe extends Machine {
       g.position.set(sx * 0.62, 0.95, -1.35);
       const s = new CB();
       s.add(box(0.12, 0.8, 0.14), Y, 0, -0.4, 0);
-      s.add(box(0.3, 0.05, 0.3), DK, 0, -0.83, 0);
       s.add(cyl(0.035, 0.5, 8), ST, -sx * 0.06, -0.3, 0.1, 0, 0, 0, false);
       s.add(pin(0.05, 0.2), ST);
       FD.backhoeStab(s, sx);
       s.build(g, { thickness: 0.016 });
+      // row 97: the inner leg and its pad slide out of the leg (STAB_TELE), so a leg reaches further down on a slope
+      const t = new THREE.Group(); t.name = sx > 0 ? 'teleL' : 'teleR';
+      t.position.y = -0.83;
+      const u = new CB();
+      u.add(box(0.09, 0.5, 0.11), ST, 0, 0.25, 0);
+      u.add(box(0.3, 0.05, 0.3), DK, 0, 0, 0);
+      u.build(t, { thickness: 0.016 });
+      g.add(t);
       root.add(g);
     }
     steerWheel(root, 'wFL', 0.78, 0.34, 0.26, 0.95, 1, Y);
@@ -170,6 +180,7 @@ export class Backhoe extends Machine {
     old.parent.add(this.hload); old.removeFromParent();
     this.larms = this.part('larms');
     this.stabs = [this.part('stabL'), this.part('stabR')];
+    this.teles = [this.part('teleL'), this.part('teleR')]; this.teleX = [0, 0];
     this.stabFoot = [0.5, 0.5];
     this.wFL = this.part('wFL'); this.wFR = this.part('wFR');
     this.spins = [this.part('wFLSpin'), this.part('wFRSpin')]; this.wR = this.part('wR');
@@ -245,6 +256,19 @@ export class Backhoe extends Machine {
       const S = this.stabs[k];
       let a = lerp(2.5, sf[k], this.stab);
       S.rotation.z = (k ? -1 : 1) * a;
+      // row 97: with the leg as far down as it swings, the inner leg slides on out until the pad is on the sand (the
+      // machine jacked up level on a slope stands higher off its downhill side)
+      const T = this.teles[k], tx = this.teleX;
+      if (this.stab > 0.01 && this.sand) {
+        T.position.y = -0.83 - tx[k];
+        T.updateMatrixWorld(true);
+        const w = (this._tw || (this._tw = new THREE.Vector3())).set(0, -0.025, 0);
+        T.localToWorld(w);
+        const gap = w.y - this.sand.heightAt(w.x, w.z) - STAB_HOVER;
+        const want = clamp(tx[k] + gap, 0, STAB_TELE) * this.stab;
+        tx[k] += (want - tx[k]) * Math.min(1, (this.dt || 1 / 60) * 6);
+      } else tx[k] *= 0.8;
+      T.position.y = -0.83 - tx[k];
       if (!near) continue;
       // a leg never comes down into another machine standing beside it (hull.js): it stays up as far as it has to
       const P = this._stabPts || (this._stabPts = boxPoints(S));
@@ -485,6 +509,7 @@ export class Backhoe extends Machine {
     this.load = 0;
   }
   onSleep() { this.stab = 0; this.front = 0; }
+  levelK() { return this.stab * 0.9; }   // row 97: its legs and front bucket down level it on a slope (machine.js)
   onStop() {
     const s0 = this.stab, f0 = this.front;
     this.steps.push(this.armStep(0.9, () => ({ swing: 0, ...this.tuck() })),
