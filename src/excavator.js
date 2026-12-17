@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { VehicleLights, lampAt } from './lights.js';
 import { tailMarkers, WAKE_GO } from './machines/kit.js';
+import { profileOf } from './machines/profile.js';
 import { LoadHeap, shellFloor, stepBucket } from './loadheap.js';
 import { Ride, Heft, wade, trackSag, sagAt, SAG_N } from './ride.js';
 import { toon, addOutlineNormals, outlineMaterial, hazardTexture, grilleTexture, glassTexture } from './toon.js';
@@ -35,6 +36,8 @@ const L2 = 1.7;   // stick pin to bucket pin
 const P0 = new THREE.Vector3(-0.1, 0.95, 0.85); // boom foot pin, in the upper body's frame
 const BOOM_MAX = 1.4;   // the boom's highest angle over level (rad, about 80 degrees)
 const UPPER_Y = 0.68;
+const SWING_HANG = 0.95, SWING_RATE = 2.4;
+const HOLD_TUCK = { r: 2.0, y: 2.0, th: -2.6 };   // row 87: the arm curled in and up while it waits for a truck (reaches 2.3 m)   // row 87: how far the teeth hang under the wrist as the bucket swings (carried over a machine)
 const TRACK_X = 0.95, TRACK_R = 0.3, TRACK_A = 1.28;
 const CAPACITY = 46; // bucket volume in sand-cell units (a big, satisfying scoop)
 const TEETH = new THREE.Vector3(0, -0.15, 0.95);   // tooth tips, bucket frame
@@ -978,6 +981,9 @@ export class Excavator {
       case 'holding': {   // helping a truck: wait at the dig until it is ready beside us (or give up if let go)
         const T = this.target;
         this.idle = 0;
+        // row 87: waiting, the arm curls in and up out of the way (a truck driving past or round to be loaded passes it)
+        { const p = this.pose, a = Math.min(1, dt * 1.6);
+          p.r += (HOLD_TUCK.r - p.r) * a; p.y += (HOLD_TUCK.y - p.y) * a; p.th += (HOLD_TUCK.th - p.th) * a; }
         if (this.parkWanted) { this.target = null; this.startPark(); break; }
         if (this.waitTruck) {   // the foreman's hold: dig as soon as it says so (never longer than 45 s)
           const F = this.fleet && this.fleet.foreman;
@@ -1331,40 +1337,98 @@ export class Excavator {
     // row 78: this bite's own cut (how deep, how long a drag, how steep in, how far it curls, how full), from the ground
     this.bite = biteShape(this, this.sand, T.x, T.z, this.bite || {});
     this.fromPose = { ...this.pose };
+    // row 87: the way round to the dig (the long way, or up over a machine the short way would sweep through)
+    this.way = this.swingWay(this.pose.swing, this.plan.swing); this.yUp = 0;
     this.bitten = false;
     // row 77: a spot of a scene's dig already down to its floor takes no scoop (straight to the end of this one)
     if (!(this.load > 0) && atFloor(this, this.sand, T.x, T.z)) this.phase = 6;
   }
   // how many other machines the swing from a to b would carry the arm (at the reach it carries a full bucket) or the back
   // of the house into: points along the arc against each nearby machine's body circles (both sides of its middle)
-  swingHits(a, b) {
-    if (!this.fleet) return 0;
+  swingHits(a, b) { return this.swingCross(a, wrapAngle(b - a)).n; }
+  // the same for a swing by d from a (either way round), leaving out machine skip: how many it crosses (n), the top of
+  // the tallest (world y) and the swing angles where the arm first and last meets one (s0, s1)
+  swingCross(a, d, skip) {
+    const out = this._sc || (this._sc = {});
+    out.n = 0; out.top = -Infinity; out.s0 = Infinity; out.s1 = -Infinity;
+    if (!this.fleet) return out;
     const p = this.root.position, near = [];
     for (const o of this.fleet) {
-      if (o === this || !o.root || o.kind === 'crane') continue;
+      if (o === this || o === skip || !o.root || o.kind === 'crane') continue;
       const q = o.root.position;
       if (Math.hypot(q.x - p.x, q.z - p.z) < 9) near.push(o);
     }
-    if (!near.length) return 0;
-    let hits = 0;
-    const d = wrapAngle(b - a), n = Math.max(2, Math.ceil(Math.abs(d) / 0.2));
+    if (!near.length) return out;
+    const n = Math.max(2, Math.ceil(Math.abs(d) / 0.2));
     for (const o of near) {
       const F = feet(o), q = o.root.position, h = o.heading || 0, fx = Math.sin(h), fz = Math.cos(h);
       let hit = false;
-      for (let i = 0; i <= n && !hit; i++) {
+      for (let i = 0; i <= n; i++) {
         const sw = a + d * i / n;
+        let here = false;
         for (const [r, m] of [[3.0, 0.5], [2.2, 0.4], [-1.8, 0.35]]) {   // (the bucket, the boom, the counterweight)
           const w = this.worldAtPolar(sw, r, 0);
           for (const [cz, cr, cx] of F) {
             const ox = q.x + fx * cz, oz = q.z + fz * cz, sx = fz * (cx || 0), sz = -fx * (cx || 0);
-            if (Math.hypot(w.x - ox - sx, w.z - oz - sz) < cr + m || Math.hypot(w.x - ox + sx, w.z - oz + sz) < cr + m) { hit = true; break; }
+            if (Math.hypot(w.x - ox - sx, w.z - oz - sz) < cr + m || Math.hypot(w.x - ox + sx, w.z - oz + sz) < cr + m) { here = true; break; }
           }
-          if (hit) break;
+          if (here) break;
         }
+        if (here) { hit = true; const u = d * i / n; out.s0 = Math.min(out.s0, u); out.s1 = Math.max(out.s1, u); }
       }
-      if (hit) hits++;
+      if (hit) {
+        out.n++;
+        const P = o.spec ? profileOf(o) : null;
+        out.top = Math.max(out.top, q.y + (P && P.size.top ? P.size.top : 2.5));
+      }
     }
-    return hits;
+    return out;
+  }
+  // row 87: the way round from swing a to b: the short way, unless it carries the arm or the house into a machine beside
+  // it (a truck pulling in to be loaded) and the long way does not. When both ways meet one, the bucket rises over the
+  // machine's top before the swing gets there (swingAt holds the swing back until it has) and comes down past it
+  swingWay(a, b, skip) {
+    const d = wrapAngle(b - a), w = { b, d, u: 0, lift: null, lo: 0, hi: 0, odd: false };
+    if (Math.abs(d) < 0.05) return w;
+    const hs = this.swingCross(a, d, skip);
+    if (!hs.n) return w;
+    const lo = Math.min(hs.s0, hs.s1) - 0.45, hi = Math.max(hs.s0, hs.s1) + 0.45, top = hs.top;
+    w.odd = true;
+    const dl = d - Math.sign(d) * Math.PI * 2;
+    if (Math.abs(dl) < Math.PI * 1.6 && !this.swingCross(a, dl, skip).n) { w.d = dl; return w; }
+    // wrist height (upper frame) that carries the bucket's teeth over that top, with room, and where along the swing
+    // (as swung from a) the arm is over it, with a little to spare either side
+    w.lift = top - (this.root.position.y + UPPER_Y) + SWING_HANG + 0.3;
+    w.lo = lo; w.hi = hi;
+    return w;
+  }
+  // the swing at progress k of a move from a to b: the way swingWay chose (this.way). Taken the long way round or up over
+  // a machine, the swing goes no faster than SWING_RATE, and over a machine it waits at the edge of the crossing until
+  // the bucket is up (this.liftY: the height wanted; liftOver carries the bucket up to it)
+  swingAt(a, b, k, p, dt) {
+    const w = this.way;
+    this.liftY = -Infinity;
+    if (!w || !w.odd || Math.abs(wrapAngle(w.b - b)) > 1e-3) return lerpAngle(a, b, k);
+    const into = (x) => x >= w.lo && x <= w.hi, dir = Math.sign(w.d);
+    let u = w.d * k;
+    if (w.lift !== null && !into(w.u)) {
+      const edge = dir > 0 ? w.lo : w.hi, before = dir > 0 ? w.u < w.lo : w.u > w.hi;
+      if (before) {
+        this.liftY = w.lift;                                            // up with the bucket first, as it swings
+        if (p.y < w.lift - 0.08 && dir * (u - edge) > 0) u = edge - dir * 1e-3;   // not up yet: wait at the edge
+      }
+    } else if (w.lift !== null) this.liftY = w.lift;
+    const step = SWING_RATE * dt;
+    w.u += Math.max(-step, Math.min(step, u - w.u));
+    return a + w.u;
+  }
+  // a swing taken the long way or over a machine that has not got there yet (the phase waits for it)
+  swingBehind() { const w = this.way; return !!(w && w.odd && Math.abs(w.d - w.u) > 0.02); }
+  // the bucket carried up over a machine the swing crosses (rises at 3 m/s, comes back down at 2.5 once past)
+  liftOver(p, dt) {
+    const want = this.liftY > p.y ? this.liftY - p.y : 0, y0 = this.yUp || 0;
+    this.yUp = y0 + Math.max(-dt * 2.5, Math.min(dt * 3, want - y0));
+    p.y += this.yUp;
   }
   // tipping beside itself (holding for a truck first if one of its team is coming)
   groundDump() { return { ...this.groundSide, r: 3.0, truck: null, wait: this.truckComing(), waited: 0 }; }
@@ -1380,8 +1444,9 @@ export class Excavator {
     const depth = 0.42 * bt.depth;
     switch (this.phase) {
       case 0: // reach out over the far edge of the dig, bucket open
-        p.swing = lerpAngle(f.swing, pl.swing, k);
+        p.swing = this.swingAt(f.swing, pl.swing, k, p, dt);
         p.r = lerp(f.r, pl.r + 0.6, k); p.y = lerp(f.y, pl.g + B + 0.9, k); p.th = lerp(f.th, -1.25, k);
+        this.liftOver(p, dt);
         break;
       case 1: // drop the teeth into the sand
         p.r = lerp(f.r, pl.r + 0.6, k); p.y = lerp(f.y, pl.g + B - 0.18 * bt.depth, k); p.th = lerp(f.th, -1.35 + bt.entry, k);
@@ -1436,8 +1501,9 @@ export class Excavator {
         if (this.load > 1 && Math.random() < dt * 20) this.particles.trickle(this.pointOnBucket(TEETH), 1, this.loadMat);
         break;
       case 4: // swing round to the dump side
-        p.swing = lerpAngle(f.swing, this.dump.sw, k);
+        p.swing = this.swingAt(f.swing, this.dump.sw, k, p, dt);
         p.r = lerp(f.r, this.dump.r || 3.0, k); p.y = lerp(f.y, this.dumpGround() + B + 1.1, k);
+        this.liftOver(p, dt);
         load = 0.6;
         break;
       case 5: { // open the bucket and let the sand pour out
@@ -1461,8 +1527,9 @@ export class Excavator {
         this.audio.setPour(0);
         {
           const r = this.readyPose();
-          p.swing = lerpAngle(f.swing, (pl.swing + this.dump.sw) / 2, k);
+          p.swing = this.swingAt(f.swing, (pl.swing + this.dump.sw) / 2, k, p, dt);
           p.r = lerp(f.r, r.r, k); p.y = lerp(f.y, r.y, k); p.th = lerp(f.th, r.th, k);
+          this.liftOver(p, dt);
         }
         break;
     }
@@ -1473,6 +1540,7 @@ export class Excavator {
       const lift = groundLift(this.sand, this.bucket, this._gPts || (this._gPts = boxPoints(this.bucket, new Set(), 1)), 0.3);
       if (lift > 0.005) p.y += lift;
     }
+    if (this.t >= d && (this.phase === 0 || this.phase === 4 || this.phase === 6) && this.swingBehind()) { this.t = d; return load; }
     if (this.t >= d) {
       // lifted clear with a full bucket and no truck beside it yet, but one on its way: hold the load up and wait for
       // it (no tipping it on the ground beside the dig while a truck is coming)
@@ -1485,6 +1553,10 @@ export class Excavator {
       this.t = 0;
       this.phase++;
       this.fromPose = { ...this.pose };
+      this.yUp = 0;   // (a lift over a machine is in the pose the next move starts from)
+      // row 87: the way round for this phase's swing (to the truck or the dump side, then back), clear of machines beside it
+      if (this.phase === 4) this.way = this.swingWay(this.pose.swing, this.dump.sw, this.dump.truck);
+      else if (this.phase === 6) this.way = this.swingWay(this.pose.swing, (this.plan.swing + this.dump.sw) / 2);
       if (this.phase === 5) this.audio.clunk(0.35);
       if (this.phase === 6 && this.load > 0) this.pourOut(this.load, this.pointOnBucket(TEETH), this.pointOnBucket(CUTTER), this.dump.truck);   // whatever is left falls out now
       if (this.phase === 6) this.digAgain(this.target);
@@ -1530,14 +1602,14 @@ export class Excavator {
     }
     return null;
   }
-  // row 87: how far the house reaches out from its swing (its counterweight's corners at the back): a truck parked to
-  // be loaded stands its own half width and a gap beyond this, so the house swings past its side (Eddie: "the truck
-  // sits too close and is hit by the excavator"). Measured once from the model (the arm left out: it lifts clear)
   // row 104: what its tool reaches and holds, for the router and job planner (machines/profile.js)
   workProfile() {
     return { stand: EX.stand, reach: [2.2, 4.5], dumpReach: [2.2, 4.5], swing: Math.PI * 2, houseRadius: this.houseRadius(),
       capacity: CAPACITY, visitDepth: EX_VISIT, scoopT: DIG_DUR.reduce((a, b) => a + b, 0) };
   }
+  // row 87: how far the house reaches out from its swing (its counterweight's corners at the back): a truck parked to
+  // be loaded stands its own half width and a gap beyond this, so the house swings past its side (Eddie: "the truck
+  // sits too close and is hit by the excavator"). Measured once from the model (the arm left out: it lifts clear)
   houseRadius() {
     if (Excavator._houseR) return Excavator._houseR;
     const P = pointsOf(meshesOf(this.upper, new Set([this.boom])), this.upper, 0.2, false);

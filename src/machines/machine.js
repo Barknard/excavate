@@ -27,6 +27,9 @@ function underGrid(m) {
 // ======================================================================================================================
 export const _v = new THREE.Vector3(), _w = new THREE.Vector3();
 export let LIM = 30;
+// row 87: room kept between a machine driving past and the circle an excavator's house sweeps
+const HOUSE_CLEAR = 0.4;
+
 export class Machine {
   constructor(opts, spec) {
     const { sand, audio, particles, terrain, home, fleet, dotTexture } = opts;
@@ -913,7 +916,8 @@ export class Machine {
     if (blocked(this, nx, nz, nh)) return true;
     // row 87: nor into the circle an excavator's house sweeps as it turns (its counterweight's corners stand 2.1 m out,
     // past the body circles contact.js gives it): a truck backing in to be loaded stops at the edge of the swing
-    // instead of nosing its corner in under the house ("the truck sits too close and is hit by the excavator")
+    // instead of nosing its corner in under the house ("the truck sits too close and is hit by the excavator"), with
+    // HOUSE_CLEAR to spare (its body and bed overhang its box a little, and the curled-in arm hangs 2.3 m out)
     const F = this.fleet;
     if (!F || !this.spec || !this.spec.halfSize) return false;
     const p = this.root.position;
@@ -921,7 +925,7 @@ export class Machine {
       if (o === this || o.kind !== 'excavator' || !o.root || typeof o.houseRadius !== 'function') continue;
       const q = o.root.position;
       if (Math.abs(q.x - nx) > 7 || Math.abs(q.z - nz) > 7) continue;
-      const R = o.houseRadius();
+      const R = o.houseRadius() + HOUSE_CLEAR;
       const next = this.intoDisc(q.x, q.z, R, nx, nz, nh);
       if (next > 0.01 && next > this.intoDisc(q.x, q.z, R, p.x, p.z, this.heading || 0) + 1e-5) { this.blocker = o; return true; }
     }

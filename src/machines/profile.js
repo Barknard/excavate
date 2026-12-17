@@ -54,7 +54,7 @@ function measure(m) {
   let r = 0;
   for (let i = 0; i < pts.length; i += 3) r = Math.max(r, Math.hypot(pts[i], pts[i + 2]));
   const f = (v) => Math.round(v * 100) / 100;
-  return { length: f(b[2] - a[2]), width: f(b[0] - a[0]), height: f(b[1] - a[1]), front: f(b[2]), back: f(-a[2]), side: f(Math.max(b[0], -a[0])), sweep: f(r) };
+  return { length: f(b[2] - a[2]), width: f(b[0] - a[0]), height: f(b[1] - a[1]), top: f(b[1]), front: f(b[2]), back: f(-a[2]), side: f(Math.max(b[0], -a[0])), sweep: f(r) };
 }
 
 // what each machine's spec says, or the excavator's (it has its own drive, excavator.js EX)
