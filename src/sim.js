@@ -40,7 +40,7 @@ export const GROUND_LAYER = 0.004;  // this much of a new kind landed on a cell 
 // column made every damp load land dry: 5 cm of damp sand on 2 m of dry ground came out 2% as damp, so damp and soaked
 // heaps slumped like dry ones and every mound looked the same.)
 const M_MIX = 0.03;
-const GROUND_SEED = 7;              // the starting patches are the same every fresh fill
+const GROUND_SEED = 8;              // the starting patches are the same every fresh fill
 // The sandbox's patches of ground (paintGround), in metres from the box's middle (for its 64 m box; scaled with it).
 // Listed in order: a later patch lies over an earlier one.
 const GROUND_PATCHES = [
