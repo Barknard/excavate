@@ -7,6 +7,8 @@ import { BUCKETERS, YIELD, recruit, greet, helpOrder, letGo, areasOf, sourceSpot
 import { TRUCK_COMMON, TruckBase, truckChassis, truckWheels } from './truckbase.js';
 import { BL, CB, DK, OR, TAU, WH, Y, box, clamp, cyl, ease, ladder, lampMarker, tailMarkers, lerp, lerpAngle, loadKind, marker, pin, rails, rbox, rod, torus, wrapAngle, HEFT, Ram } from './kit.js';
 import { LIM, _v } from './machine.js';
+import { anyNear, liftFor } from '../hull.js';
+import { edgePoints, holdArm } from '../armclip.js';
 import { CELL, Region } from '../region.js';
 import { BOOM, FOLDED, LEGS, QUARTERS, addCells, buildBoom, clearFresh, left, markFresh, newJob, pathOf, pickSetup, reachable, solveBoom, tickFresh } from './pump.js';
 
@@ -39,6 +41,7 @@ export const MIX_POURS = {
 // LAYER[1] (a castle's tower, a build job's pour, may stand taller). Cement comes out of the pump a stiff mix (PUMP_WET),
 // wet enough to look poured but firm enough to keep the brushed shape instead of running off it.
 const LAYER = [0.12, 0.25], LAYER_BUILD = [0.2, 0.7], PUMP_WET = 0.5;
+const BOOM_WAIT = 8;       // the longest the pour boom holds back for a machine under it (s; boomClear)
 const WATER_DEPTH = 0.1;   // water poured on each cell (height), from the truck's tank
 const POUR_SET = 0.6;      // how packed a poured layer settles (sim.js pack: 0 loose .. 1 rolled hard)
 const SCREED = 0.4;        // how fast a fresh pour levels itself over its cell (flattenRect strength at 10 frames a second)
@@ -414,6 +417,22 @@ export class MixerTruck extends TruckBase {
   // the hose crosses the path's cells one by one, each cell getting J.per in four small even parts (QUARTERS), the
   // boom following the hose. Gaps in the shape: it swings over them without pouring. The drum running low: it mixes
   // more right here, from the sand round the truck but not from the shape.
+  // the boom and hose, just moved to bp, never go further into another machine's body (a dump truck stopped beside the
+  // pour: the swing carried the outer section and the hose onto its nose, 0.9 m in). When the new pose would put them
+  // deeper in than the last one, the boom keeps the last one (holdArm, as the excavator's arm does) and the hose waits
+  // there, pouring nothing, until the way is clear. true: the new pose stands
+  boomClear(H) {
+    const st = this._boomHold || (this._boomHold = { ok: null, d: 0 }), P = this.bp;
+    if (!this.fleet || !anyNear(this, 10)) { st.ok = null; st.d = 0; return true; }
+    this.applyBoom(); this.root.updateMatrixWorld(true);
+    const E = this._boomPts || (this._boomPts = [edgePoints(this.boom3, new Set(), 0.3), edgePoints(this.boom2, new Set([this.boom3]), 0.4)]);
+    const d = Math.max(liftFor(this, this.boom3, E[0], 0.05), liftFor(this, this.boom2, E[1], 0.05));
+    const keep = holdArm(st, d, [P.yaw, P.a1, P.q2, P.q3, H.x, H.z]);
+    if (!keep) return true;
+    P.yaw = keep[0]; P.a1 = keep[1]; P.q2 = keep[2]; P.q3 = keep[3]; H.x = keep[4]; H.z = keep[5];
+    this.applyBoom();
+    return false;
+  }
   pourStep(o, P, path) {
     const J = o.pump, A = J.area, mat0 = P.mat;
     return { k: 'anim', dur: 1e4, fn(k, dt, s) {
@@ -428,8 +447,19 @@ export class MixerTruck extends TruckBase {
         H.x += (cx - H.x) / d * st; H.z += (cz - H.z) / d * st;
         this.hoseOn = false; this.drumSpeed = 1.2;
         this.easeBoom(this.poseFor(H.x, H.z, this._pose), Math.min(1, dt * 12));
+        this.boomClear(H);
         return 0.6;
       }
+      // the hose sweeps over the cell, the boom after it (and pours only where the boom could go: boomClear)
+      const q = QUARTERS[Math.min(3, Math.floor((got / J.per) * 4))], n = A.n, on = A.on;
+      const x = cx + q[0] * (on[q[0] < 0 ? c - 1 : c + 1] ? 1 : EDGE_IN), z = cz + q[1] * (on[q[1] < 0 ? c - n : c + n] ? 1 : EDGE_IN);
+      { const e = Math.min(1, dt * 9);
+        H.x += (x - H.x) * e; H.z += (z - H.z) * e;
+        this.easeBoom(this.poseFor(H.x, H.z, this._pose), Math.min(1, dt * 12));
+        // (a machine that stays put under the boom: after BOOM_WAIT s the pour goes on over it, as it always did, so a
+        // pour never stalls for good)
+        if ((s.held || 0) < BOOM_WAIT && !this.boomClear(H)) { s.held = (s.held || 0) + dt; this.hoseOn = false; this.drumSpeed = 1.2; return 0.6; }
+        if (s.held >= BOOM_WAIT) { this._boomHold = null; s.heldC = (s.heldC || 0) + dt; if (s.heldC > 2) s.held = s.heldC = 0; } else s.held = 0; }
       this.hoseOn = true;
       let amt = Math.min(J.per * dt / J.dwell, J.per - got);
       // Eddie: "one continuous boom pour": the drum mixes more from the sand round the truck (never from the shape)
@@ -451,10 +481,8 @@ export class MixerTruck extends TruckBase {
         }
         amt = Math.min(amt, this.load);
       }
-      // the quarter of the cell this part goes on
-      // (on the shape's edge the parts go a little inward, so what slides off the layer's edge stays on the shape)
-      const q = QUARTERS[Math.min(3, Math.floor((got / J.per) * 4))], n = A.n, on = A.on;
-      const x = cx + q[0] * (on[q[0] < 0 ? c - 1 : c + 1] ? 1 : EDGE_IN), z = cz + q[1] * (on[q[1] < 0 ? c - n : c + n] ? 1 : EDGE_IN);
+      // (x, z: the quarter of the cell this part goes on; on the shape's edge the parts go a little inward, so what
+      // slides off the layer's edge stays on the shape)
       if (this.sand.inside(x, z, 0.1)) {
         if (P.water) this.sand.addWater(x, z, 0.2, amt);
         else {
@@ -469,10 +497,6 @@ export class MixerTruck extends TruckBase {
       }
       J.got.set(c, got + amt);
       if (got + amt >= J.per - 1e-6) { J.done.add(c); A.doneCells([c]); s.i++; if (!P.water) markFresh(cx, cz); }   // no-drive till it sets
-      // the hose sweeps over the cell, the boom after it
-      const e = Math.min(1, dt * 9);
-      H.x += (x - H.x) * e; H.z += (z - H.z) * e;
-      this.easeBoom(this.poseFor(H.x, H.z, this._pose), Math.min(1, dt * 12));
       this.drumSpeed = P.water ? 1.2 : -2.5;
       this.pourFx(P, dt, x, z);
       return 0.8;
