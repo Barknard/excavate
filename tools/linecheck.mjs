@@ -116,7 +116,7 @@ if (argv[0] === '--one') {
         ep.tries = Math.max(ep.tries, T.helpTries || 0);
         if (ep.t0 < 0 && ((T.helpTries || 0) > 0 || d > 0.04)) { ep.t0 = t; ep.dir = 0; ep.flips = 0; }
         if (atE) { cycles.push({ time: +(t - Math.max(0, ep.t0)).toFixed(2), flips: ep.flips, tries: Math.max(0, ep.tries - 1), reach: F && F.inReach ? !!F.inReach(E, T) : null }); s.at = true; s.ep = null; }
-      } else if (s.at && !atE) { s.at = false; if (load < T.fillAt() - 0.5) s.ep = { t0: -1, flips: 0, dir: 0, tries: 0 }; }
+      } else if (s.at && !atE) { s.at = false; if (load < T.fillAt() - 0.5 && !(F && F.roleOf && F.roleOf(T) === 'haul')) s.ep = { t0: -1, flips: 0, dir: 0, tries: 0 }; }   // (left part full to tip: not a new pull-in)
       if (!s.ep && !s.at && s.lastLoad > 0.5 && load <= 0.5) { s.ep = { t0: -1, flips: 0, dir: 0, tries: 0 }; R.loads++; }
       s.lastLoad = load;
     }

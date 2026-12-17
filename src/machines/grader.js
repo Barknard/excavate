@@ -94,6 +94,10 @@ export class MotorGrader extends Machine {
     return root;
   }
 
+  // row 104: what its tool reaches and holds, for the router and job planner (machines/profile.js)
+  workProfile() {
+    return { bladeWidth: GR_HW * 2, bladeAhead: GR_Z, cutDepth: GR_CUT };
+  }
   rig() {
     this.blade = this.part('blade');
     this.wFL = this.part('wFL'); this.wFR = this.part('wFR');
