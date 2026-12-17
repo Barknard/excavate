@@ -30,6 +30,7 @@ import { machineCursorId } from './cursors.js';
 import { POUR_JOBS, POUR_SLOT, POUR_LABEL, POUR_TIP, POUR_COLORS, POUR_PICS } from './pourpick.js';
 import { setDrop, sandSpots, unloadSpotOf, assist, unassist, autoTeam, partnersFor, SUITS } from './teamup.js';   // Drop spot: the team's unload flag; Team: the wizard's pairings (teamup.js)
 import { TRAY } from './tbicons.js';
+import { easeStroke } from './approach.js';
 
 // the jobs each kind of machine shows, its natural job first (that one is lit until another is picked)
 const JOBS = {
@@ -91,6 +92,7 @@ export function areaJob(m, job, reg, ctx) {
     return ok;
   }
   if (!jobs.length || !jobs.includes(job) || job === jobs[0] || job === 'load' || m.setPour) {
+    easeStroke(m, reg, ctx.fleet || m.fleet);   // (row 94) begin on the side across the brush's way that is easier to get to
     if (!m.workArea(reg)) return false;
     if (P && m.area !== reg) P.forget(reg);   // joined an area it is already working: that one shows it
     return true;

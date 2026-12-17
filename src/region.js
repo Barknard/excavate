@@ -25,7 +25,9 @@
 //   stroke                        how the brush went (paint.js fills it in), or null: { x, z } where the stroke began,
 //                                 base (the ground height there as the stroke began: the level a grading machine works
 //                                 to), dx, dz (a unit vector, the way the brush went: the way the machine works).
-//                                 Merging a newer stroke in makes it the one that sets the passes.
+//                                 Merging a newer stroke in makes it the one that sets the passes. near (+1 or -1,
+//                                 approach.js): the side across the brush's way the work begins on (x, z then sit at
+//                                 that edge, and x0, z0 keep where the brush began).
 // strokeOf(reg) the stroke of a region with a usable direction (the long axis when the brush barely moved), or null.
 // alongStroke(items, st)        sorts work items (spots or passes) to start at the stroke's start and go its way.
 export const CELL = 0.5;
@@ -393,11 +395,16 @@ export function strokeOf(reg) {
 export function alongStroke(items, st, row = 1.2) {
   if (!st || !items.length) return items;
   const ux = st.dx, uz = st.dz, vx = -uz, vz = ux;
+  // (row 94) with a side to begin on (approach.js st.near), rows of spots are bands `row` deep from the first spot
+  // along, and the first band begins on that side, the next back the other way
+  let a0 = Infinity;
+  if (st.near) for (const it of items) if (!it.to) a0 = Math.min(a0, (it.x - st.x) * ux + (it.z - st.z) * uz);
   const key = (it) => {
     const a = (it.x - st.x) * ux + (it.z - st.z) * uz;
     let b = (it.x - st.x) * vx + (it.z - st.z) * vz;
+    if (st.near) b *= -st.near;
     if (it.to) { b = ((it.x + it.to.x) / 2 - st.x) * vx + ((it.z + it.to.z) / 2 - st.z) * vz; return Math.round(Math.abs(b) * 4) * 1e4 + (b < 0 ? 5e3 : 0) + a; }
-    const r = Math.round(a / row);
+    const r = st.near ? Math.floor((a - a0) / row + 0.25) : Math.round(a / row);
     return r * 1e4 + ((r & 1) ? -b : b);
   };
   const ks = new Map(items.map((it) => [it, key(it)]));

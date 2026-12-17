@@ -408,6 +408,15 @@ if (!FAST && !failed && !process.env.NOGAP && fs.existsSync(path.join(GAME, 'too
   if (r.status === 0) ok('gap', lines.join('; '));
   else fail('gap', (out.split('\n').filter((l) => l.startsWith('FAIL') || / all \(/.test(l)).join('; ') || 'the gap check did not run:\n' + String(r.stderr || out).slice(-2000)));
 }
+// 17 approach: a machine sent to a painted strip starts on the side of it nearest the machine, not the far side, and
+// every one starts (Lane C's meter, row 94, tools/approachcheck.mjs, fixed dice; before row 94: far side 10 of 23)
+if (!FAST && !failed && !process.env.NOAPPROACH && fs.existsSync(path.join(GAME, 'tools/approachcheck.mjs'))) {
+  const r = spawnSync(process.execPath, [path.join(GAME, 'tools/approachcheck.mjs'), '--max-far', '0.15', '--max-first', '11'], { cwd: GAME, encoding: 'utf8', timeout: 6 * 60 * 1000 });
+  const out = String(r.stdout || '');
+  const line = out.split('\n').find((l) => l.startsWith('all: ')) || '';
+  if (r.status === 0) ok('approach', line.replace(/^all: /, ''));
+  else fail('approach', (out.split('\n').filter((l) => l.startsWith('FAIL') || l.startsWith('all: ')).join('; ') || 'the approach check did not run:\n' + String(r.stderr || out).slice(-2000)));
+}
 fs.rmSync(RUN, { recursive: true, force: true });
 console.log(failed ? `\n${failed} stage(s) failed: do not push` : '\nall checks passed');
 process.exit(failed ? 1 : 0);
