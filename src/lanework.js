@@ -93,3 +93,16 @@ export function sweepLanes(items, st) {
   items.forEach((it, i) => { it.seq = i; });
   return items;
 }
+
+// Passes worked back and forth (row 49: a water truck, as on site): in the order given, each pass starts at the end
+// nearer where the one before it finished, so the machine sprays up one lane and back down the next, looping round at
+// the ends, rather than driving all the way back to the same end for every pass. items: passes with .to, in place.
+export function snakeLanes(items) {
+  for (let i = 1; i < items.length; i++) {
+    const a = items[i - 1].to, it = items[i];
+    if (Math.hypot(it.to.x - a.x, it.to.z - a.z) < Math.hypot(it.x - a.x, it.z - a.z)) {
+      const { x, z } = it; it.x = it.to.x; it.z = it.to.z; it.to = { ...it.to, x, z };
+    }
+  }
+  return items;
+}
