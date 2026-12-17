@@ -1,6 +1,7 @@
 // The excavator: a detailed cartoon model, rigged boom, stick and bucket, and the little machine brain
 // that wakes up, drives, digs one scoop at a time, dumps beside itself and goes back to sleep.
 import * as THREE from 'three';
+import { strainPuff } from './machines/strain.js';
 import { VehicleLights, lampAt } from './lights.js';
 import { tailMarkers } from './machines/kit.js';
 import { LoadHeap, shellFloor, stepBucket } from './loadheap.js';
@@ -978,7 +979,8 @@ export class Excavator {
     this.root.updateMatrixWorld(true);
     this.applyPose();
     this.keepBucketAbove(!(this.state === 'digging' && (this.phase === 1 || this.phase === 2)));
-    this.audio.setHydraulics(running ? Math.min(1, (this.jointSpeed || 0) / dt / 2.2) : 0, running ? this.strain : 0);
+    const chuffed = this.audio.setHydraulics(running ? Math.min(1, (this.jointSpeed || 0) / dt / 2.2) : 0, running ? this.strain : 0);
+    strainPuff(this, running && this.state !== 'waking' ? Math.min(1, (this.strain || 0) * 1.6) : 0, !!chuffed, dt);   // row 101: digging hard, a puff with the sound's chuff (strain.js)
 
     // idle shiver of a running diesel, and the big shake on start-up (dies away if the start-up was cut short, or an
     // asleep excavator would count as busy for ever and keep the picture redrawing)

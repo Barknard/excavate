@@ -7,6 +7,7 @@ import { Ride, Heft, rut, wade } from '../ride.js';
 import { gridOf, solidsOf } from '../hull.js';
 import { Region, strokeOf, alongStroke } from '../region.js';
 import { DIGGERS, recruit, letGo, freshPart } from '../team.js';
+import { strainStep } from './strain.js';
 import { HEFT, MAX_TAPS, NAP_AFTER, SLEEP_AFTER, ZERO_END, _fg, clamp, clipLine, gatherContacts, gridInside, polyInfo, template, wrapAngle } from './kit.js';
 // row 67: the body's own grid for its underside (ride.js setUnder), one per kind. Made here and not through hullsOf, which
 // would fix the machine's hull before its model is finished (a log truck's crane then clashed with its own deck)
@@ -1192,6 +1193,7 @@ export class Machine {
       this.voice.setMove(running ? moving : 0);
       this.voice.beepReverse(running && this.reversing && Math.abs(this.v) > 0);
     }
+    strainStep(this, dt, load, running);   // row 101: working hard, the engine lugs and puffs (strain.js)
     if (!running) this.work = 0;
 
     this.animate(dt, time);
