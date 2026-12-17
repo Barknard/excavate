@@ -107,6 +107,9 @@ const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const wrapA = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 const asleep = (m) => m.state === 'asleep' || m.state === 'sleeping';
 const CREEP_IN = 3.3, CREEP_OUT = 4.1;   // creepToReach: where a truck's bed sits well in a digger's dump reach
+const BH_CREEP_OUT = 2.95;   // creepToReach for a backhoe: a bed's middle nearer its hoe's pivot than this (it tips each
+                            // bucketful over its own spot on the bed and only up to 3.5 m out: a bed's middle at 3.2 m, which
+                            // truckbase bedNear calls near, had the hoe hold its bucket for good)
 const GO_NEAR = 1.5, GO_TRIES = 4, GO_WAIT = 2;   // goTick: near enough, retries, seconds between them
 const tracked = (m) => m.kind === 'excavator' || !!(m.spec && (m.spec.steer === 'track'));
 
@@ -698,6 +701,14 @@ export class Foreman {
         t.steps = [{ k: 'drive', x: q.x + ax / al * 4, z: q.z + az / al * 4, rev: ahead, tol: 0.8, maxT: 8 }];
         return true;
       }
+      // a backhoe stepping on along its trench (a short straight drive of its own) past a truck it has been loading beside:
+      // the truck stays where it is, out of its way, and creeps along after it once it stops (creepToReach). (Its way was
+      // taken as the line to its bite, which for a backhoe lies behind it, so the truck beside it was always "in the way"
+      // and drove off round to the line and back, 25 m, while the hoe held a full bucket: V2's row 49 move check)
+      if (D.state === 'driving' && D.kind === 'backhoe' && t.atHelperWas === D && !(t.steps && t.steps.length) && this.clearOfStep(D, t)) {
+        t.atHelper = null; t.idle = 0; this.stats.stepWaits = (this.stats.stepWaits || 0) + 1;
+        return true;
+      }
       if (D.state === 'driving' && D.target && !(t.steps[0] && (t.steps[0].rear || t.steps[0].stage === false))) {
         // the digger moving on to its next stand (row 91): a truck half full or more goes and tips now rather than
         // wait for it, and no truck waits where the digger has to pass
@@ -766,6 +777,26 @@ export class Foreman {
     dx = ex - p.x; dz = ez - p.z;
     const L2 = dx * dx + dz * dz, u = L2 > 1e-6 ? clamp(((x - p.x) * dx + (z - p.z) * dz) / L2, 0, 1) : 0;
     return Math.hypot(x - (p.x + dx * u), z - (p.z + dz * u));
+  }
+  // digger D on a short straight drive (its own drive step, under 5 m): its body stays clear of truck t the whole way
+  // (its box taken as a row of circles along its length, at poses every half metre along the drive)
+  clearOfStep(D, t) {
+    const s0 = D.steps && D.steps[0];
+    if (!s0 || s0.k !== 'drive' || !Number.isFinite(s0.x) || !D.spec || !D.spec.halfSize || !t.spec || !t.spec.halfSize || typeof t.intoDisc !== 'function') return false;
+    const p = D.root.position, gx = s0.x - p.x, gz = s0.z - p.z, L = Math.hypot(gx, gz);
+    if (L > 5) return false;
+    const h = D.heading || 0, fx = Math.sin(h), fz = Math.cos(h), hs = D.spec.halfSize, oz = (D.spec.boxOffset && D.spec.boxOffset.z) || 0;
+    // (measured against how far in it is where the digger stands now: a truck loading close beside it is not made to move
+    // off by a step that brings the two no closer)
+    const q = t.root.position, th = t.heading || 0, R = hs.x + 0.35;
+    let at0 = 0;
+    for (let u = 0; u <= 1.0001; u += L > 0.5 ? 0.5 / L : 1) {
+      const cx = p.x + gx * u, cz = p.z + gz * u;
+      let into = 0;
+      for (let a = -hs.z; a <= hs.z + 1e-6; a += Math.max(0.4, hs.z / 3)) into = Math.max(into, t.intoDisc(cx + fx * (a + oz), cz + fz * (a + oz), R, q.x, q.z, th));
+      if (!u) at0 = into; else if (into > at0 + 0.05) return false;
+    }
+    return true;
   }
   // ... and how far off that way a truck keeps: the two machines' circles and a little room (their profiles, row 104)
   passR(D, t) {
@@ -895,22 +926,34 @@ export class Foreman {
   // from the swing: nearer, a side-on bed is inside the circle the house sweeps and the bucket stops short of it), or null
   // when it is there already or no clear creep of up to 1.6 m does better
   creepToReach(d, t) {
-    if (typeof d.toLowerPolar !== 'function' || typeof t.bedWorld !== 'function') return null;
-    const b = t.bedWorld(), r0 = d.toLowerPolar(b).r, MID = (CREEP_IN + CREEP_OUT) / 2;
-    if (r0 > CREEP_IN && r0 < CREEP_OUT) return null;
+    if (typeof t.bedWorld !== 'function') return null;
+    // how far the bed is from where the digger's arm swings from, and the band a bed sits well in: an excavator's dump
+    // reach (CREEP_IN to CREEP_OUT); a backhoe's hoe swings from a pivot behind its cab and tips no further than 3.4 m
+    // from it (truckbase bedNear), so a bed abreast of the pivot, about 3 m out, is best (V2's row 49 move check: after
+    // each 2 m step along a trench its truck drove a 25 m loop to pull in again while the hoe held a full bucket 24 to 44 s;
+    // now it creeps the 2 m along with it)
+    let rOf, IN, OUT, MID, MAX = 1.6, GAIN = 0.4;
+    if (typeof d.toLowerPolar === 'function') { rOf = (b) => d.toLowerPolar(b).r; IN = CREEP_IN; OUT = CREEP_OUT; MID = (IN + OUT) / 2; }
+    else if (d.kind === 'backhoe') {
+      const e = d.root.position, px = e.x - Math.sin(d.heading || 0) * 1.62, pz = e.z - Math.cos(d.heading || 0) * 1.62;
+      rOf = (b) => Math.hypot(b.x - px, b.z - pz); IN = 1.4; OUT = BH_CREEP_OUT; MID = 2.4; MAX = 3.0; GAIN = 0.15;
+    } else return null;
+    const b = t.bedWorld(), r0 = rOf(b);
+    if (r0 > IN && r0 < OUT) return null;
     const h = t.heading || 0, fx = Math.sin(h), fz = Math.cos(h), q = t.root.position;
-    let best = null, be = Math.abs(r0 - MID) - 0.4;
-    for (let k = -8; k <= 8; k++) {
+    let best = null, be = Math.abs(r0 - MID) - GAIN;
+    for (let k = -Math.round(MAX / 0.2); k <= Math.round(MAX / 0.2); k++) {
       const s = k * 0.2;
       if (!k) continue;
       b.x += fx * s; b.z += fz * s;
-      const r = d.toLowerPolar(b).r;
+      const r = rOf(b);
       b.x -= fx * s; b.z -= fz * s;
       const e = Math.abs(r - MID) + Math.abs(s) * 0.1;
-      if (r > CREEP_IN && r < CREEP_OUT && e < be && !t.collides(q.x + fx * s, q.z + fz * s, h)) { be = e; best = s; }
+      // (a backhoe's truck standing further out than its reach along the whole creep: the creep that brings it nearest)
+      if (r > IN && (r < OUT || d.kind === 'backhoe') && e < be && !t.collides(q.x + fx * s, q.z + fz * s, h)) { be = e; best = s; }
     }
     if (best === null) return null;
-    return { k: 'drive', x: q.x + fx * best, z: q.z + fz * best, rev: best < 0, tol: 0.15, maxT: 6, creep: true };
+    return { k: 'drive', x: q.x + fx * best, z: q.z + fz * best, rev: best < 0, tol: 0.15, maxT: 4 + Math.abs(best) * 2, creep: true };
   }
   inReach(d, t) {
     // the digger's own word where it has one (excavator reachOf: the bed in its dump reach, clear of the circle its house
@@ -943,6 +986,10 @@ export class Foreman {
       if (overlapAt(t, q.x, q.z, h, 0.25) <= 0.05) return true;
       const o = hit.who;
       if (o && !o.prop && o.kind === 'dumptruck' && o !== t && o.v && Math.abs(o.v) > 1e-4) return true;   // a truck only passing
+      // (or a full one of the same crew about to pull out to tip: a backhoe's next truck was sent round to the far side of
+      // the trench, a 55 s drive, because the full one had not yet pulled away from the spot)
+      const K = o && !o.prop && o !== t ? this.crewOf(o) : null;
+      if (K && K === this.crewOf(t) && ((typeof o.hauling === 'function' && o.hauling()) || this.role(K, o) === 'haul')) return true;
     }
     return false;
   }
