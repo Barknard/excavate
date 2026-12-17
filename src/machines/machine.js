@@ -1184,7 +1184,8 @@ export class Machine {
     this.dt = dt;
     this.t += dt;
     let load = 0;
-    switch (this.state) {
+    if (this.hand && this.hand.drives(this)) load = this.hand.step(this, dt);   // driven by hand with the arrow keys (handdrive.js, row 107): its own job waits
+    else switch (this.state) {
       case 'asleep':
         break;
       case 'waking':
