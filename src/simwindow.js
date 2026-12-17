@@ -15,7 +15,7 @@ import { CHUNK, FINE, NCX, NCZ, MAP_X0, MAP_Z0 } from './chunks.js';
 
 const SLOTS = 4;            // chunks across the window
 const SLIDE = 18;           // how far (world units) the focus may stray from the window's middle before it slides
-const CELL_ARRAYS = ['h', 'm', 'w', 'mat', 'under', 'top', 'fresh', 'freshMat', 'pack', 'sed', 'sedMat', 'rock', 'shore', 'rough', 'grit'];
+const CELL_ARRAYS = ['h', 'm', 'w', 'mat', 'under', 'top', 'fresh', 'freshMat', 'pack', 'sed', 'sedMat', 'rock', 'shore', 'rough', 'grit', 'ice', 'iceB'];
 // Row 59 (Eddie: "every time i right click hold and drag, the water seems to recreate itself"). Dragging the view
 // slides the window, and each slide used to put all the water to sleep and rebuild its state from the depths alone:
 // every cell's flow was wiped to zero (and the river's drawn current was put back one chunk out of place until the
@@ -184,6 +184,7 @@ export class SimWindow {
     for (const name of WATER_BLOCKS) shiftArray(s[name], ax, d, nb, BS);
     shiftArray(this.touched, ax, d, SLOTS, 1); shiftArray(this.sig, ax, d, SLOTS, 1);
     if (ax === 'x') this.cx0 += d; else this.cz0 += d;
+    if (s.ice) { s.iceStale = true; s.iceVer++; }   // (row 95: the ice's cells moved; sim.js iceCells finds them again)
     this.place();
     // the new chunks come in
     let wet = false;
@@ -198,6 +199,7 @@ export class SimWindow {
         if (s.rock) s.rock.set(st.rock.subarray(a, a + S), b);
         s.shore.set(st.shore.subarray(a, a + S), b);
         s.freshMat.fill(0, b, b + S); s.sed.fill(0, b, b + S); s.sedMat.fill(0, b, b + S);
+        if (s.ice) s.ice.fill(NaN, b, b + S);   // (row 95: a chunk's ice is not kept once it leaves the window)
         for (const name of FLOW_ARRAYS) s[name].fill(0, b, b + S);   // new water starts still
       }
       for (let bj = sz * BS; bj < sz * BS + BS; bj++) for (const name of WATER_BLOCKS) s[name].fill(0, bj * nb + sx * BS, bj * nb + sx * BS + BS);
