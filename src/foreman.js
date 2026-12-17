@@ -327,6 +327,10 @@ export class Foreman {
       // a load landing (the bed tipped): one more for the spread afterwards
       if (t.tilt > 0.3 && !t._fmTip) { t._fmTip = true; C.loads++; }
       else if (t.tilt < 0.05) t._fmTip = false;
+      // a truck sent to the lead-in point (row 86) that got its last scoop meanwhile goes straight off to tip, not to
+      // the lead-in point first (that detour left the digger holding a full bucket with no truck coming)
+      const s0 = t.steps && t.steps[0];
+      if (s0 && s0.stage && this.role(C, t) === 'haul') { t.steps.length = 0; t.drive = null; t.v = 0; t.state = 'ready'; t.helpT = 0; }
     }
     if (!busy) {
       // the digging is over: the trucks take their last loads away by themselves (team.js); then the spoil is spread
