@@ -73,7 +73,7 @@ const PROPS = { boulder: [[0, 0.72]], boulder2: [[0, 0.66]], log: [[-0.36, 0.3],
 // width hx; corners rounded by r), fitted to the models from above (row 66: the circles above leave a truck's corners
 // 0.3 outside, so two trucks met corner into corner). Bodies touch bodies and props by these boxes; the circles stay
 // for the route planners (nav, travel), the grains and the trees (fell.js), and a machine without a box.
-const INSET = new Set(['pickup', 'loader', 'backhoe', 'skidsteer', 'grader', 'dumptruck', 'flatbed', 'mixer', 'watertruck', 'roller', 'logtruck', 'feller']);   // (see body())
+const INSET = new Set(['pickup', 'backhoe', 'skidsteer', 'grader', 'dumptruck', 'flatbed', 'mixer', 'watertruck', 'roller', 'logtruck', 'feller']);   // (see body())
 const BOX = {
   // (not the excavator: it keeps its two body circles, see TURN)
   pickup: [[-0.04, 1.96, 0, 0.95, 0.05]],
@@ -129,10 +129,11 @@ function body(m) {
     if (hz + r < CR * 1.5 || hx + r < CR * 1.5) continue;
     // each circle passes through the box's corner, so the planner never sees less than the move rule (it stands a
     // little out of the box's sides near the corner, which only keeps a route a touch further off). Every machine
-    // but the bulldozer, snowplow, rock breaker and crane (INSET) has its circles inside its box instead, touching its two
+    // but the bulldozer, snowplow, rock breaker, crane and wheel loader (INSET) has its circles inside its box instead, touching its two
     // sides at the corner (short of the very corner by under 0.15, less than the 0.18 the planner keeps clear of every
     // circle): standing 0.1 out past a parked truck's sides, they made a backhoe zigzag its trench past the truck's front
-    // corner (row 66). The bulldozer's grading pass needs its corners through the box corners, so those four keep them
+    // corner (row 66). The bulldozer's grading pass needs its corners through the box corners, and the wheel loader's crossing
+    // of mud and soupy sand slows the wrong way with them inset (grip check), so those five keep them
     const cin = INSET.has(m.kind) ? CR : CR * Math.SQRT1_2;
     const ez = hz + r - cin, ex = hx + r - cin;
     for (const sz of [1, -1]) for (const sx of [1, -1]) m._body.push([zc + sz * ez, CR, xc + sx * ex]);
