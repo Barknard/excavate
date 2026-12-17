@@ -27,6 +27,8 @@ function underGrid(m) {
 // ======================================================================================================================
 export const _v = new THREE.Vector3(), _w = new THREE.Vector3();
 export let LIM = 30;
+// a work pass stopped by something this long in all, getting no nearer its end, is over (s)
+const WORK_STALL = 4;
 // row 87: room kept between a machine driving past and the circle an excavator's house sweeps
 const HOUSE_CLEAR = 0.4;
 // row 97: the most stabilizers or outriggers tip a machine back toward level (rad, about 13 degrees)
@@ -622,6 +624,14 @@ export class Machine {
         if (s.bestD === undefined || gd < s.bestD - 0.5) { s.bestD = gd; s.stall = 0; }
         else if ((s.stall = (s.stall || 0) + dt) > 25) s.done = true;
       }
+      if (s.work && !s.detour) {
+        // a work pass pressed against something that stays put (the crane, a parked machine), only jiggling there and
+        // never stopped long enough at a time to count as blocked: stopped by it for WORK_STALL s in all, no 0.3 m nearer
+        // its end meanwhile, and the pass is over (a bulldozer pressed on the crane's foot for the rest of the test)
+        const wd = Math.hypot(this.root.position.x - s.x, this.root.position.z - s.z);
+        if (s.wBest === undefined || wd < s.wBest - 0.3) { s.wBest = wd; s.wStall = 0; }
+        else if (this.blockT > 0 && (s.wStall = (s.wStall || 0) + dt) > WORK_STALL) s.done = true;
+      }
       const r = this.driveStep(dt, s);
       if (s.tool) load = Math.max(load, s.tool.call(this, dt, r, s) || 0.5);
       else load = r ? 0.6 : 0.35;
@@ -1189,9 +1199,10 @@ export class Machine {
         if (this.t > 0.3 && !this.puffed) { this.puffed = true; this.puff(8, 0.32); }
         this.lights = Math.min(1, Math.max(0, (this.t - 0.4) * 3));
         load = 0.3;
-        // row 92: woken by an order (or to make way) it pulls away at once, its start-up shake, puff and lamps finishing
-        // as it goes; woken with nothing to do it runs through the whole start-up
-        if (this.t > 1.9 || (this.t > WAKE_GO && (this.orders.length || (this.steps[0] && this.steps[0].aside)))) {
+        // row 92: woken by an order it pulls away at once, its start-up shake, puff and lamps finishing as it goes; woken
+        // with nothing to do, or to make way for another machine, it runs through the whole start-up (a truck that made
+        // way 1.5 s early dozed off where it still blocked the digger: p_exblock_truck)
+        if (this.t > 1.9 || (this.t > WAKE_GO && this.orders.length)) {
           this.state = 'ready'; this.idle = 0;
           if (this.steps[0] && this.steps[0].aside) { this.state = 'driving'; this.t = 0; }   // woken to make way
           else if (this.parkWanted) this.startPark();

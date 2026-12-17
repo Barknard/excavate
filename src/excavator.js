@@ -2,7 +2,7 @@
 // that wakes up, drives, digs one scoop at a time, dumps beside itself and goes back to sleep.
 import * as THREE from 'three';
 import { VehicleLights, lampAt } from './lights.js';
-import { tailMarkers, WAKE_GO } from './machines/kit.js';
+import { tailMarkers } from './machines/kit.js';
 import { profileOf } from './machines/profile.js';
 import { LoadHeap, shellFloor, stepBucket } from './loadheap.js';
 import { Ride, Heft, wade, trackSag, sagAt, SAG_N } from './ride.js';
@@ -40,6 +40,9 @@ const UPPER_Y = 0.68;
 // long way round or over a machine (rad/s); the arm curled in and up while it waits for a truck (reaches 1.9 m, inside
 // the house's swing)
 const SWING_HANG = 0.95, SWING_RATE = 2.4;
+// row 92: how long after a tap wakes it with an order it starts to move (its start-up finishing on the way; the long
+// arm needs a little longer than the other machines' 0.35 s, kit.js WAKE_GO)
+const EX_WAKE_GO = 0.6;
 const HOLD_TUCK = { r: 1.6, y: 2.4, th: -2.9 };
 const TRACK_X = 0.95, TRACK_R = 0.3, TRACK_A = 1.28;
 const CAPACITY = 46; // bucket volume in sand-cell units (a big, satisfying scoop)
@@ -932,8 +935,9 @@ export class Excavator {
         this.shake = Math.max(0, 1 - this.t / 1.1) * (this.t > 0.15 ? 1 : 0);
         if (this.t > 0.3 && !this.puffed) { this.puffed = true; this.puff(10, 0.35); }
         this.lights = Math.min(1, Math.max(0, (this.t - 0.4) * 3));
-        // row 92: woken by an order (or to make way) it pulls away at once; the arm comes up to carry as it drives
-        if (this.t > 1.9 || (this.t > WAKE_GO && (this.orders.length || this.queued || this.asideGoal))) {
+        // row 92: woken by an order it pulls away at once; the arm comes up to carry as it drives (to make way for
+        // another machine it runs through the whole start-up, as the other machines do)
+        if (this.t > 1.9 || (this.t > EX_WAKE_GO && (this.orders.length || this.queued))) {
           this.puffed = false; this.state = 'ready'; this.idle = 0;
           if (this.asideGoal) { this.drive = this.asideGoal; this.asideGoal = null; this.state = 'driving'; this.t = 0; }   // woken to make way
           else if (this.parkWanted) this.startPark();
