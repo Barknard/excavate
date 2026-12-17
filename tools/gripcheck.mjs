@@ -1,6 +1,8 @@
 // Excavate's wet ground grip check (Lane U, row 71): machines feel mud and soupy sand. A wheel loader and a bulldozer
-// each drive the same straight lane four times, twice over dry dirt and twice over it soaked to mud (then soupy sand),
-// alternating direction so a slope counts both ways, and the time to cross the lane's middle is compared.
+// each drive the same straight lane three times over dry dirt, three times over it soaked to mud and three times over it
+// soaked to soupy sand, and the median time to cross the lane's middle is compared. The lane is held flat and wide, and
+// each run starts lined up and at rest just before it, so only the ground differs between runs (the dice used to pick
+// the lane, its slope and how the machine turned round at each end, and that decided the check).
 //   node tools/gripcheck.mjs [--json]
 // Checks: the loader is clearly slower in mud and in soupy sand than on dry dirt, its wheels spin in mud, the bulldozer
 // slows far less than the loader (tracks hold), slick clay stalls a wheel loader on a slope a dry one climbs (ride.js
@@ -44,15 +46,18 @@ const out = { nan: [], runs: [] };
 const S = X.sand;
 const R = await import(pathToFileURL(path.join(RUN, 'src/ride.js')).href);
 const MAT = await import(pathToFileURL(path.join(RUN, 'src/materials.js')).href);
-const L = 12, W = 3.5, MID0 = 3, MID1 = 9;
+const L = 12, W = 4.5, MID0 = 3, MID1 = 9, RUNS = 3;
 // the flattest open straight lane of length L near machine M, away from water and other machines
 const laneFor = (M) => {
-  const lim = S.size / 2 - 3, P = M.root.position;
+  const lim = (S.bound ?? S.size / 2) - 2.5, P = M.root.position;
   let best = null;
   for (let a = 0; a < 16; a++) for (const d of [3, 6, 9]) {
     const h = a * Math.PI / 8, fx = Math.sin(h), fz = Math.cos(h);
     const x0 = P.x + Math.sin(h + 1.6) * d, z0 = P.z + Math.cos(h + 1.6) * d, x1 = x0 + fx * L, z1 = z0 + fz * L;
-    if ([x0, x1].some((v) => Math.abs(v) > lim) || [z0, z1].some((v) => Math.abs(v) > lim)) continue;
+    // the whole strip, its run-up and its width, well inside the sandbox's edge (machines keep 2 m off it)
+    let out = false;
+    for (const u of [-3, L + 3]) for (const s of [-W, W]) if (Math.abs(x0 + fx * u + fz * s) > lim || Math.abs(z0 + fz * u - fx * s) > lim) out = true;
+    if (out) continue;
     let bad = 0, g0 = Infinity, g1 = -Infinity;
     for (let u = -2; u <= L + 2; u += 0.5) for (let s = -W; s <= W; s += 0.5) {
       const x = x0 + fx * u + fz * s, z = z0 + fz * u - fx * s, g = S.heightAt(x, z);
@@ -60,6 +65,8 @@ const laneFor = (M) => {
       const k = S.cellAt(x, z); if (k < 0 || S.w[k] > 0.01) bad += 5;
       for (const o of X.fleet) if (o !== M && Math.hypot(o.root.position.x - x, o.root.position.z - z) < 4) bad += 5;
     }
+    // nothing fixed in the way (the crane's footing, scenery): the machine fits all along the lane, run-up included
+    for (let u = -2; u <= L; u += 1) if (M.collides(x0 + fx * u, z0 + fz * u, h)) bad += 50;
     const sc = bad + (g1 - g0) * 4;
     if (!best || sc < best.sc) best = { sc, x0, z0, x1, z1, fx, fz, rise: g1 - g0 };
   }
@@ -69,13 +76,21 @@ const laneFor = (M) => {
     const k = S.cellAt(best.x0 + best.fx * u + best.fz * s, best.z0 + best.fz * u - best.fx * s); if (k >= 0) cells.add(k);
   }
   best.cells = [...cells];
+  // held flat at its middle height, so a slope can't favour one run over another
+  const hs = best.cells.map((k) => S.h[k]).sort((a, b) => a - b);
+  best.flat = hs[hs.length >> 1];
   return best;
 };
 // soak (or dry) the lane: g the ground kind, wet its moisture; kept so while the machine drives
-const setLane = (lane, g, wet) => { for (const k of lane.cells) { S.mat[k] = g; S.m[k] = wet; S.w[k] = 0; } };
+const setLane = (lane, g, wet) => { for (const k of lane.cells) { S.mat[k] = g; S.m[k] = wet; S.w[k] = 0; S.h[k] = lane.flat; S.top[k] = 0; S.fresh[k] = 0; } };
 const drive = (M, lane, g, wet, fwd) => {
   const [ax, az, bx, bz] = fwd ? [lane.x0, lane.z0, lane.x1, lane.z1] : [lane.x1, lane.z1, lane.x0, lane.z0];
   setLane(lane, g, wet);
+  // lined up at rest 2 m before the lane's start, facing along it
+  if (M.stopNow) M.stopNow();
+  M.root.position.x = ax - (bx - ax) / L * 2; M.root.position.z = az - (bz - az) / L * 2;
+  M.heading = Math.atan2(bx - ax, bz - az); M.v = 0; M.turn = 0;
+  run(0.5); setLane(lane, g, wet);
   M.goTo({ x: bx, z: bz, straight: true });   // the same straight lane each time (no ground route round the mud)
   let tin = null, tout = null, tt = 0, slip = 0, ns = 0, off = 0, gsum = 0;
   for (; tt < 90; tt += 0.1) {
@@ -98,11 +113,10 @@ for (const kind of ['loader', 'bulldozer']) {
   X.select(M);
   if (M.stopNow) M.stopNow();   // nothing of its own on (a plain move each run, no job)
   const lane = laneFor(M);
-  // to the lane's start first, so every timed run starts lined up
-  setLane(lane, SOIL, 0); drive(M, lane, SOIL, 0, false);
   const r = { kind, rise: +lane.rise.toFixed(2) };
-  const legs = [['dry', SOIL, 0, true], ['mud', SOIL, 1, false], ['mud', SOIL, 1, true], ['dry', SOIL, 0, false],
-    ['soupy', SAND, 1, true], ['soupy', SAND, 1, false]];
+  // dry, mud and soupy sand in turn, RUNS times over, the direction alternating
+  const legs = [];
+  for (let i = 0; i < RUNS; i++) for (const [name, g, wet] of [['dry', SOIL, 0], ['mud', SOIL, 1], ['soupy', SAND, 1]]) legs.push([name, g, wet, (legs.length & 1) === 0]);
   for (const [name, g, wet, fwd] of legs) {
     const d = drive(M, lane, g, wet, fwd);
     (r[name] || (r[name] = [])).push(d);
@@ -110,7 +124,8 @@ for (const kind of ['loader', 'bulldozer']) {
   setLane(lane, SOIL, 0);
   for (const k of ['dry', 'mud', 'soupy']) {
     const ok = r[k].every((d) => d.cross !== null);
-    r[k + 'T'] = ok ? +(r[k].reduce((a, d) => a + d.cross, 0) / r[k].length).toFixed(2) : null;
+    const cs = r[k].map((d) => d.cross).sort((a, b) => a - b);
+    r[k + 'T'] = ok ? cs[cs.length >> 1] : null;   // the median run
     r[k + 'Slip'] = +(r[k].reduce((a, d) => a + d.slip, 0) / r[k].length).toFixed(2);
   }
   r.unstuck = X.fleet.foreman.stats.unstuck.filter((u) => u.m === (M.label || M.kind));

@@ -4,6 +4,8 @@
 // - painted work areas (paint.js): the patch a finger is spraying, and each machine's area until it is worked
 // - (older) an outline and a faint fill around an outlined area
 // - a dotted link between two machines for a moment when one calls the other to help
+// - (row 92) a "going there" target, a ring with a dot, on the spot each machine was tapped to drive to, from the
+//   moment of the tap until it gets there: the tap is answered at once, even while the machine wakes or tucks its arm
 // Everything hugs the sand surface and follows it as the sand moves.
 import * as THREE from 'three';
 import { PaintLayer } from './paint.js';
@@ -11,6 +13,7 @@ import { tickAreas } from './team.js';
 
 const ORANGE = 0xff7a1a;
 const MAX_X = 24;
+const MAX_GO = 24;
 const LIFT = 0.035;
 
 export class Marker {
@@ -28,6 +31,12 @@ export class Marker {
     this.os = new THREE.InstancedMesh(new THREE.RingGeometry(0.2, 0.31, 24).rotateX(-Math.PI / 2), this.xMat, MAX_X);
     this.os.count = 0; this.os.frustumCulled = false;
     this.group.add(this.os);
+    // (row 92) move targets: a ring and a dot, so they read apart from the drop rings
+    this.goMat = new THREE.MeshBasicMaterial({ color: ORANGE, transparent: true, opacity: 0.85, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -8 });
+    this.gos = new THREE.InstancedMesh(new THREE.RingGeometry(0.36, 0.45, 28).rotateX(-Math.PI / 2), this.goMat, MAX_GO);
+    this.godots = new THREE.InstancedMesh(new THREE.CircleGeometry(0.09, 12).rotateX(-Math.PI / 2), this.goMat, MAX_GO);
+    for (const g of [this.gos, this.godots]) { g.count = 0; g.frustumCulled = false; g.visible = false; this.group.add(g); }
+    this.goKey = []; this.goList = [];
     // the outline ribbon and the fill
     this.lineMat = new THREE.MeshBasicMaterial({ color: ORANGE, transparent: true, opacity: 0.95, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -8 });
     this.fillMat = new THREE.MeshBasicMaterial({ color: ORANGE, transparent: true, opacity: 0.16, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -6 });
@@ -120,10 +129,39 @@ export class Marker {
     this.lastFrame = this.sand.frame;
   }
 
+  // ---------- (row 92) the spot each machine was tapped to drive to ----------
+  // shown from the tap until it arrives; only redrawn when a spot comes, goes or the sand under it moves
+  goTargets(fleet) {
+    const list = this.goList, key = this.goKey;
+    list.length = 0;
+    for (const m of fleet) {
+      if (list.length >= MAX_GO) break;
+      const g = goSpot(m);
+      if (g) list.push(g);
+    }
+    let same = key.length === list.length * 2;
+    for (let i = 0; i < list.length; i++) {
+      const kx = Math.round(list[i].x * 100), kz = Math.round(list[i].z * 100);
+      if (same && (key[i * 2] !== kx || key[i * 2 + 1] !== kz)) same = false;
+      key[i * 2] = kx; key[i * 2 + 1] = kz;
+    }
+    key.length = list.length * 2;
+    const sandMoved = list.length > 0 && this.sand.frame - (this.goFrame || 0) > 20 && this.sand.busy();
+    if (same && !sandMoved) return false;
+    this.goFrame = this.sand.frame;
+    for (let i = 0; i < list.length; i++) {
+      const o = list[i];
+      this.m.compose(_p.set(o.x, this.ground(o.x, o.z), o.z), this.q.identity(), ONE);
+      this.gos.setMatrixAt(i, this.m); this.godots.setMatrixAt(i, this.m);
+    }
+    for (const g of [this.gos, this.godots]) { g.count = list.length; g.visible = list.length > 0; g.instanceMatrix.needsUpdate = true; }
+    return true;
+  }
+
   // ---------- X marks for waiting orders ----------
   update(excavator, fleet) {
     let changed = false;
-    if (fleet) { tickAreas(fleet); if (this.paint.update(fleet)) changed = true; }
+    if (fleet) { tickAreas(fleet); if (this.paint.update(fleet)) changed = true; if (this.goTargets(fleet)) changed = true; }
     // a helper's own scoops (for a friend) get no X: only the child's taps do
     // (perf pass 1: gathered into a kept list and compared as numbers, so a frame where nothing changed makes no
     // garbage: no filtered arrays, no strings)
@@ -170,6 +208,18 @@ export class Marker {
 
 const UP = new THREE.Vector3(0, 1, 0), ONE = new THREE.Vector3(1, 1, 1), _p = new THREE.Vector3();
 const at = (o) => (o.fill && o.dumpAt) || o;
+// (row 92) where a machine was tapped to drive to: the move under way, else one waiting (a machine still waking, or
+// finishing a scoop first). Null when it has none.
+function goSpot(m) {
+  if (!m || m.parked) return null;
+  const t = m.target;
+  if (t && t.go) return t;
+  if (m.drive && m.drive.go) return m.drive;   // the digger drives a move as a plain drive
+  if (m.queued && m.queued.go) return m.queued;
+  const os = m.orders;
+  if (os) for (let i = 0; i < os.length; i++) if (os[i].go) return os[i];
+  return null;
+}
 
 function polyArea(p) { let a = 0; for (let i = 0, j = p.length - 1; i < p.length; j = i++) a += (p[j].x + p[i].x) * (p[j].z - p[i].z); return a / 2; }
 function centroid(p) { let x = 0, z = 0; for (const q of p) { x += q.x; z += q.z; } return { x: x / p.length, z: z / p.length }; }
