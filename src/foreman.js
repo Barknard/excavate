@@ -297,9 +297,15 @@ export class Foreman {
         else if (g.water > mv.maxWade) cause = 'water';
         else if (G.at(p.x, p.z, g).slope > mv.maxSlope * 0.8) cause = 'slope';
       }
-      if (++W.tries > 2) {
+      // pressing into something a few metres short of the goal with the ground itself fine: as near as it gets (a goal
+      // its body can't stand on, beside logs or a heap); backing out and coming in again would only shuffle (cr_logs)
+      const close = cause === 'stuck' && gd < 5;
+      // the tries count on the drive itself: the back-out between them is a step of its own
+      s._stuckN = (s._stuckN || 0) + 1;
+      if (close || s._stuckN > 2) {
         // the same drive stuck again and again: stop calmly where it is rather than keep trying
         s.done = true; W.tries = 0;
+        if (close) { this.stats.closeStops = (this.stats.closeStops || 0) + 1; continue; }
         playlog.event('stuck', { machine: m.label || m.kind, x: +p.x.toFixed(1), z: +p.z.toFixed(1), cause, gaveUp: true });
         continue;
       }
