@@ -84,8 +84,8 @@ export class Audio {
 
     // ---- hydraulics: gear-pump whine that rises with engine speed and flow, plus a strain note under load ----
     this.hyd = c.createGain(); this.hyd.gain.value = 0;
-    this.hydOsc = c.createOscillator(); this.hydOsc.type = 'sawtooth'; this.hydOsc.frequency.value = 150;
-    this.hydOsc2 = c.createOscillator(); this.hydOsc2.type = 'square'; this.hydOsc2.frequency.value = 301;
+    this.hydOsc = c.createOscillator(); this.hydOsc.type = 'triangle'; this.hydOsc.frequency.value = 150;
+    this.hydOsc2 = c.createOscillator(); this.hydOsc2.type = 'triangle'; this.hydOsc2.frequency.value = 301;
     const hydBP = c.createBiquadFilter(); hydBP.type = 'bandpass'; hydBP.frequency.value = 620; hydBP.Q.value = 2.5;
     this.hydBP = hydBP;
     const g2 = c.createGain(); g2.gain.value = 0.25;
@@ -93,10 +93,10 @@ export class Audio {
     hydBP.connect(this.hyd);
     const hydN = c.createBufferSource(); hydN.buffer = this.noise; hydN.loop = true;
     const hydHP = c.createBiquadFilter(); hydHP.type = 'highpass'; hydHP.frequency.value = 3800;
-    const hydNG = c.createGain(); hydNG.gain.value = 0.12;
+    const hydNG = c.createGain(); hydNG.gain.value = 0;
     hydN.connect(hydHP).connect(hydNG).connect(this.hyd);
     this.hyd.connect(this.dst());
-    // relief-valve squeal when the bucket strains against the ground
+    // (row 88: the old relief-valve squeal under strain is gone; strain now only leans the pump note down a little)
     this.strainOsc = c.createOscillator(); this.strainOsc.type = 'triangle'; this.strainOsc.frequency.value = 1250;
     const sv = c.createOscillator(); sv.frequency.value = 7; const svg = c.createGain(); svg.gain.value = 18;
     sv.connect(svg).connect(this.strainOsc.frequency);
@@ -108,6 +108,7 @@ export class Audio {
     // ---- continuous noise voices: scrape, pour, finger, hose, tracks ----
     this.scrape = this.noiseVoice('bandpass', 1300, 0.9, 'lowpass', 3000);
     this.pourV = this.noiseVoice('lowpass', 2200, 0.7, 'highpass', 300);
+    this.pumps = new Set();   // row 88: the machine voices whose pump hum is sounding now (at most PUMP_MAX)
     this.outBus = null;   // the finger and the hose are the child's own, so they stay in the middle
     this.finger = this.noiseVoice('bandpass', 2600, 0.8, 'lowpass', 5000);
     this.hose = this.noiseVoice('bandpass', 1900, 0.6, 'highpass', 500);
@@ -259,11 +260,13 @@ export class Audio {
     if (!this.ready) return;
     this.hydV = v;
     const hr = !this.hydRec && v > 0.05 && this.samples && this.samples[SOUND_FILES.extra.hydraulics.f];
-    if (hr) { this.hydRecG = this.ctx.createGain(); this.hydRecG.gain.value = 0; this.hydRec = this.loopSource(hr, this.ctx.currentTime); this.hydRec.connect(this.hydRecG).connect(this.mainBus); this.hydRecL = hr.level; }
-    if (this.hydRec) { this.set(this.hydRecG.gain, v * 0.35 * this.hydRecL, 0.12); this.set(this.hydRec.playbackRate, 0.9 + v * 0.25, 0.15); }
-    this.set(this.hyd.gain, v * 0.075 * (this.hydRec ? 0.45 : 1), 0.12);
-    this.set(this.hydBP.frequency, (520 + v * 700) * this.rate, 0.15);
-    this.set(this.strainG.gain, strain * 0.018, 0.12);
+    if (hr) { this.hydRecG = this.ctx.createGain(); this.hydRecG.gain.value = 0; this.hydRec = this.loopSource(hr, this.ctx.currentTime); this.hydRec.connect(this.hydRecG).connect(this.mainBus); this.hydRecL = hr.level; this.hydJit = 0.96 + Math.random() * 0.08; this.wander(this.hydRec.playbackRate); }
+    // row 88: the pump hum comes in only once the arm really moves, eases in and out, and stays well under the engine
+    const pv = v > 0.15 ? (v - 0.15) / 0.85 : 0;
+    if (this.hydRec) { this.set(this.hydRecG.gain, pv * 0.2 * this.hydRecL, pv > 0 ? 0.3 : 0.45); this.set(this.hydRec.playbackRate, (0.9 + pv * 0.14 - strain * 0.04) * this.hydJit, 0.4); }
+    this.set(this.hyd.gain, pv * 0.04 * (this.hydRec ? 0.3 : 1), 0.3);
+    this.set(this.hydBP.frequency, (300 + pv * 220 - strain * 40) * this.rate, 0.3);
+    this.set(this.strainG.gain, 0, 0.12);
   }
 
   setTracks(v) {
@@ -697,6 +700,15 @@ export class Audio {
 
   // a looped machine recording: the files carry SOUND_PAD seconds of their own tail before and head after the loop,
   // so the loop points sit clear of any encoder padding and the loop is seamless however the browser decodes it
+  // row 88: a slow, slight drift on a loop's playback rate (about +-1.5%, every 5 to 9 s) so it never repeats the
+  // same way twice; returns the oscillator so its owner can stop it
+  wander(rate) {
+    const c = this.ctx, o = c.createOscillator(), g = c.createGain();
+    o.type = 'sine'; o.frequency.value = 0.11 + Math.random() * 0.09; g.gain.value = 0.015;
+    o.connect(g).connect(rate); o.start(c.currentTime);
+    return o;
+  }
+
   loopSource(rec, t) {
     const s = this.ctx.createBufferSource(); s.buffer = rec.buf; s.loop = true;
     const len = rec.len > 0 && rec.len + SOUND_PAD <= rec.buf.duration ? rec.len : 0;
@@ -901,7 +913,7 @@ export class Audio {
         turbo.connect(tg).connect(out);
       }
       // hydraulic pump / load note
-      const whine = c.createOscillator(); whine.type = 'sawtooth'; whine.frequency.value = 140 * pitch;
+      const whine = c.createOscillator(); whine.type = 'triangle'; whine.frequency.value = 140 * pitch;
       const wbp = c.createBiquadFilter(); wbp.type = 'bandpass'; wbp.frequency.value = 560 * pitch; wbp.Q.value = 2.2;
       const wg = c.createGain(); wg.gain.value = 0;
       whine.connect(wbp).connect(wg).connect(bus);
@@ -958,7 +970,8 @@ export class Audio {
         for (const g of [n.out.gain, n.wg.gain, n.rg.gain]) { g.cancelScheduledValues(t); g.setValueAtTime(g.value, t); g.linearRampToValueAtTime(0, t + 1.4); }
         if (n.sg) { n.sg.gain.cancelScheduledValues(t); n.sg.gain.setValueAtTime(n.sg.gain.value, t); n.sg.gain.linearRampToValueAtTime(0, t + 1.4); n.smp.playbackRate.linearRampToValueAtTime(0.7, t + 1.4); }
         if (n.hyg) { n.hyg.gain.cancelScheduledValues(t); n.hyg.gain.setValueAtTime(n.hyg.gain.value, t); n.hyg.gain.linearRampToValueAtTime(0, t + 0.6); }
-        for (const s of [n.body, n.clat, n.whine, n.rum, n.turbo, n.smp, n.hy]) { if (s) try { s.stop(t + 1.6); } catch (e) { /* already stopped */ } }
+        A.pumps.delete(n);
+        for (const s of [n.body, n.clat, n.whine, n.rum, n.turbo, n.smp, n.hy, n.hyw]) { if (s) try { s.stop(t + 1.6); } catch (e) { /* already stopped */ } }
         if (n.x) n.x.stop(t);
         setTimeout(() => { try { n.out.disconnect(); n.wg.disconnect(); n.rg.disconnect(); n.bus.disconnect(); if (n.pan) n.pan.disconnect(); } catch (e) { /* ignore */ } }, 1900);
       },
@@ -994,10 +1007,17 @@ export class Audio {
         st.last[3] = v;
         // a real hydraulic pump and valves under the work, made the first time the machine works
         const hr = !n.hy && v > 0.05 && A.samples && A.samples[SOUND_FILES.extra.hydraulics.f];
-        if (hr) { n.hyg = A.ctx.createGain(); n.hyg.gain.value = 0; n.hy = A.loopSource(hr, now()); n.hy.connect(n.hyg).connect(n.bus); n.hyl = hr.level; }
-        if (n.hy) { set(n.hyg.gain, v * 0.2 * gain * n.hyl, 0.15); set(n.hy.playbackRate, (0.88 + v * 0.24) * pitch, 0.2); }
-        set(n.wg.gain, v * 0.022 * gain * 2 * (n.hy ? 0.5 : 1), 0.15);
-        set(n.wbp.frequency, (520 + v * 520) * pitch, 0.2);
+        if (hr) { n.hyg = A.ctx.createGain(); n.hyg.gain.value = 0; n.hy = A.loopSource(hr, now()); n.hy.connect(n.hyg).connect(n.bus); n.hyl = hr.level; n.hyj = 0.95 + Math.random() * 0.1; n.hyw = A.wander(n.hy.playbackRate); }
+        // row 88: the pump hum only when the work is real (v over 0.2), and at most PUMP_MAX machines hum at once
+        const pv = v > 0.2 ? (v - 0.2) / 0.8 : 0;
+        if (n.hy) {
+          const on = pv > 0 && (A.pumps.has(n) || A.pumps.size < PUMP_MAX);
+          if (on) A.pumps.add(n); else A.pumps.delete(n);
+          set(n.hyg.gain, on ? pv * 0.12 * gain * n.hyl : 0, on ? 0.35 : 0.5);
+          set(n.hy.playbackRate, (0.9 + pv * 0.12) * pitch * n.hyj, 0.4);
+        }
+        set(n.wg.gain, pv * 0.012 * gain * 2 * (n.hy ? 0.4 : 1), 0.3);
+        set(n.wbp.frequency, (280 + pv * 180) * pitch, 0.3);
       },
       setMove(v) {
         v = Math.max(0, Math.min(1, v || 0));
@@ -1163,8 +1183,8 @@ const SOUND_FILES = {
     rockbreaker: { f: 'sounds/m-rockbreaker.mp3', len: 4.0 },
     feller:      { f: 'sounds/m-feller.mp3', len: 4.0 },
   },
-  // the parts that aren't one machine's: back-up alarm beep, air brakes letting go, hydraulic pump and valves (loop)
-  extra: { beep: 'sounds/x-beep.mp3', airbrake: 'sounds/x-airbrake.mp3', hydraulics: { f: 'sounds/x-hydraulics.mp3', len: 1.0 } },
+  // the parts that aren't one machine's: back-up alarm beep, air brakes letting go, a low hydraulic pump hum (4 s loop)
+  extra: { beep: 'sounds/x-beep.mp3', airbrake: 'sounds/x-airbrake.mp3', hydraulics: { f: 'sounds/x-pump.mp3', len: 4.0 } },
   touch: {
     sand: ['sounds/t-sand.mp3'],
     gravel: ['sounds/t-gravel1.mp3', 'sounds/t-gravel2.mp3', 'sounds/t-gravel3.mp3', 'sounds/t-gravel4.mp3'],
@@ -1188,6 +1208,8 @@ const SOUND_LEVEL = {};
 // gap: least seconds between two of the same kind; dur: how long one lasts (for the TOUCH_MAX count). Levels are
 // small: these sit under the engines, and the limiter keeps the sum gentle.
 const TOUCH_MAX = 6;
+// row 88: at most this many working machines hum their hydraulic pump at once, so a busy site isn't a wall of pumps
+const PUMP_MAX = 3;
 // row 85: how quiet the farthest sounds get (never silent) and how far left or right a sound can sit (1 = one ear)
 const SPATIAL_FLOOR = 0.15;
 const SPATIAL_PAN = 0.75;
