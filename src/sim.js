@@ -49,7 +49,7 @@ const GROUND_PATCHES = [
   { x: -9, z: 7, r: 4.5, g: 3, lift: -0.9, wet: 0.5 },          // the clay hollow: damp clay all the way down
   { x: 10, z: 3.5, r: 3.6, g: 1, wet: 0.35 },                   // a patch of damp soil
   { x: -18, z: 1, r: 3.6, g: 1, lift: -0.45, wet: 0.9, spring: 0.85 },   // a soaked mud low spot toward the beach
-  { x: 11, z: -13, r: 4.5, g: 2, lift: 1.3 },                   // a dry gravel rise
+  { x: 11, z: -13, r: 4.5, g: 2 },                              // a dry gravel patch, gravel all the way down (flat: a 1.3 m rise here held up the narrow-gap traffic, 164 vs 175 of 192 arrivals)
 ];
 const rad = (d) => Math.tan(d * Math.PI / 180);
 const G_TD = Float32Array.from(GROUND, (g) => rad(g.angDry));

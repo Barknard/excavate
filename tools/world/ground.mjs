@@ -2,7 +2,7 @@
 // conditions and materials"). On a fresh first-day sandbox: every kind (soil, clay, gravel) lies within reach of the
 // middle, on top or under a thin cover; a dig at each patch strikes what it should, layer by layer (sand then gravel,
 // sand then clay); each starts in its own condition (damp clay, damp soil, soaked mud that stays wet, a dry gravel
-// rise) and stays so after two minutes of sun; the excavator and the crane park clear of them, and the very middle is
+// patch, not raised so traffic crosses it) and stays so after two minutes of sun; the excavator and the crane park clear of them, and the very middle is
 // left open (the rest of the fleet starts clear of piles, hollows and mud once vehicles.js asks sand.keepOff).
 // node tools/world/harness.mjs tools/world/ground.mjs   (MEASURE=1 only prints)
 import { boot } from './boot.mjs';
@@ -42,14 +42,14 @@ const rise = (x, z, R) => { let lo = 1e9; for (let a = 0; a < 6.28; a += 0.4) lo
 {
   const [gx, gz] = at(11, -13); const lift = rise(gx, gz, 6.5);
   const lens = dig(...at(2, 9)), ring = dig(...at(-3.2, 7)), clay = dig(...at(-9, 7)), soil = dig(...at(10, 3.5)), mud = dig(...at(-18, 1)), grav = dig(gx, gz);
-  console.log(`     gravel layer: ${say(lens)}\n     sand over clay: ${say(ring)}\n     clay hollow: ${say(clay)} (damp ${clay.wet.toFixed(2)})\n     soil: ${say(soil)} (damp ${soil.wet.toFixed(2)})\n     mud: ${say(mud)} (wet ${mud.wet.toFixed(2)})\n     gravel rise: ${say(grav)} (damp ${grav.wet.toFixed(2)}, ${lift.toFixed(2)} m above its foot)`);
+  console.log(`     gravel layer: ${say(lens)}\n     sand over clay: ${say(ring)}\n     clay hollow: ${say(clay)} (damp ${clay.wet.toFixed(2)})\n     soil: ${say(soil)} (damp ${soil.wet.toFixed(2)})\n     mud: ${say(mud)} (wet ${mud.wet.toFixed(2)})\n     gravel patch: ${say(grav)} (damp ${grav.wet.toFixed(2)}, ${lift.toFixed(2)} m above its foot)`);
   const first = (r, g) => r.got.indexOf(g);
   need(lens.got[0] === KIND.sand && first(lens, KIND.gravel) >= 3 && first(lens, KIND.gravel) <= 6, `a dig near the middle strikes gravel under the sand, ${first(lens, KIND.gravel) * 10 + 10} cm down`);
   need(ring.got[0] === KIND.sand && first(ring, KIND.clay) >= 2 && first(ring, KIND.clay) <= 5, `round the hollow, clay under the sand, ${first(ring, KIND.clay) * 10 + 10} cm down`);
   need(clay.got.every((g) => g === KIND.clay) && clay.wet > 0.35, `the clay hollow is damp clay all the way down (damp ${clay.wet.toFixed(2)})`);
   need(soil.got.every((g) => g === KIND.soil) && soil.wet > 0.25, `the soil patch is damp soil (damp ${soil.wet.toFixed(2)})`);
   need(mud.got.every((g) => g === KIND.soil) && mud.wet > 0.75, `the low spot is soaked mud (wet ${mud.wet.toFixed(2)})`);
-  need(grav.got.every((g) => g === KIND.gravel) && grav.wet < 0.05 && lift > 0.8, `the gravel rise is dry gravel, ${lift.toFixed(2)} m above its foot`);
+  need(grav.got.every((g) => g === KIND.gravel) && grav.wet < 0.05, `the gravel patch is dry gravel all the way down (damp ${grav.wet.toFixed(2)}; it is not raised: the ground's own slope puts it ${lift.toFixed(2)} m above its foot)`);
 }
 
 // 3. the excavator's and the crane's homes (always the same) are plain sand 2 m round, the rest of the fleet starts off the
