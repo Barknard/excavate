@@ -1171,7 +1171,7 @@ export class Excavator {
       // look ahead (slow for what is in the way, or wait for a machine with a better claim), then the move rule
       v *= traffic(this, v * dir, 0, dt);
       const nh = this.heading + e * Math.min(1, dt * 4);
-      if (v > 1e-6 && (blocked(this, pos.x + Math.sin(nh) * v * dir, pos.z + Math.cos(nh) * v * dir, nh) || this.houseInto(pos.x + Math.sin(nh) * v * dir, pos.z + Math.cos(nh) * v * dir))) {
+      if (v > 1e-6 && (blocked(this, pos.x + Math.sin(nh) * v * dir, pos.z + Math.cos(nh) * v * dir, nh))) {
         if (!this.blockT) bump(this, this.blocker, this.spd || 0);
         this.blockT = (this.blockT || 0) + dt;
         v = 0;
@@ -1628,21 +1628,6 @@ export class Excavator {
     let r = 0;
     for (let i = 0; i < P.length; i += 3) r = Math.max(r, Math.hypot(P[i], P[i + 2]));
     return (Excavator._houseR = r > 0.5 ? r : 2.1);
-  }
-  // row 87: would standing at (x, z) put the circle the house sweeps deeper into a machine beside it (a truck parked
-  // to be loaded): the digger stepping along its dig stops short rather than walk its counterweight into the truck
-  houseInto(x, z) {
-    const F = this.fleet, p = this.root.position;
-    if (!F) return false;
-    const R = this.houseRadius();
-    for (const o of F) {
-      if (o === this || !o.root || typeof o.intoDisc !== 'function' || !o.spec || !o.spec.halfSize) continue;
-      const q = o.root.position;
-      if (Math.abs(q.x - x) > 7 || Math.abs(q.z - z) > 7) continue;
-      const h = o.heading || 0, next = o.intoDisc(x, z, R, q.x, q.z, h);
-      if (next > 0.01 && next > o.intoDisc(p.x, p.z, R, q.x, q.z, h) + 1e-5) { this.blocker = o; return true; }
-    }
-    return false;
   }
   // row 87: its house may swing round now (digging or holding a load): machines driving past keep clear of it
   swinging() { return this.state === 'digging' || this.state === 'holding'; }
