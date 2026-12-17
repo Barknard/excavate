@@ -302,6 +302,8 @@ export const gridInside = (reg, spacing, cap) => reg.cover(spacing, cap, 0.6);
 // (metres, behind is minus); raise: how far ahead a raised bucket carries it; reach: the arm's reach that counts as one
 // metre (for the rock breaker, past its rest); legs: how much of a swung-out hoe's lean its legs take once down; back:
 // how much further back a tipped bed slides the load.
+// row 92: how long after a tap wakes a machine that has an order it starts to move (its start-up finishes on the way)
+export const WAKE_GO = 0.35;
 export const HEFT = {
   bulldozer: { mass: 1.7, spread: 2.4, track: true, bounce: 0.3, lean: 0.03, freq: 1.9, damp: 0.7, heavy: true,
     shift: { p: 0.006, y: 0.015, at: 2.2 } },   // the heap against a full blade dips its nose a touch

@@ -147,6 +147,10 @@ export class Bulldozer extends Machine {
     return root;
   }
 
+  // row 104: what its tool reaches and holds, for the router and job planner (machines/profile.js)
+  workProfile() {
+    return { bladeWidth: DZ.BW, bladeAhead: DZ.BLADE_Z, cutDepth: DZ_CUT, bladeLoad: DZ_HMAX, passes: DZ_REPEAT };
+  }
   rig() {
     const { TX, A, R } = DZ;
     this.blade = this.part('blade');

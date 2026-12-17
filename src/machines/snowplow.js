@@ -102,6 +102,7 @@ export class Snowplow extends TruckBase {
     root.add(plow);
     return root;
   }
+  workMore() { return { bladeWidth: SP.HW * 2, bladeAhead: SP.PZ }; }   // row 104 (machines/profile.js)
   rigMore() {
     this.plow = this.part('plow'); this.mold = this.part('mold'); this.spinner = this.part('spinner');
     this.liftRam = new Ram(this.model, 0.06, 0.32, DK);

@@ -5,6 +5,7 @@ import { strainPuff } from './machines/strain.js';
 import { VehicleLights, lampAt } from './lights.js';
 import { tailMarkers, HEFT } from './machines/kit.js';
 import { shiftPose } from './machines/shift.js';
+import { profileOf } from './machines/profile.js';
 import { LoadHeap, shellFloor, stepBucket } from './loadheap.js';
 import { Ride, Heft, wade, trackSag, sagAt, SAG_N } from './ride.js';
 import { toon, addOutlineNormals, outlineMaterial, hazardTexture, grilleTexture, glassTexture } from './toon.js';
@@ -14,7 +15,7 @@ import { ExcavatorPB as PartBuilder } from './detail.js';   // folds the plain t
 import { Region, inArea, strokeOf, alongStroke } from './region.js';
 import { recruit, letGo, freshPart, truckComing } from './team.js';
 import { GROUND } from './sim.js';
-import { anyNear, boxPoints, liftFor } from './hull.js';
+import { anyNear, boxPoints, liftFor, meshesOf, pointsOf } from './hull.js';
 import { edgePoints, holdArm, ownBox } from './armclip.js';
 import { partLocal } from './grains.js';
 import { groundLift } from './tooldepth.js';
@@ -37,6 +38,15 @@ const L2 = 1.7;   // stick pin to bucket pin
 const P0 = new THREE.Vector3(-0.1, 0.95, 0.85); // boom foot pin, in the upper body's frame
 const BOOM_MAX = 1.4;   // the boom's highest angle over level (rad, about 80 degrees)
 const UPPER_Y = 0.68;
+// row 87: how far the teeth hang under the wrist as the bucket swings (carried over a machine); how fast it swings the
+// long way round or over a machine (rad/s); the arm curled in and up while it waits for a truck (reaches 1.9 m, inside
+// the house's swing)
+const SWING_HANG = 0.95, SWING_RATE = 2.4;
+// row 92: how long after a tap wakes it with an order it starts to move (its start-up finishing on the way; the long
+// arm needs a little longer than the other machines' 0.35 s, kit.js WAKE_GO); woken to make way for another machine it
+// moves off after 0.35 s (row 87: a log truck waiting on it ran out of day in cr_logs)
+const EX_WAKE_GO = 0.6, WAKE_GO_X = 0.35;
+const HOLD_TUCK = { r: 1.6, y: 2.4, th: -2.9 };
 const TRACK_X = 0.95, TRACK_R = 0.3, TRACK_A = 1.28;
 const CAPACITY = 46; // bucket volume in sand-cell units (a big, satisfying scoop)
 const TEETH = new THREE.Vector3(0, -0.15, 0.95);   // tooth tips, bucket frame
@@ -138,9 +148,13 @@ class Bar {
   }
 }
 
+// row 104: how it drives (updateDrive reads these, and so does machines/profile.js): crawls at SPEED x its grip, turns
+// on the spot at TURN (rad/s, the going does not slow its turn), and drives straight on to the goal without easing in
+export const EX = { kind: 'excavator', label: 'Excavator', steer: 'track', speed: 1.6, turnRate: 1.4, ease: [99, 0], tol: 0.08, aim: 0.1, turnGrip: false, load: 0.35, stand: 3.3 };
 const EX_VISIT = 0.3;   // about how deep one scoop digs a spot (a deeper Dig digs it again: digAgain)
 
 export class Excavator {
+  static EX = EX;
   constructor({ sand, audio, particles, home, terrain }) {
     this.terrain = terrain || null;
     // shared machine API (see vehicles.js)
@@ -560,7 +574,10 @@ export class Excavator {
     const st = this._clipHold || (this._clipHold = { ok: null, d: 0 });
     if (!near) { st.ok = null; st.d = 0; return; }
     const P = this._clipPts, q = this.pose;
-    const d = Math.max(liftFor(this, this.bucket, P[0], 0.05), liftFor(this, this.stick, P[1], 0.05), liftFor(this, this.boom, P[2], 0.05));
+    // (row 87: the house too, its counterweight swinging round behind: it holds the turn that would carry it into a
+    // truck beside it, as the arm does)
+    const H = this._housePts || (this._housePts = edgePoints(this.upper, new Set([this.boom]), 0.4));
+    const d = Math.max(liftFor(this, this.bucket, P[0], 0.05), liftFor(this, this.stick, P[1], 0.05), liftFor(this, this.boom, P[2], 0.05), liftFor(this, this.upper, H, 0.05));
     const keep = holdArm(st, d, [q.swing, q.r]);
     if (keep) { q.swing = keep[0]; q.r = keep[1]; this.applyPose(false); this.upper.updateMatrixWorld(true); }
   }
@@ -621,7 +638,7 @@ export class Excavator {
   heftPose() {
     const H = this.heft, p = this.pose, fr = Math.min(1, Math.max(0, this.load / CAPACITY)), S = HEFT.excavator.shift;
     const R = Math.min(1.7, Math.max(0.5, p.r / S.reach));
-    H.carry(HEFT.excavator.load * fr);
+    H.carry(EX.load * fr);
     shiftPose(H, S, fr, R * Math.cos(p.swing), R * Math.sin(p.swing));   // (row 99, machines/shift.js)
     if (this.ride && H.changed(this.ride)) this.placeOnGround(0.5);
   }
@@ -664,6 +681,7 @@ export class Excavator {
   }
 
   wake(nudged = false) {
+    if (this.state !== 'asleep' && this.state !== 'sleeping') return;   // already up (a second wake would start it over)
     this.state = 'waking';
     this.t = 0;
     this.idle = 0;
@@ -777,8 +795,28 @@ export class Excavator {
     this.idle = 0; this.napAfter = null; this.asideGoal = null;
     if (!this.isAwake()) { this.orders.push(p); this.wake(); return true; }
     if (this.state === 'ready' || (this.state === 'driving' && this.drive && (this.drive.aside || this.drive.go))) this.startTarget(p);
-    else this.orders.unshift(p);   // digging: it goes there once this scoop is done (ahead of the rest of a painted patch)
+    else if (this.state === 'digging' || this.state === 'holding' || this.state === 'stowing' || this.state === 'driving') {
+      // row 92: busy with a scoop (or waiting for a truck, folding up, on its way to a dig): it leaves that at once and
+      // goes, the arm coming up to carry on the way; the spot it was on waits, first in line after the move
+      this.breakOff();
+      this.startTarget(p);
+    }
+    else this.orders.unshift(p);   // (parking: it goes there once it has turned round)
     return true;
+  }
+  // stop what it is doing for a move (goTo): a bucketful being tipped goes out now where it was going; a load still in
+  // the bucket stays in it (curled, carried), and the spot it was digging goes back into line, first after the move
+  breakOff() {
+    const T = this.target;
+    if (this.state === 'digging') {
+      if (this.phase === 5 && this.load > 0) this.pourOut(this.load, this.pointOnBucket(TEETH), this.pointOnBucket(CUTTER), this.dump && this.dump.truck);
+      if (this.audio) { this.audio.setScrape(0); this.audio.setPour(0); }
+      this.strain = 0;
+    }
+    this.waitTruck = false;
+    if (T && T.area && !T.go) this.orders.unshift(T);
+    this.target = null; this.drive = null;
+    this.fromPose = { ...this.pose };
   }
   // a painted Region (or an old outline polygon): dig out exactly the painted cells. Paint added while it is still
   // digging joins the area and only the new (or already dug) part gets new spots. With nobody to carry the sand away,
@@ -858,7 +896,7 @@ export class Excavator {
     const pos = this.root.position;
     let dx = p.x - pos.x, dz = p.z - pos.z;
     const d = Math.hypot(dx, dz);
-    const want = 3.3;
+    const want = EX.stand;
     if (d > 2.2 && d < 4.5) { this.arriveDig(); return; }
     dx /= d || 1; dz /= d || 1;
     let mx = p.x - dx * want, mz = p.z - dz * want;
@@ -889,7 +927,8 @@ export class Excavator {
     this.root.updateMatrixWorld(true);
     const p = this.pose;
     let moving = 0, load = 0.2;
-    switch (this.state) {
+    if (this.hand && this.hand.drives(this)) ({ moving, load } = this.hand.stepEx(this, dt));   // driven by hand with the arrow keys (handdrive.js, row 107): its own job waits
+    else switch (this.state) {
       case 'asleep':
         break;
       case 'waking': {
@@ -900,7 +939,9 @@ export class Excavator {
         this.shake = Math.max(0, 1 - this.t / 1.1) * (this.t > 0.15 ? 1 : 0);
         if (this.t > 0.3 && !this.puffed) { this.puffed = true; this.puff(10, 0.35); }
         this.lights = Math.min(1, Math.max(0, (this.t - 0.4) * 3));
-        if (this.t > 1.9) {
+        // row 92: woken by an order it pulls away at once; the arm comes up to carry as it drives (to make way for
+        // another machine it runs through the whole start-up, as the other machines do)
+        if (this.t > 1.9 || (this.t > EX_WAKE_GO && (this.orders.length || this.queued)) || (this.t > WAKE_GO_X && this.asideGoal)) {
           this.puffed = false; this.state = 'ready'; this.idle = 0;
           if (this.asideGoal) { this.drive = this.asideGoal; this.asideGoal = null; this.state = 'driving'; this.t = 0; }   // woken to make way
           else if (this.parkWanted) this.startPark();
@@ -951,6 +992,9 @@ export class Excavator {
       case 'holding': {   // helping a truck: wait at the dig until it is ready beside us (or give up if let go)
         const T = this.target;
         this.idle = 0;
+        // row 87: waiting, the arm curls in and up out of the way (a truck driving past or round to be loaded passes it)
+        { const p = this.pose, a = Math.min(1, dt * 1.6);
+          p.r += (HOLD_TUCK.r - p.r) * a; p.y += (HOLD_TUCK.y - p.y) * a; p.th += (HOLD_TUCK.th - p.th) * a; }
         if (this.parkWanted) { this.target = null; this.startPark(); break; }
         if (this.waitTruck) {   // the foreman's hold: dig as soon as it says so (never longer than 45 s)
           const F = this.fleet && this.fleet.foreman;
@@ -1098,7 +1142,7 @@ export class Excavator {
       if (want !== undefined) {
         const e = wrapAngle(want - this.heading);
         if (Math.abs(e) > 0.04) {
-          const st = Math.sign(e) * Math.min(Math.abs(e), dt * 1.4);
+          const st = Math.sign(e) * Math.min(Math.abs(e), dt * EX.turnRate);
           if (blocked(this, pos.x, pos.z, this.heading + st)) { this.blockT = (this.blockT || 0) + dt; return { moving: 0, arrived: false }; }
           this.blockT = 0;
           this.heading += st;
@@ -1115,7 +1159,7 @@ export class Excavator {
     if (Math.abs(wrapAngle(want - this.heading)) > Math.PI * 0.6) { want = wrapAngle(want + Math.PI); dir = -1; }
     const e = wrapAngle(want - this.heading);
     if (Math.abs(e) > 0.1) {
-      const st = Math.sign(e) * Math.min(Math.abs(e), dt * 1.4);
+      const st = Math.sign(e) * Math.min(Math.abs(e), dt * EX.turnRate);
       if (blocked(this, pos.x, pos.z, this.heading + st)) this.blockT = (this.blockT || 0) + dt;
       else {
         this.blockT = 0;
@@ -1126,11 +1170,11 @@ export class Excavator {
       }
     } else {
       this.feelTraction(dir, pv);
-      let v = Math.min(dist, dt * 1.6 * this.grip);
+      let v = Math.min(dist, dt * EX.speed * this.grip);
       // look ahead (slow for what is in the way, or wait for a machine with a better claim), then the move rule
       v *= traffic(this, v * dir, 0, dt);
       const nh = this.heading + e * Math.min(1, dt * 4);
-      if (v > 1e-6 && blocked(this, pos.x + Math.sin(nh) * v * dir, pos.z + Math.cos(nh) * v * dir, nh)) {
+      if (v > 1e-6 && (blocked(this, pos.x + Math.sin(nh) * v * dir, pos.z + Math.cos(nh) * v * dir, nh))) {
         if (!this.blockT) bump(this, this.blocker, this.spd || 0);
         this.blockT = (this.blockT || 0) + dt;
         v = 0;
@@ -1305,40 +1349,98 @@ export class Excavator {
     // row 78: this bite's own cut (how deep, how long a drag, how steep in, how far it curls, how full), from the ground
     this.bite = biteShape(this, this.sand, T.x, T.z, this.bite || {});
     this.fromPose = { ...this.pose };
+    // row 87: the way round to the dig (the long way, or up over a machine the short way would sweep through)
+    this.way = this.swingWay(this.pose.swing, this.plan.swing); this.yUp = 0;
     this.bitten = false;
     // row 77: a spot of a scene's dig already down to its floor takes no scoop (straight to the end of this one)
     if (!(this.load > 0) && atFloor(this, this.sand, T.x, T.z)) this.phase = 6;
   }
   // how many other machines the swing from a to b would carry the arm (at the reach it carries a full bucket) or the back
   // of the house into: points along the arc against each nearby machine's body circles (both sides of its middle)
-  swingHits(a, b) {
-    if (!this.fleet) return 0;
+  swingHits(a, b) { return this.swingCross(a, wrapAngle(b - a)).n; }
+  // the same for a swing by d from a (either way round), leaving out machine skip: how many it crosses (n), the top of
+  // the tallest (world y) and the swing angles where the arm first and last meets one (s0, s1)
+  swingCross(a, d, skip) {
+    const out = this._sc || (this._sc = {});
+    out.n = 0; out.top = -Infinity; out.s0 = Infinity; out.s1 = -Infinity;
+    if (!this.fleet) return out;
     const p = this.root.position, near = [];
     for (const o of this.fleet) {
-      if (o === this || !o.root || o.kind === 'crane') continue;
+      if (o === this || o === skip || !o.root || o.kind === 'crane') continue;
       const q = o.root.position;
       if (Math.hypot(q.x - p.x, q.z - p.z) < 9) near.push(o);
     }
-    if (!near.length) return 0;
-    let hits = 0;
-    const d = wrapAngle(b - a), n = Math.max(2, Math.ceil(Math.abs(d) / 0.2));
+    if (!near.length) return out;
+    const n = Math.max(2, Math.ceil(Math.abs(d) / 0.2));
     for (const o of near) {
       const F = feet(o), q = o.root.position, h = o.heading || 0, fx = Math.sin(h), fz = Math.cos(h);
       let hit = false;
-      for (let i = 0; i <= n && !hit; i++) {
+      for (let i = 0; i <= n; i++) {
         const sw = a + d * i / n;
+        let here = false;
         for (const [r, m] of [[3.0, 0.5], [2.2, 0.4], [-1.8, 0.35]]) {   // (the bucket, the boom, the counterweight)
           const w = this.worldAtPolar(sw, r, 0);
           for (const [cz, cr, cx] of F) {
             const ox = q.x + fx * cz, oz = q.z + fz * cz, sx = fz * (cx || 0), sz = -fx * (cx || 0);
-            if (Math.hypot(w.x - ox - sx, w.z - oz - sz) < cr + m || Math.hypot(w.x - ox + sx, w.z - oz + sz) < cr + m) { hit = true; break; }
+            if (Math.hypot(w.x - ox - sx, w.z - oz - sz) < cr + m || Math.hypot(w.x - ox + sx, w.z - oz + sz) < cr + m) { here = true; break; }
           }
-          if (hit) break;
+          if (here) break;
         }
+        if (here) { hit = true; const u = d * i / n; out.s0 = Math.min(out.s0, u); out.s1 = Math.max(out.s1, u); }
       }
-      if (hit) hits++;
+      if (hit) {
+        out.n++;
+        const P = o.spec ? profileOf(o) : null;
+        out.top = Math.max(out.top, q.y + (P && P.size.top ? P.size.top : 2.5));
+      }
     }
-    return hits;
+    return out;
+  }
+  // row 87: the way round from swing a to b: the short way, unless it carries the arm or the house into a machine beside
+  // it (a truck pulling in to be loaded) and the long way does not. When both ways meet one, the bucket rises over the
+  // machine's top before the swing gets there (swingAt holds the swing back until it has) and comes down past it
+  swingWay(a, b, skip) {
+    const d = wrapAngle(b - a), w = { b, d, u: 0, lift: null, lo: 0, hi: 0, odd: false };
+    if (Math.abs(d) < 0.05) return w;
+    const hs = this.swingCross(a, d, skip);
+    if (!hs.n) return w;
+    const lo = Math.min(hs.s0, hs.s1) - 0.45, hi = Math.max(hs.s0, hs.s1) + 0.45, top = hs.top;
+    w.odd = true;
+    const dl = d - Math.sign(d) * Math.PI * 2;
+    if (Math.abs(dl) < Math.PI * 1.6 && !this.swingCross(a, dl, skip).n) { w.d = dl; return w; }
+    // wrist height (upper frame) that carries the bucket's teeth over that top, with room, and where along the swing
+    // (as swung from a) the arm is over it, with a little to spare either side
+    w.lift = top - (this.root.position.y + UPPER_Y) + SWING_HANG + 0.3;
+    w.lo = lo; w.hi = hi;
+    return w;
+  }
+  // the swing at progress k of a move from a to b: the way swingWay chose (this.way). Taken the long way round or up over
+  // a machine, the swing goes no faster than SWING_RATE, and over a machine it waits at the edge of the crossing until
+  // the bucket is up (this.liftY: the height wanted; liftOver carries the bucket up to it)
+  swingAt(a, b, k, p, dt) {
+    const w = this.way;
+    this.liftY = -Infinity;
+    if (!w || !w.odd || Math.abs(wrapAngle(w.b - b)) > 1e-3) return lerpAngle(a, b, k);
+    const into = (x) => x >= w.lo && x <= w.hi, dir = Math.sign(w.d);
+    let u = w.d * k;
+    if (w.lift !== null && !into(w.u)) {
+      const edge = dir > 0 ? w.lo : w.hi, before = dir > 0 ? w.u < w.lo : w.u > w.hi;
+      if (before) {
+        this.liftY = w.lift;                                            // up with the bucket first, as it swings
+        if (p.y < w.lift - 0.08 && dir * (u - edge) > 0) u = edge - dir * 1e-3;   // not up yet: wait at the edge
+      }
+    } else if (w.lift !== null) this.liftY = w.lift;
+    const step = SWING_RATE * dt;
+    w.u += Math.max(-step, Math.min(step, u - w.u));
+    return a + w.u;
+  }
+  // a swing taken the long way or over a machine that has not got there yet (the phase waits for it)
+  swingBehind() { const w = this.way; return !!(w && w.odd && Math.abs(w.d - w.u) > 0.02); }
+  // the bucket carried up over a machine the swing crosses (rises at 3 m/s, comes back down at 2.5 once past)
+  liftOver(p, dt) {
+    const want = this.liftY > p.y ? this.liftY - p.y : 0, y0 = this.yUp || 0;
+    this.yUp = y0 + Math.max(-dt * 2.5, Math.min(dt * 3, want - y0));
+    p.y += this.yUp;
   }
   // tipping beside itself (holding for a truck first if one of its team is coming)
   groundDump() { return { ...this.groundSide, r: 3.0, truck: null, wait: this.truckComing(), waited: 0 }; }
@@ -1354,8 +1456,9 @@ export class Excavator {
     const depth = 0.42 * bt.depth;
     switch (this.phase) {
       case 0: // reach out over the far edge of the dig, bucket open
-        p.swing = lerpAngle(f.swing, pl.swing, k);
+        p.swing = this.swingAt(f.swing, pl.swing, k, p, dt);
         p.r = lerp(f.r, pl.r + 0.6, k); p.y = lerp(f.y, pl.g + B + 0.9, k); p.th = lerp(f.th, -1.25, k);
+        this.liftOver(p, dt);
         break;
       case 1: // drop the teeth into the sand
         p.r = lerp(f.r, pl.r + 0.6, k); p.y = lerp(f.y, pl.g + B - 0.18 * bt.depth, k); p.th = lerp(f.th, -1.35 + bt.entry, k);
@@ -1410,8 +1513,9 @@ export class Excavator {
         if (this.load > 1 && Math.random() < dt * 20) this.particles.trickle(this.pointOnBucket(TEETH), 1, this.loadMat);
         break;
       case 4: // swing round to the dump side
-        p.swing = lerpAngle(f.swing, this.dump.sw, k);
+        p.swing = this.swingAt(f.swing, this.dump.sw, k, p, dt);
         p.r = lerp(f.r, this.dump.r || 3.0, k); p.y = lerp(f.y, this.dumpGround() + B + 1.1, k);
+        this.liftOver(p, dt);
         load = 0.6;
         break;
       case 5: { // open the bucket and let the sand pour out
@@ -1435,8 +1539,9 @@ export class Excavator {
         this.audio.setPour(0);
         {
           const r = this.readyPose();
-          p.swing = lerpAngle(f.swing, (pl.swing + this.dump.sw) / 2, k);
+          p.swing = this.swingAt(f.swing, (pl.swing + this.dump.sw) / 2, k, p, dt);
           p.r = lerp(f.r, r.r, k); p.y = lerp(f.y, r.y, k); p.th = lerp(f.th, r.th, k);
+          this.liftOver(p, dt);
         }
         break;
     }
@@ -1447,18 +1552,26 @@ export class Excavator {
       const lift = groundLift(this.sand, this.bucket, this._gPts || (this._gPts = boxPoints(this.bucket, new Set(), 1)), 0.3);
       if (lift > 0.005) p.y += lift;
     }
+    if (this.t >= d && (this.phase === 0 || this.phase === 4 || this.phase === 6) && this.swingBehind()) { this.t = d; return load; }
     if (this.t >= d) {
       // lifted clear with a full bucket and no truck beside it yet, but one on its way: hold the load up and wait for
       // it (no tipping it on the ground beside the dig while a truck is coming)
       if (this.phase === 3) {
         // the truck it was going to fill has gone (full, or sent off) while it dug: another one, or wait, or beside
-        const D = this.dump, tr = D.truck;
-        if (tr && !(tr.canReceive() && this.reachOf(tr))) this.dump = this.truckInReach() || this.groundDump();
+        // (row 87: one still there is aimed at again where its bed is now: a truck nudged while it waited, by another
+        // driving past, gets the bucketful in its bed, not on the ground beside it)
+        const D = this.dump, tr = D.truck, R = tr && tr.canReceive() && this.reachOf(tr);
+        if (tr && !R) this.dump = this.truckInReach() || this.groundDump();
+        else if (R) this.dump = R;
         if (this.dump.wait && this.holdFull(dt)) { this.t = d; return 0.3; }
       }
       this.t = 0;
       this.phase++;
       this.fromPose = { ...this.pose };
+      this.yUp = 0;   // (a lift over a machine is in the pose the next move starts from)
+      // row 87: the way round for this phase's swing (to the truck or the dump side, then back), clear of machines beside it
+      if (this.phase === 4) this.way = this.swingWay(this.pose.swing, this.dump.sw, this.dump.truck);
+      else if (this.phase === 6) this.way = this.swingWay(this.pose.swing, (this.plan.swing + this.dump.sw) / 2);
       if (this.phase === 5) this.audio.clunk(0.35);
       if (this.phase === 6 && this.load > 0) this.pourOut(this.load, this.pointOnBucket(TEETH), this.pointOnBucket(CUTTER), this.dump.truck);   // whatever is left falls out now
       if (this.phase === 6) this.digAgain(this.target);
@@ -1504,6 +1617,23 @@ export class Excavator {
     }
     return null;
   }
+  // row 104: what its tool reaches and holds, for the router and job planner (machines/profile.js)
+  workProfile() {
+    return { stand: EX.stand, reach: [2.2, 4.5], dumpReach: [2.2, 4.5], swing: Math.PI * 2, houseRadius: this.houseRadius(),
+      capacity: CAPACITY, visitDepth: EX_VISIT, scoopT: DIG_DUR.reduce((a, b) => a + b, 0) };
+  }
+  // row 87: how far the house reaches out from its swing (its counterweight's corners at the back): a truck parked to
+  // be loaded stands its own half width and a gap beyond this, so the house swings past its side (Eddie: "the truck
+  // sits too close and is hit by the excavator"). Measured once from the model (the arm left out: it lifts clear)
+  houseRadius() {
+    if (Excavator._houseR) return Excavator._houseR;
+    const P = pointsOf(meshesOf(this.upper, new Set([this.boom])), this.upper, 0.2, false);
+    let r = 0;
+    for (let i = 0; i < P.length; i += 3) r = Math.max(r, Math.hypot(P[i], P[i + 2]));
+    return (Excavator._houseR = r > 0.5 ? r : 2.1);
+  }
+  // row 87: its house may swing round now (digging or holding a load): machines driving past keep clear of it
+  swinging() { return this.state === 'digging' || this.state === 'holding'; }
   // where to swing to tip into hauler o, if its bed is in reach
   reachOf(o) {
     const bp = this.toLowerPolar(o.bedWorld());
@@ -1519,8 +1649,19 @@ export class Excavator {
     if (this.fleet) for (const o of this.fleet) {
       if (o === this || !o.capacity || typeof o.canReceive !== 'function') continue;
       if (!((o.job && o.job.mate === this) || this.haulMate === o || this.helping === o)) continue;
-      if (o.load > o.capacity * 0.9) continue;   // full, off to tip: it is not the one this load waits for
-      best = Math.min(best, Math.hypot(o.root.position.x - p.x, o.root.position.z - p.z));
+      const q = o.root.position;
+      let d = Math.hypot(q.x - p.x, q.z - p.z);
+      if (o.load > o.capacity * 0.9) {
+        // full, off to tip: it comes back once tipped, so count its drive to the tip spot and back here (row 87: a
+        // truck tipping 10 m away is back in seconds); tipping where it stands (its steps only the tip's motions), its
+        // way back from there; full with nothing to do yet, it is not the one this load waits for
+        const st = o.steps;
+        let g = null;
+        if (st) for (let i = st.length - 1; i >= 0 && !g; i--) if (st[i].x !== undefined && st[i].x !== null) g = st[i];
+        if (g) d = Math.hypot(g.x - q.x, g.z - q.z) + Math.hypot(g.x - p.x, g.z - p.z);
+        else if (o.state !== 'working' && !(st && st.length)) continue;
+      }
+      best = Math.min(best, d);
     }
     return best;
   }
@@ -1538,10 +1679,11 @@ export class Excavator {
     this.idle = 0; this.strain = 0;
     const tr = this.truckInReach();
     if (tr) { this.dump = tr; return false; }
-    // a truck still far off (out hauling) or full: a short wait only (14 s, as the foreman's HOLD_NONE), then the load
-    // goes beside and the digging goes on, so the painted patch keeps moving (U's play test: up to a minute held with a
-    // full bucket); one close by with room is waited for
-    if (D.waited > 120 || this.parkWanted || !this.truckComing() || (D.waited > 14 && this.teamTruckDist() > 14)) { D.wait = false; return false; }
+    // a truck still far off (out hauling) or full: a short wait only (14 s, as the foreman's HOLD_NONE; 24 s for one
+    // tipping just past 14 m, a few seconds' drive away, row 87), then the load goes beside and the digging goes on, so
+    // the painted patch keeps moving (U's play test: up to a minute held with a full bucket); one close by is waited for
+    const far = D.waited > 14 ? this.teamTruckDist() : 0;
+    if (D.waited > 120 || this.parkWanted || !this.truckComing() || (D.waited > 14 && far > 20) || (D.waited > 24 && far > 14)) { D.wait = false; return false; }
     return true;
   }
   // pour up to `want` of the load out of the bucket's lip as real grains (grains.js pourLoad): caught by the truck's
