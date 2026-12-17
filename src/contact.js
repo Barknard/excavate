@@ -41,6 +41,14 @@ const HEAD_LOW = 2.3;             // a felling head whose pin is lower than this
 const HEAD_R0 = 0.55;             // and this wide round its pin (a head with no tilt part)
 const HEAD_R = 0.62, HEAD_FWD = 0.2, HEAD_AXIS = [-0.3, -0.85];   // or two shapes this wide down the tilting head (its own frame)
 const HEAD_REACH = 4.4;           // the furthest a felling head reaches from the feller's middle
+// Row 87: an excavator's arm held up (boom, stick and bucket over LOW) still meets a machine taller than its underside:
+// a truck creeping past drove into the boom or the bucket mid-swing. The arm as circles along it, each with its
+// underside's height; they count against a moving machine whose top (TOPS, measured off the models: the highest point
+// above its base) stands higher than that, and against nothing else (a bucket held over a truck's bed, clear of its
+// rim, or over a low skid steer is no stop). The excavator's own geometry (excavator.js): boom foot pin, boom and stick
+// lengths, the house's height on the tracks
+const ARM_P0 = [0.85, 0.95], ARM_L1 = 2.7, ARM_L2 = 1.7, ARM_UP = 0.68, ARM_R = 0.34, ARM_BR = 0.62, ARM_BOOM = [0.4, 0.6, 0.8, 1], ARM_STICK = [0.33, 0.67, 1];
+const TOPS = { excavator: 3.06, pickup: 2.62, bulldozer: 2.35, loader: 2.49, backhoe: 2.93, skidsteer: 1.82, grader: 2.43, dumptruck: 2.35, flatbed: 2.35, mixer: 3.31, watertruck: 2.43, roller: 2.34, logtruck: 3.5, feller: 3.03, rockbreaker: 2.47, snowplow: 2.35 };
 
 // bodies, fitted to the models (see the head comment): two or three circles as wide as the body along its length
 const STAB_X = 0.62, STAB_L = 0.83;   // a backhoe's stabiliser mount (out from its middle) and leg length (backhoe.js)
@@ -75,7 +83,7 @@ const PROPS = { boulder: [[0, 0.72]], boulder2: [[0, 0.66]], log: [[-0.36, 0.3],
 // for the route planners (nav, travel), the grains and the trees (fell.js), and a machine without a box.
 const INSET = new Set(['pickup', 'backhoe', 'skidsteer', 'grader', 'dumptruck', 'flatbed', 'mixer', 'watertruck', 'roller', 'logtruck', 'feller']);   // (see body())
 const BOX = {
-  // (not the excavator: it keeps its two body circles, see TURN)
+  excavator: [[-0.01, 1.51, 0, 1.13, 0.05]],   // (its tracks; the house turns above them, see TURN)
   pickup: [[-0.04, 1.96, 0, 0.95, 0.05]],
   bulldozer: [[-1.64, 0.26, 0, 0.5, 0.05], [0.04, 1.33, 0, 1.09, 0.05], [1.66, 0.2, 0, 1.17, 0.05]],
   loader: [[-1.92, 0.26, 0, 0.58, 0.05], [-0.77, 0.8, 0, 1.05, 0.05]],
@@ -98,9 +106,10 @@ const BOX = {
 // parts that turn on their own pivot (a digger's house, an articulated front frame): [part, pivot z, pivot x, boxes in
 // the part's own frame]; the boxes turn with the part
 const TURN = {
-  // (not the excavator: modelled, its house as it swings (corners 1.95 m from the pivot, a rounded box) met a truck
-  // waiting at its loading spot, and in the lake runs the digger stuck against it while the trucks waited; it keeps
-  // its two body circles until the loading spots stand clear of the swing, row 66)
+  // The excavator's house (row 87, back from row 66 now trucks load 3.74 m off, clear of its swing): its tail is
+  // rounded, not square, corners 1.95 from the pivot as measured off the model. The boom's foot, the one part of the
+  // house further out (2.08, high up at the front), goes with the arm (see feet)
+  excavator: ['upper', 0, 0, [[-0.21, 1.28, 0.02, 1.13, 0.15]]],
   feller: ['upper', 0, 0, [[-0.12, 0.95, 0.1, 0.79, 0.05]]],
   rockbreaker: ['upper', 0, 0, [[-0.06, 0.95, 0.1, 0.74, 0.05]]],
   loader: ['front', 0, 0, [[0.69, 0.7, 0, 1.05, 0.05]]],
@@ -189,9 +198,33 @@ export function feet(m) {
     R = Math.max(R, d + 0.72);
   }
   if (m.fhang) R = Math.max(R, HEAD_REACH);
+  // row 87: the excavator's arm when held up (the low bucket above covers it lower down)
+  m._nhi = 0;
+  if (m.kind === 'excavator' && m.pose && m.pose.y + ARM_UP >= LOW && typeof m.solveArm === 'function') R = Math.max(R, armUp(m));
   m._reach = R;
   m._feetF = FRAME;
   return out;
+}
+
+// the raised arm (row 87, see TOPS) into m._hi: [z, r, x, underside height over the base], m._nhi of them; returns how
+// far it reaches from the machine's middle
+function armUp(m) {
+  const p = m.pose, [a1, sa] = m.solveArm(p.r, p.y), H = m._hi || (m._hi = Array.from({ length: 8 }, () => [0, 0, 0, 0]));
+  const sw = Math.sin(p.swing), cw = Math.cos(p.swing);
+  const ex = ARM_P0[0] + ARM_L1 * Math.cos(a1), ey = ARM_P0[1] + ARM_L1 * Math.sin(a1);
+  let n = 0, R = 0;
+  const put = (d, y, r) => {
+    const c = H[n++]; c[0] = cw * d; c[1] = r; c[2] = sw * d; c[3] = y + ARM_UP - r * 0.8;
+    if (d + r > R) R = d + r;
+  };
+  for (const t of ARM_BOOM) put(ARM_P0[0] + (ex - ARM_P0[0]) * t, ARM_P0[1] + (ey - ARM_P0[1]) * t, ARM_R);
+  const wx = ex + ARM_L2 * Math.cos(sa), wy = ey + ARM_L2 * Math.sin(sa);
+  for (const t of ARM_STICK) put(ex + (wx - ex) * t, ey + (wy - ey) * t, ARM_R);
+  // the bucket hangs off the wrist toward its teeth (pose.th: the bucket's angle)
+  const th = p.th === undefined ? -1.6 : p.th;
+  put(wx + 0.45 * Math.cos(th), wy + 0.45 * Math.sin(th) - 0.1, ARM_BR);
+  m._nhi = n;
+  return R;
 }
 
 // world circles of a machine at a pose, into a flat array (returns the count of numbers written)
@@ -240,13 +273,19 @@ function shapes(m) {
       L[k++] = dx * s + dz * c; L[k++] = dx * c - dz * s; L[k++] = t ? HEAD_R : HEAD_R0; L[k++] = 0; L[k++] = 0; L[k++] = 0;
     }
   }
+  m._nT = k / 6;   // all of the above: what tools === true places
+  // row 87: a raised arm last (placed only for 'tall', see TOPS); its undersides in m._hiY
+  if (m._nhi > 0) {
+    const Y = m._hiY || (m._hiY = new Float64Array(8));
+    for (let i = 0; i < m._nhi; i++) { const d = m._hi[i]; L[k++] = d[0]; L[k++] = d[2]; L[k++] = d[1]; L[k++] = 0; L[k++] = 0; L[k++] = 0; Y[i] = d[3]; }
+  }
   return k / 6;
 }
 // the shapes at a pose into a flat world array, 7 numbers each [x, z, r, hz, hx, sin, cos] (the shape's own heading);
-// all (tools true), the body (false) or only its fixed part (0: no turning house or front frame); returns the count of
-// numbers written
+// all (tools true), the body (false) or only its fixed part (0: no turning house or front frame), or all and a raised
+// arm ('tall', row 87); returns the count of numbers written
 function placeS(m, x, z, h, out, tools = true) {
-  const n = shapes(m), L = m._lp, use = tools === true ? n : tools === false ? m._np : m._ns, s = Math.sin(h), c = Math.cos(h);
+  const n = shapes(m), L = m._lp, use = tools === 'tall' ? n : tools === true ? m._nT : tools === false ? m._np : m._ns, s = Math.sin(h), c = Math.cos(h);
   let k = 0;
   for (let i = 0; i < use * 6; i += 6) {
     const zc = L[i], xc = L[i + 1], w = L[i + 5];
@@ -259,7 +298,7 @@ function placeS(m, x, z, h, out, tools = true) {
 // four steps on, then the move rule); made again if it moved since. The array is left in PW.
 let PW = null;
 function placeHere(o, tools) {
-  const C = o._wc || (o._wc = {}), key = tools === true ? 't' : tools === false ? 'b' : 'f';
+  const C = o._wc || (o._wc = {}), key = tools === 'tall' ? 'a' : tools === true ? 't' : tools === false ? 'b' : 'f';
   const c = C[key] || (C[key] = { f: -1, x: NaN, z: NaN, h: NaN, n: 0, w: new Float64Array(168) });
   const p = o.root.position, h = o.heading || 0;
   if (c.f !== FRAME || c.x !== p.x || c.z !== p.z || c.h !== h) { c.n = placeS(o, p.x, p.z, h, c.w, tools); c.f = FRAME; c.x = p.x; c.z = p.z; c.h = h; }
@@ -359,17 +398,23 @@ export function overlapAt(m, x, z, h, gap = 0, toolsOf = true) {
   const n = placeS(m, x, z, h, WA), R = m._reach;
   let sum = 0, best = 0, who = null;
   const fleet = m.fleet || [];
+  // (row 87: a machine this tall meets a raised excavator arm lower than its top)
+  const top = toolsOf === true && TOPS[m.kind] !== undefined ? m.root.position.y + TOPS[m.kind] : -Infinity;
   for (const o of fleet) {
     if (o === m || !o.root) continue;
     const op = o.root.position;
     feet(o);
     const lim = R + o._reach + gap, dx = op.x - x, dz = op.z - z;
     if (dx > lim || dx < -lim || dz > lim || dz < -lim || dx * dx + dz * dz > lim * lim) continue;
-    const no = placeHere(o, toolsOf), W = PW;
+    const arm = o._nhi > 0 && top > -Infinity;
+    const no = placeHere(o, arm ? 'tall' : toolsOf), W = PW, nT = arm ? o._nT * 7 : no, oy = o.root.position.y;
     let s = 0;
     // the deepest touch between the two, not the sum: a fitted box and the house turning on it are one contact, and
     // the gap would count once for each of them
-    for (let i = 0; i < n; i += 7) for (let j = 0; j < no; j += 7) { const d = pairDepth(WA, i, W, j, gap); if (d > s) s = d; }
+    for (let i = 0; i < n; i += 7) for (let j = 0; j < no; j += 7) {
+      if (j >= nT && oy + o._hiY[(j - nT) / 7] >= top) continue;   // an arm held over this machine's top
+      const d = pairDepth(WA, i, W, j, gap); if (d > s) s = d;
+    }
     if (s > 0) { sum += s; if (s > best) { best = s; who = o; } }
   }
   let nl = -1;
@@ -448,6 +493,40 @@ export function toolPress(m) {
     if (d > hit.depth) { hit.depth = d; hit.who = o; }
     sum += d;
   }
+  return sum;
+}
+
+// Row 87: how far an excavator's house and raised arm, swung to w (its house's turn, radians), press into the other
+// machines' bodies (the arm only into a machine taller than its underside, see TOPS); hit.who the deepest. For
+// excavator.js to hold its swing while it would press deeper (as feller.js holds on toolPress), so the house's tail or
+// the arm never swings into a truck standing by.
+export function swingPress(m, w) {
+  const T = TURN[m.kind], part = T && m[T[0]];
+  hit.who = null; hit.depth = 0;
+  if (!part) return 0;
+  const w0 = part.rotation.y, s0 = m.pose ? m.pose.swing : 0, f0 = m._feetF;
+  part.rotation.y = w; if (m.pose) m.pose.swing = w; m._feetF = -1;
+  const p = m.root.position, n = placeS(m, p.x, p.z, m.heading || 0, WA, 'tall'), R = m._reach;
+  const i0 = m._ns * 7, i1 = m._np * 7, a0 = m._nT * 7, nh = m._nhi | 0, my = p.y;
+  part.rotation.y = w0; if (m.pose) m.pose.swing = s0; m._feetF = -1;
+  let sum = 0;
+  for (const o of m.fleet || []) {
+    if (o === m || !o.root) continue;
+    const op = o.root.position;
+    feet(o);
+    const lim = R + o._reach, dx = op.x - p.x, dz = op.z - p.z;
+    if (dx > lim || dx < -lim || dz > lim || dz < -lim || dx * dx + dz * dz > lim * lim) continue;
+    const no = placeS(o, op.x, op.z, o.heading || 0, WB, false), top = TOPS[o.kind] === undefined ? Infinity : op.y + TOPS[o.kind];
+    let d = 0;
+    for (let i = i0; i < i1; i += 7) for (let j = 0; j < no; j += 7) { const q = pairDepth(WA, i, WB, j, 0); if (q > d) d = q; }
+    for (let i = a0, e = a0 + nh * 7; i < e && i < n; i += 7) {
+      if (my + m._hiY[(i - a0) / 7] >= top) continue;
+      for (let j = 0; j < no; j += 7) { const q = pairDepth(WA, i, WB, j, 0); if (q > d) d = q; }
+    }
+    if (d > hit.depth) { hit.depth = d; hit.who = o; }
+    sum += d;
+  }
+  feet(m);   // (back to the house as it stands)
   return sum;
 }
 
