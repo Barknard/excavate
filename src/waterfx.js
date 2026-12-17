@@ -6,10 +6,14 @@
 //   new WaterFx(sand)   .group goes in the scene; .uniforms.uScale is set with the zoom, .uniforms.uTint with the light
 //   ring(x, z, r0)      a ring that spreads out from x,z
 //   update(dt)          returns true while anything is showing
+//   Row 95: the winter's ice (sim.js ice[]): a pale, glassy sheet over every iced cell, one draw call while there is any
 import * as THREE from 'three';
 import { BLOCK, WATER_PACE } from './sim.js';
 
 const FLECKS = 420, RINGS = 14;
+// row 95: the most iced cells the sheet draws (four corners each, so the corner indices fit in 16 bits), how far above
+// the ground it sits, and how often (frames) it looks again for ice dug away or buried while nothing new froze
+const ICE_Q = 16000, ICE_LIFT = 0.006, ICE_LOOK = 30, ICE_GAP = 6;
 
 export class WaterFx {
   constructor(sand) {
@@ -63,6 +67,81 @@ export class WaterFx {
     this.pourClock = 0;
     this.wetList = new Int32Array(sand.nb * sand.nb);
     this.tint = this.uniforms.uTint.value;
+    // ---- row 95: the ice sheet ----
+    const ig = new THREE.BufferGeometry();
+    this.icePos = new Float32Array(ICE_Q * 4 * 3); this.iceNrm = new Float32Array(ICE_Q * 4 * 3);
+    ig.setAttribute('position', new THREE.BufferAttribute(this.icePos, 3).setUsage(THREE.DynamicDrawUsage));
+    ig.setAttribute('normal', new THREE.BufferAttribute(this.iceNrm, 3).setUsage(THREE.DynamicDrawUsage));
+    const ix = new Uint16Array(ICE_Q * 6);
+    for (let q = 0; q < ICE_Q; q++) ix.set([q * 4, q * 4 + 2, q * 4 + 1, q * 4 + 1, q * 4 + 2, q * 4 + 3], q * 6);
+    ig.setIndex(new THREE.BufferAttribute(ix, 1));
+    ig.setDrawRange(0, 0);
+    // glassy and pale blue: it takes the day's light (uTint), shows the sky brighter at a low angle and a soft glint of
+    // the sun, with faint frosty streaks frozen into it (fixed to the ground, so nothing flickers)
+    const im = new THREE.ShaderMaterial({
+      uniforms: { uTint: this.uniforms.uTint }, transparent: true, depthWrite: false,
+      polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+      vertexShader: `
+        varying vec3 vN; varying vec3 vW;
+        void main(){ vN = normal; vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
+      fragmentShader: `
+        uniform vec3 uTint; varying vec3 vN; varying vec3 vW;
+        float h2(vec2 p){ return fract(sin(dot(p, vec2(41.3, 289.1))) * 43758.5453); }
+        void main(){
+          vec3 n = normalize(vN), v = normalize(cameraPosition - vW), L = normalize(vec3(0.45, 0.8, 0.35));
+          float fr = pow(1.0 - max(dot(n, v), 0.0), 3.0);
+          float sp = pow(max(dot(reflect(-L, n), v), 0.0), 36.0);
+          float st = h2(floor(vW.xz * vec2(3.0, 0.7) + vec2(0.0, floor(vW.x * 1.7)))) ;
+          vec3 c = mix(vec3(0.74, 0.87, 0.95), vec3(0.93, 0.97, 1.0), 0.35 * fr + 0.12 * step(0.82, st));
+          c *= 0.82 + 0.18 * max(dot(n, L), 0.0);
+          c += vec3(0.55) * sp;
+          gl_FragColor = vec4(c * uTint, 0.78 + 0.15 * fr);
+          #include <colorspace_fragment>
+        }`,
+    });
+    this.iceMesh = new THREE.Mesh(ig, im);
+    this.iceMesh.frustumCulled = false; this.iceMesh.renderOrder = 2; this.iceMesh.visible = false;
+    this.group.add(this.iceMesh);
+    this.iceVer = -1; this.iceLook = 0; this.iceN = 0;
+  }
+
+  // Row 95: lay the ice sheet over the iced cells again (sim.js iceCells). Each iced cell is a quad between its corners;
+  // a corner stands at the highest iced cell round it, so neighbouring cells join into one smooth sheet.
+  buildIce() {
+    const s = this.sand, n = s.n, dx = s.dx, H = s.size / 2, x0 = (s.ox || 0) - H, z0 = (s.oz || 0) - H, h = s.h;
+    const L = s.iceCells(), P = this.icePos, Nr = this.iceNrm;
+    const cornerH = (ci, cj, own) => {
+      let m = own;
+      for (let dj = -1; dj <= 0; dj++) for (let di = -1; di <= 0; di++) {
+        const i = ci + di, j = cj + dj;
+        if (i < 0 || j < 0 || i >= n || j >= n) continue;
+        const k = j * n + i;
+        if (h[k] > m && s.iced(k)) m = h[k];
+      }
+      return m + ICE_LIFT;
+    };
+    let q = 0;
+    for (let t = 0; t < L.length && q < ICE_Q; t++) {
+      const k = L[t];
+      if (!s.iced(k)) continue;
+      const i = k % n, j = (k / n) | 0, hk = h[k];
+      const a = cornerH(i, j, hk), b = cornerH(i + 1, j, hk), c = cornerH(i, j + 1, hk), d = cornerH(i + 1, j + 1, hk);
+      const xa = x0 + i * dx, za = z0 + j * dx, o = q * 12;
+      P[o] = xa; P[o + 1] = a; P[o + 2] = za;
+      P[o + 3] = xa + dx; P[o + 4] = b; P[o + 5] = za;
+      P[o + 6] = xa; P[o + 7] = c; P[o + 8] = za + dx;
+      P[o + 9] = xa + dx; P[o + 10] = d; P[o + 11] = za + dx;
+      let nx = -((b - a) + (d - c)) * 0.5, nz = -((c - a) + (d - b)) * 0.5, ny = dx;
+      const l = Math.hypot(nx, ny, nz); nx /= l; ny /= l; nz /= l;
+      for (let v = 0; v < 4; v++) { Nr[o + v * 3] = nx; Nr[o + v * 3 + 1] = ny; Nr[o + v * 3 + 2] = nz; }
+      q++;
+    }
+    const g = this.iceMesh.geometry;
+    // (only the part in use goes up to the GPU)
+    for (const a of [g.attributes.position, g.attributes.normal]) { a.clearUpdateRanges(); a.addUpdateRange(0, Math.max(1, q * 12)); a.needsUpdate = true; }
+    g.setDrawRange(0, q * 6);
+    this.iceMesh.visible = q > 0;
+    this.iceN = q;
   }
 
   ring(x, z, r0 = 0.15, grow = 1.0, life = 1.1, opacity = 0.6) {
@@ -100,6 +179,17 @@ export class WaterFx {
   update(dt) {
     const s = this.sand, n = s.n, dx = s.dx, H = s.size / 2;
     let busy = false;
+    // row 95: the ice sheet, again whenever ice froze or the window moved, and now and then for ice dug away or buried
+    if (s.ice) {
+      // (while it freezes, at most every ICE_GAP frames: a bank the river keeps wetting freezes a little each frame)
+      this.iceLook++;
+      if ((s.iceVer !== this.iceVer && this.iceLook >= ICE_GAP) || (s.iceList.length && this.iceLook >= ICE_LOOK)) {
+        const grew = s.iceVer !== this.iceVer;
+        this.iceVer = s.iceVer; this.iceLook = 0;
+        this.buildIce();
+        if (grew) busy = true;
+      }
+    } else if (this.iceMesh.visible) { this.iceMesh.visible = false; this.iceN = 0; }
     // rings where water is being poured (a new one about every 0.18 s, at the newest pour)
     this.pourClock += dt;
     if (s.pours.length) {

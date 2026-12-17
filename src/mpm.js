@@ -27,7 +27,7 @@
 
 import * as THREE from 'three';
 import { toonGradient } from './toon.js';
-import { GROUND } from './sim.js';
+import { GROUND, frictionTan } from './sim.js';
 
 export const MPM = typeof location !== 'undefined' && /[?&]grains=mpm\b/.test(location.search || '');
 
@@ -120,8 +120,8 @@ export class Mpm {
     let put = 0;
     const k = Math.max(1, Math.round(vol / PV));
     const m = mat >= 0 ? mat : s.inside(x, z) ? s.materialAt(x, z) : 0;
-    const tan = (GROUND[m] && GROUND[m].tan) || 0.75, wet = Math.min(1, moist);
-    const al = alphaOf(tan * (wet < 0.5 ? 1 + wet * 0.6 : 1.3 - (wet - 0.5) * 1.6));
+    // (row 98: each kind's own friction, damp and soaked, from materials.js phi, as the height field uses)
+    const al = alphaOf(GROUND[m] ? frictionTan(m, moist) : 0.75);
     let ri = -1;
     if (to) { ri = this.recv.indexOf(to); if (ri < 0) { ri = this.recv.length; this.recv.push(to); } }
     for (let q = 0; q < k; q++) {
