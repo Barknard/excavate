@@ -170,7 +170,8 @@ export class Input {
       if (k === '-' || k === '_') hooks.zoomBy(1.2);
       if (k === '1' || k === '2' || k === '3' || k === '4') hooks.select(TOOLS[+k - 1]);
       if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'w', 'a', 's', 'd'].includes(k)) { this.keys.add(k); hooks.wake(); e.preventDefault(); }
-      if (k === 'Escape') this.marker.cancel();
+      // Escape: a half-drawn stroke or road goes, and the picked machine or tool is put down (row 93); its orders run on
+      if (k === 'Escape') { this.marker.cancel(); if (this.roadDraw) this.roadEnd(true); hooks.select(null); }
     });
     window.addEventListener('keyup', (e) => { const k = e.key.length === 1 ? e.key.toLowerCase() : e.key; this.keys.delete(k); });
     window.addEventListener('blur', () => this.keys.clear());
@@ -285,6 +286,7 @@ export class Input {
     if (m && this.workHint === false && typeof m.canWorkAt === 'function') return this.setCursor(cursorFor('no'));
     // the tower crane: its picture over something the hook can pick up, a "no" sign where the hook can't reach
     if (m && this.craneHint) return this.setCursor(cursorFor(this.craneHint === 'hook' ? 'crane' : 'no'));
+    if (!m && !this.tool) return this.setCursor('default');   // (row 93) nothing picked
     if (!m && this.tool === 'push') return this.setCursor(cursorFor(this.held ? 'grab' : 'push'));   // the hand: open, or holding
     this.setCursor(m ? cursorFor(this.jobs ? this.jobs.cursorId(m) : machineCursorId(m.action)) : cursorFor(this.tool === 'road' ? 'grade' : this.tool));
   }
@@ -422,7 +424,7 @@ export class Input {
     }
     if (this.ptrs.size > 2) return this.dropped('many-fingers', e);
     // the mouse's right or middle button looks around
-    if (e.pointerType === 'mouse' && (e.button === 1 || e.button === 2)) { p.mode = 'pan'; if (e.button === 2 && this.machine && !this.asleep) p.assistTo = this.machineAt(p.x, p.y); return; }   // (crew hook: assistPick)
+    if (e.pointerType === 'mouse' && (e.button === 1 || e.button === 2)) { p.mode = 'pan'; p.rightUp = e.button === 2; if (e.button === 2 && this.machine && !this.asleep) p.assistTo = this.machineAt(p.x, p.y); return; }   // (crew hook: assistPick)
     if (this.asleep) return this.dropped('asleep', e);
     if (this.hooks.place && this.hooks.place.placing) { p.mode = 'place'; p.grab = this.hooks.place.grab(p.x, p.y); return; }   // a quick-build plan waiting to be placed (buildjob.js)
     p.machine = this.machineAt(p.x, p.y);
@@ -564,7 +566,12 @@ export class Input {
     if (!p) return;
     e.preventDefault();
     if (this.ptrs.size < 2) this.pinch = null;
-    if (p.mode === 'pan' || p.mode === 'pan2') { if (p.assistTo && !p.moved) this.assistPick(p.assistTo); return; }   // (crew hook: assistPick)
+    if (p.mode === 'pan' || p.mode === 'pan2') {
+      if (p.assistTo && !p.moved) this.assistPick(p.assistTo);   // (crew hook: assistPick)
+      // (row 93) a right click on empty ground with a machine picked puts it down (a right drag still looks around)
+      else if (p.rightUp && !p.moved && !p.assistTo && this.machine && !this.machineAt(p.x, p.y)) this.hooks.select(null);
+      return;
+    }
     const quick = performance.now() - p.t0 < TAP_MS && !p.moved;
     if (p.mode === 'place') { this.hooks.place.letGo(p.x, p.y, !p.moved); this.hooks.wake(); this.updateCursor(null); return; }
     if (this.asleep) { if (quick && this.ptrs.size === 0) this.sleepyTap(); return; }

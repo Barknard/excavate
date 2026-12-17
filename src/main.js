@@ -206,7 +206,7 @@ function buildSelBox(m) {
   for (const o of [outer, inner]) { o.frustumCulled = false; selBox.add(o); }
   selBox.visible = true;
 }
-const stopSign = new StopSign({ camera, canvas, onStop(m) {
+const stopSign = new StopSign({ camera, canvas, onDone() { audio.tock(); select(null); }, onStop(m) {
   builder.release(m, false);   // a machine building a scene stops building it (the build goes on without it)
   m.stopNow();
   if (input.machine === m) marker.cancel();
@@ -409,6 +409,16 @@ function updateCamera(dt) {
 
 // ---------------- what the finger does: a hand tool or a machine ----------------
 function select(s) {
+  // (row 93) null puts down the picked machine or tool: nothing picked, the machine's running orders carry on
+  if (s === null) {
+    if (input.sel === null) return;
+    input.setSelection(null);
+    for (const m of fleet) m.selected = false;
+    buildSelBox(null); cam.follow = null;
+    toolbar.show(null, input.brushR);
+    wakeRender();
+    return;
+  }
   if (typeof s !== 'string' && !fleet.includes(s)) return;
   input.setSelection(s);
   for (const m of fleet) m.selected = m === s;
