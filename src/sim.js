@@ -29,9 +29,10 @@ export const BLOCK = 16;
 const DOUBLE_FIELDS = ['ox', 'oz', 'bound', 'roughOff', 'seaLevel', 'seaIn', 'seaOut', 'maxD', 'maxU', 'poured', 'soaked', 'dried', 'lost', 'waterTotal', 'moistTotal', 'lastMoved', 'sedOut', 'seeped', 'dryMul'];
 
 // The kinds of ground and all their numbers live in materials.js (the one material table).
-import { GROUND, feelOf, packEase } from './materials.js';
+import { GROUND, KIND, feelOf, packEase } from './materials.js';
 import { GroundQuery } from './ground.js';
 import { season } from './season.js';
+const KIND_ASPHALT = KIND.asphalt;
 export { GROUND };
 export const GROUND_LAYER = 0.004;  // this much of a new kind landed on a cell (all at once or bit by bit) covers it
 const GROUND_SEED = 7;              // the starting patches are the same every fresh fill
@@ -1099,6 +1100,84 @@ export class Sand {
   }
 
   // a wheel rolling along packs the ground under it toward `to` (0..1), by `rate` of the way each call
+  // Row 81 (road layers; C's road job calls these): settle what has been poured on a strip into one even course of
+  // kind g, `thick` deep. strip: { pts: [{ x, z }, ...] (the road's middle line), w: its width }. The strip's own
+  // ground is spread level across the road and smooth along it (bins of about half a metre, each kept to its own
+  // volume, then eased with their neighbours), so no sand is made or lost; the top `thick` of it becomes kind g, dry
+  // for asphalt, and it is spread, not yet rolled (pack 150 or more). Returns how many cells it laid.
+  layCourse(strip, g, thick) {
+    const pts = strip && strip.pts, n = this.n, dx = this.dx, h = this.h;
+    if (!pts || pts.length < 2 || !(strip.w > 0) || !(thick > 0)) return 0;
+    const half = strip.w / 2, rock = this.rock;
+    // arc length at each point, and the bounds of the strip in cells
+    const L = [0];
+    for (let q = 1; q < pts.length; q++) L.push(L[q - 1] + Math.hypot(pts[q].x - pts[q - 1].x, pts[q].z - pts[q - 1].z));
+    let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9;
+    for (const p of pts) { x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x); z0 = Math.min(z0, p.z); z1 = Math.max(z1, p.z); }
+    const [ia, ja] = this.toCell(x0 - half, z0 - half), [ib, jb] = this.toCell(x1 + half, z1 + half);
+    const i0 = Math.max(1, Math.floor(ia)), j0 = Math.max(1, Math.floor(ja)), i1 = Math.min(n - 2, Math.ceil(ib)), j1 = Math.min(n - 2, Math.ceil(jb));
+    const BIN = 0.5, NBIN = Math.max(1, Math.ceil(L[L.length - 1] / BIN) + 1);
+    const sum = new Float64Array(NBIN), cnt = new Float64Array(NBIN), ks = [], tb = [];
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const x = this.ox - this.size / 2 + (i + 0.5) * dx, z = this.oz - this.size / 2 + (j + 0.5) * dx;
+      // the nearest point on the middle line
+      let best = 1e9, bt = 0;
+      for (let q = 1; q < pts.length; q++) {
+        const ax = pts[q - 1].x, az = pts[q - 1].z, ux = pts[q].x - ax, uz = pts[q].z - az, l2 = ux * ux + uz * uz;
+        const t = l2 > 0 ? Math.max(0, Math.min(1, ((x - ax) * ux + (z - az) * uz) / l2)) : 0;
+        const d = Math.hypot(x - ax - ux * t, z - az - uz * t);
+        if (d < best) { best = d; bt = L[q - 1] + t * Math.sqrt(l2); }
+      }
+      if (best > half) continue;
+      const k = j * n + i, b = Math.min(NBIN - 1, Math.floor(bt / BIN));
+      ks.push(k); tb.push(bt / BIN); sum[b] += h[k]; cnt[b]++;
+    }
+    if (!ks.length) return 0;
+    // each bin's level, eased along the road (and filled where a bin caught no cells)
+    const lev = new Float64Array(NBIN);
+    for (let b = 0; b < NBIN; b++) lev[b] = cnt[b] ? sum[b] / cnt[b] : NaN;
+    for (let b = 0; b < NBIN; b++) if (Number.isNaN(lev[b])) { let a = b - 1; while (a >= 0 && Number.isNaN(lev[a])) a--; let c = b + 1; while (c < NBIN && Number.isNaN(lev[c])) c++; lev[b] = a >= 0 && c < NBIN ? (lev[a] + lev[c]) / 2 : a >= 0 ? lev[a] : lev[c]; }
+    const sm = new Float64Array(NBIN);
+    for (let b = 0; b < NBIN; b++) sm[b] = (lev[Math.max(0, b - 1)] + 2 * lev[b] + lev[Math.min(NBIN - 1, b + 1)]) / 4;
+    let before = 0, after = 0;
+    const tgt = new Float64Array(ks.length);
+    for (let q = 0; q < ks.length; q++) {
+      const f = tb[q] - 0.5, b = Math.max(0, Math.min(NBIN - 1, Math.floor(f))), c = Math.min(NBIN - 1, b + 1), u = Math.max(0, Math.min(1, f - b));
+      tgt[q] = sm[b] + (sm[c] - sm[b]) * u; before += h[ks[q]]; after += tgt[q];
+    }
+    const fix = (before - after) / ks.length;   // (what the easing moved, given back evenly: no sand made or lost)
+    for (let q = 0; q < ks.length; q++) {
+      const k = ks[q];
+      let y = tgt[q] + fix;
+      if (rock !== null && y < rock[k]) y = rock[k];
+      h[k] = y;
+      if (this.mat[k] !== g) { this.under[k] = this.mat[k]; this.mat[k] = g; }
+      this.top[k] = this.under[k] === g ? 0 : Math.max(GROUND_LAYER, thick); this.fresh[k] = 0;
+      if (g === KIND_ASPHALT) this.m[k] = 0;
+      if (this.pack[k] < 150) this.pack[k] = 150;
+    }
+    this.wakeCells(i0, j0, i1, j1); this.markDirtyCells(i0 - 1, j0 - 1, i1 + 1, j1 + 1);
+    return ks.length;
+  }
+
+  // Row 81: a roller's drum over (x, z), radius r: packs the ground toward fully rolled (pack 255) and irons out small
+  // bumps under it (each cell eased toward the drum's mean, which keeps the sand). Call it as the roller goes.
+  roll(x, z, r, rate = 0.5) {
+    const n = this.n, h = this.h, [ci, cj] = this.toCell(x, z);
+    const rc = Math.max(1, r / this.dx), rc2 = rc * rc;
+    const i0 = Math.max(0, Math.floor(ci - rc)), i1 = Math.min(n - 1, Math.ceil(ci + rc));
+    const j0 = Math.max(0, Math.floor(cj - rc)), j1 = Math.min(n - 1, Math.ceil(cj + rc));
+    let s = 0, c = 0;
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) if ((i - ci) ** 2 + (j - cj) ** 2 <= rc2) { s += h[j * n + i]; c++; }
+    if (!c) return;
+    const mean = s / c, e = Math.min(1, rate);
+    let moved = 0;
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) if ((i - ci) ** 2 + (j - cj) ** 2 <= rc2) { const k = j * n + i, d = (mean - h[k]) * e; if (this.rock === null || h[k] + d >= this.rock[k]) { h[k] += d; moved += d; } }
+    if (Math.abs(moved) > 1e-9) { const k = Math.round(cj) * n + Math.round(ci); h[k] -= moved; }   // (bedrock kept a cell from moving: square the sand)
+    this.packAt(x, z, r, 1, rate);
+    this.wakeCells(i0, j0, i1, j1);
+  }
+
   packAt(x, z, r, to = 0.6, rate = 0.3) {
     const n = this.n, pk = this.pack, tgt = Math.min(255, to * 255);
     const [ci, cj] = this.toCell(x, z);
