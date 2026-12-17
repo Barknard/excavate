@@ -19,6 +19,9 @@ const WL = {
   L: { pivot: [1.8, 0.25], armL: 2.2, lip: [0.72, -0.42], G: [-0.69, 0], C: [-0.478, 0.55], M: [-0.162, 0.5], H: [0.67, 0.5], dumpTilt: -0.6,
     width: 2.0, depth: 0.18, run: 1.8, digSpeed: 0.7, back: 2.0, truck: true, dumpReach: 2.25, blob: 1 },
 };
+// row 103: the most the loader bends at its middle hinge (radians, between the two halves), and the back frame's share
+// of the bend (the front turns by the rest): about half each, as the hinge sits about midway between the axles
+const WL_BEND = 0.34, WL_REAR = 0.45;
 export class WheelLoader extends LoaderBase {
   static SPEC = WL;
   constructor(o) { super(o, WL); }
@@ -26,7 +29,10 @@ export class WheelLoader extends LoaderBase {
   static buildTemplate() {
     const root = new THREE.Group();
     const m = mats();
-    // ---- rear frame: cab, engine, counterweight
+    // ---- rear frame: cab, engine, counterweight (its own group: it swings the other way from the front when the
+    // loader steers, both halves turning about the hinge, row 103)
+    const rear = new THREE.Group(); rear.name = 'rear';
+    root.add(rear);
     const b = new CB();
     b.add(box(0.5, 0.35, 0.3), DK, 0, 0.65, -0.08);                                // hinge
     b.add(rbox(1.1, 0.45, 1.8, 0.06), Y, 0, 0.76, -1.1);
@@ -43,18 +49,18 @@ export class WheelLoader extends LoaderBase {
       b.add(box(0.44, 0.05, 0.95), Y, sx * 0.85, 1.02, -1.05);                     // rear fenders
       b.add(box(0.44, 0.22, 0.05), Y, sx * 0.85, 0.92, -0.58, 0.4, 0, 0);
     }
-    tailLamps(b, root, 0.48, 1.15, -2.175, 0.12, 0.08, 'in');                       // brake and reverse lights (lights.js)
+    tailLamps(b, rear, 0.48, 1.15, -2.175, 0.12, 0.08, 'in');                       // brake and reverse lights (lights.js)
     const ex = stack(b, -0.3, 1.5, -1.3, 0.45);
     precleaner(b, 0.3, 1.5, -1.25);
     ladder(b, 0.6, 0.3, 1.0, -0.15);
     rails(b, [[0.55, 1.1, -1.85], [0.58, 1.6, -1.6], [0.58, 1.6, -1.1]]);
     const l0 = lamp(b, 0.38, roofY + 0.06, -0.04), l1 = lamp(b, -0.38, roofY + 0.06, -0.04);
     FD.loaderBody(b);
-    b.build(root);
-    marker(root, 'beaconAt', 0, roofY, -0.85);
-    marker(root, 'exhaustAt', ...ex);
-    lampMarker(root, 0, l0); lampMarker(root, 1, l1);
-    axle(root, 'wR', [0.85, -0.85], 0.48, 0.36, -1.05, Y);
+    b.build(rear);
+    marker(rear, 'beaconAt', 0, roofY, -0.85);
+    marker(rear, 'exhaustAt', ...ex);
+    lampMarker(rear, 0, l0); lampMarker(rear, 1, l1);
+    axle(rear, 'wR', [0.85, -0.85], 0.48, 0.36, -1.05, Y);
 
     // ---- front frame (articulates at the hinge): loader tower, axle, fenders
     const front = new THREE.Group(); front.name = 'front';
@@ -99,7 +105,7 @@ export class WheelLoader extends LoaderBase {
   }
 
   rigMore() {
-    this.front = this.part('front');
+    this.front = this.part('front'); this.rear = this.part('rear');
     this.wF = this.part('wF'); this.wR = this.part('wR');
     this.liftRam = new Ram(this.front, 0.07, 0.6, Y, [-0.55, 0.55]);
     this.tiltRam = new Ram(this.front, 0.075, 0.55, Y, [0]);
@@ -113,9 +119,14 @@ export class WheelLoader extends LoaderBase {
     this.tiltRam.set(this._a2, tr(0.45, 1.08, this._b2));
   }
   animate(dt) {
-    const st = clamp(this.kappa * 1.2, -0.34, 0.34);   // (no further: the lift arms swing back into the cab front, row 66)
+    // steering bends the loader at its middle hinge (row 103): the front frame turns into the curve and the back
+    // frame, cab and engine with it, swings the other way, each by its share of the bend, so the back wheels follow
+    // the front ones round instead of the whole back end staying straight. The bend between the two halves goes no
+    // further than WL_BEND (the lift arms swing back into the cab front past it, row 66)
+    const st = clamp(this.kappa * 1.2, -WL_BEND, WL_BEND);
     this.steerVis += (st - this.steerVis) * Math.min(1, dt * 4);
-    this.front.rotation.y = this.steerVis;
+    this.front.rotation.y = this.steerVis * (1 - WL_REAR);
+    this.rear.rotation.y = -this.steerVis * WL_REAR;
     const a = this.travel / 0.48;
     this.wF.rotation.x = a; this.wR.rotation.x = a;
     this.applyArms();
