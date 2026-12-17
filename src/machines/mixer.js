@@ -185,7 +185,6 @@ export class MixerTruck extends TruckBase {
       this.footG[k].position.y = -d;
     }
   }
-  levelK() { const L = this.legs || 0; return ease(clamp(L * 2 - 1, 0, 1)); }   // row 97: its jacks down level it (machine.js)
   folded() { return this.legs < 0.01 && Math.abs(wrapAngle(this.bp.yaw - FOLDED.yaw)) < 0.02 && this.bp.a1 < 0.02 && this.bp.q2 > FOLDED.q2 - 0.02; }
 
   // the boom pose that puts the hose over (x, z) (world), into out
