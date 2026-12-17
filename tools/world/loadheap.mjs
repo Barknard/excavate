@@ -62,6 +62,18 @@ for (let k = 0; k < 4; k++) {
   if (spilt > 0 && szs < 2.5) fails.push('a hard stop spilt somewhere other than over the front');
   if (Math.abs(in0 - spilt - H.total) > 0.5) fails.push('slop lost sand: ' + (in0 - spilt - H.total).toFixed(2));
 }
+// an ordinary haul with a brim-full bed: five rounds of a start, a stop and a turn each way at about 0.2 g (the most the
+// truck-assist run's truck leans 9 frames in 10) lose a little the first time and then ride; a hard stop after still dumps
+{
+  const H = bed(); let load = 0; for (let f = 0; f < 110; f++) { H.hit((rnd() - 0.5) * 1.6, 0.2 + rnd() * 2.6); load += 1.6; H.sync(load, 0.2, 0); if (f % 22 === 21) for (let p = 0; p < 50; p++) H.sync(load, 0.2, 0); }
+  const in0 = load; let spilt = 0, hard = 0;
+  const push = (ax, az, n) => { let s = 0; for (let f = 0; f < n; f++) { const v = H.slosh(ax, az); s += v; load -= v; H.poured(v); H.sync(load, 0.2, 0); } return s; };
+  for (let r = 0; r < 5; r++) spilt += push(0, 2, 60) + push(0, 0, 30) + push(0, -2, 60) + push(0, 0, 30) + push(1.5, 0, 60) + push(-1.5, 0, 60) + push(0, 0, 30);
+  hard = push(0, -6, 40) + push(0, 0, 20);
+  rows.push({ name: 'haul', in: +in0.toFixed(1), spilt: +spilt.toFixed(2), share: +(spilt / in0).toFixed(3), hardStopAfter: +hard.toFixed(2) });
+  if (spilt / in0 > 0.03) fails.push(`an ordinary haul spilt ${(100 * spilt / in0).toFixed(1)}% of a full truck (at most 3%)`);
+  if (!(hard > 0.1)) fails.push('a hard stop after an ordinary haul spilt nothing');
+}
 // a full excavator bucket (its real shell, excavator.js) swung round and driven: a normal swing or drive dribbles a
 // little, never a fifth of the load (lane V counted 17 of 45 a bite before the lean only spilt downhill)
 {

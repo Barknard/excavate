@@ -32,8 +32,10 @@ import { GROUND } from './materials.js';
 
 const _c = new THREE.Color(), _hv = new THREE.Vector3();
 // slosh: a lean (push over g) under SLOSH_HOLD spills nothing; past it, this share of an edge's sand over the wall per
-// frame per unit of lean goes over (tools/world/loadheap.mjs: a full bucket's swing loses under 5%, a hard stop dumps)
-const SLOSH_HOLD = 0.05, SLOSH_K = 1.5;
+// frame per unit of lean past the most it has already slumped to goes over (tools/world/loadheap.mjs: a full bucket's
+// swing loses under 5%, a hard stop dumps, a truck's ordinary haul loses a little once)
+const SLOSH_HOLD = 0.05, SLOSH_K = 1.5, SLOSH_HARD = 0.3;   // (0.3 g: about the hardest an ordinary start, stop or turn
+// pushes a truck; tools/world/loadheap.mjs and the truck-assist run, where it leans 0.2 g at most 9 frames in 10)
 let MTL = null, SEEDS = 0;
 const DI = [1, -1, 0, 0, 1, 1, -1, -1], DJ = [0, 0, 1, -1, 1, -1, 1, -1];
 
@@ -55,7 +57,7 @@ export class LoadHeap {
     this.tmp = new Float32Array(N); this.top = new Float32Array(N); this.kd = new Float32Array(8); this.kt = new Float32Array(8);
     for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) this.fl[j * nx + i] = this.floorFn ? this.floorFn(this.cx(i), this.cz(j)) : 0;
     this.total = 0; this.hx = 0; this.hz = this.l / 2; this.hasHit = false;
-    this.leanX = 0; this.leanZ = 0; this.sx = 0; this.sz = 0; this.owe = 0; this.gx0 = 0; this.gz0 = 0; this.gX = 0; this.gZ = 0;
+    this.leanX = 0; this.leanZ = 0; this.pk = new Float32Array(4); this.sx = 0; this.sz = 0; this.owe = 0; this.gx0 = 0; this.gz0 = 0; this.gX = 0; this.gZ = 0;
     this.pv = 1; this.pr = 2.3; this.rk = 1; this.cf = 1; this.lv = 1; this.ea = 1; this.ec = 1; this.es = 0; this.nc = 1; this.co = new Float32Array(8); this.fr = 0; this.lph = 0; this.idle = 99; this.px = 0; this.pz = this.l / 2; this.ox = 0; this.oz = 0;
     this.dirty = true; this.rng = o.seed || ((Math.imul(++SEEDS, 0x85ebca6b) ^ (Math.random() * 4294967296)) | 1);   // (its own dice, each game its own)
     // the mesh: (nx+1) x (nz+1) corners
@@ -159,6 +161,7 @@ export class LoadHeap {
     if (this.owe > load) this.owe = load;
     const d = load - this.owe - this.total;
     if (d > 1e-4) {
+      this.pk.fill(0);   // (fresh sand on top has not slumped to any lean yet)
       // a new pour (a bite, a bucketful) after a pause: its own spread and angle (dry sand runs out flat one bucketful,
       // stands in a tight peak the next), and where nothing says where it lands, its own spot that wanders a little
       // while it runs in (not a fresh random spot each frame: those average out to one mound in the middle every time)
@@ -259,8 +262,19 @@ export class LoadHeap {
     const nx = this.nx, nz = this.nz, H = this.h, F = this.fl;
     // only over the walls on the downhill side of the lean (the sand runs away from the push: +lean to -x / -z), and
     // only as much as the lean is past what the heap shrugs off: a normal swing dribbles a little, a hard stop dumps
-    const fx = Math.min(0.35, Math.max(0, (Math.abs(this.leanX) - this.hold) * SLOSH_K));
-    const fz = Math.min(0.35, Math.max(0, (Math.abs(this.leanZ) - this.hold) * SLOSH_K));
+    // and only once for a lean it has already slumped to: sand that went over on a stop leaves the heap lying at the
+    // slope that stop allows, so the next stop as hard spills nothing more, a harder one only what that extra lean moves
+    // (a real load settles on the first few starts, stops and turns and then rides; before, every frame of a steady
+    // lean took a share of what stood over the wall, so a truck lost 12% of a load on an ordinary haul)
+    const PK = this.pk, kx = this.leanX > 0 ? 0 : 1, kz = this.leanZ > 0 ? 2 : 3;
+    const ex = Math.abs(this.leanX) - Math.max(this.hold, PK[kx]), ez = Math.abs(this.leanZ) - Math.max(this.hold, PK[kz]);
+    // past SLOSH_HARD (a hard stop, a quick swerve) the heap can't lie still at any slope and keeps running over for
+    // as long as the lean lasts (never below the heap's own hold: a digger's bucket, hold 0.6, still spills nothing)
+    const hard = Math.max(this.hold, SLOSH_HARD);
+    const fx = Math.min(0.35, (Math.max(0, ex) + Math.max(0, Math.abs(this.leanX) - hard)) * SLOSH_K);
+    const fz = Math.min(0.35, (Math.max(0, ez) + Math.max(0, Math.abs(this.leanZ) - hard)) * SLOSH_K);
+    if (ex > 0) PK[kx] = Math.abs(this.leanX);
+    if (ez > 0) PK[kz] = Math.abs(this.leanZ);
     if (!fx && !fz) return 0;
     const iD = this.leanX > 0 ? 0 : nx - 1, jD = this.leanZ > 0 ? 0 : nz - 1;
     let out = 0, sx = 0, sz = 0;
