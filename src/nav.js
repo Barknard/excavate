@@ -394,10 +394,26 @@ export function groundRoute(m, gx, gz, opt = {}) {
   // (drivecheck mixed: stuck 103 s to 16 s, on mud 226 s to 42 s). Not on a first plan: most such drives get over or
   // through on their own, and sending them all round the ridge's open end jammed them there (routecheck ridge: arrived
   // 37 to 33 of 38, bumps 0.55 to 3.7 a drive).
+  // (row 80, Eddie: "the truck kept trying to go up a hill too steep") the same wider look on a first plan, but only
+  // when the straight line itself runs over ground this machine cannot climb: without it the drive heads straight at
+  // the face and crawls up it until the stuck watch backs it off
+  if (out === null && !opt.wide && opt.margin === undefined && m.spec.steer === 'wheel' && lineHard(m, gx, gz)) opt = { ...opt, wide: true };
   if (out === null && opt.wide && opt.margin === undefined) { out = searchGround(m, gx, gz, { ...opt, margin: WIDE_MARGIN, coarse: true }); if (out) routeStats.wide = (routeStats.wide || 0) + 1; }
   routeStats.ms += (typeof performance !== 'undefined' ? performance.now() : 0) - t0;
   if (out === null) routeStats.none++; else if (out.length <= 1) routeStats.straight++; else routeStats.legs += out.length - 1;
   return out && out.length > 1 ? out : null;
+}
+// does the straight line from m to (gx, gz) cross ground m gets nowhere on (too steep, a boulder, deep water)?
+function lineHard(m, gx, gz) {
+  const hard = hardGround(m), p = m.root.position;
+  if (!hard) return false;
+  const n = Math.ceil(Math.hypot(gx - p.x, gz - p.z) * 2);
+  let run = 0;
+  for (let q = 2; q < n - 1; q++) {
+    // a metre of it on end: a lone steep cell is a heap's edge it drives round on its own
+    if (hard(p.x + (gx - p.x) * q / n, p.z + (gz - p.z) * q / n)) { if (++run >= 2) return true; } else run = 0;
+  }
+  return false;
 }
 function searchGround(m, gx, gz, opt) {
   const s = m.sand, p = m.root.position, F = m.fleet && m.fleet.foreman;
