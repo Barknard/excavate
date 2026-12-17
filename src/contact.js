@@ -854,15 +854,7 @@ export function settle(fleet, time, dt) {
         const vl = Math.hypot(vx, vz);
         if (vl < 1e-6) { vx = 1; vz = 0; } else { vx /= vl; vz /= vl; }
         const ma = mass(a), mb = mass(b);
-        let wa = mb === Infinity ? 1 : ma === Infinity ? 0 : mb / (ma + mb);
-        // a machine driving into one standing at its work (or parked) does not shove it: the one that drove takes the
-        // whole push back, so its creep gets nowhere and the graze rule stops it (blocked: it asks aside or goes round).
-        // A log truck at its logs was slid half a metre by a dump truck nosing in at a crawl, its jib into the truck.
-        if (ma !== Infinity && mb !== Infinity && !b.prop) {
-          const am = driving(a), bm = driving(b);
-          if (am && !bm) wa = 1; else if (bm && !am) wa = 0;
-        }
-        const wb = 1 - wa;
+        const wa = mb === Infinity ? 1 : ma === Infinity ? 0 : mb / (ma + mb), wb = 1 - wa;
         const step = Math.min(deep + 0.004, PUSH_MAX);
         if (wa > 0) shove(a, vx * step * wa, vz * step * wa);
         if (wb > 0 && !b.prop) shove(b, -vx * step * wb, -vz * step * wb);
@@ -872,8 +864,6 @@ export function settle(fleet, time, dt) {
   }
   return any;
 }
-// moved under its own drive this frame or the one before (moved(m), called by every driving machine)
-function driving(m) { return FRAME - (m._movedF ?? -999) <= 2; }
 function shove(m, dx, dz) {
   const p = m.root.position, L = m.sand ? (m.sand.bound ?? m.sand.size / 2) - 1.75 : 1e9;
   p.x = clamp(p.x + dx, -L, L); p.z = clamp(p.z + dz, -L, L);
