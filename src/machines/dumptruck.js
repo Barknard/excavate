@@ -11,6 +11,11 @@ import { plant } from './plant.js';
 import { SLIDE, slideStep, gateStep } from './slide.js';
 
 const _hp = { x: 0, h: 0 };
+// Row 106: the load in the bed. BED_GRIP: the most the truck's tyres can push or brake it (g), so a frame where the drive
+// stands still between two legs is not felt as a 1 g jolt; BED_HOLD: the lean (g) sand heaped over the bed's sides
+// shrugs off, so ordinary starts, stops and turns (about 0.25 g) keep it and a hard stop still slops some over
+// (lanes/vehicles2/spill.mjs; cr_assist: a load lost about 15% on the road with the default 0.05)
+const BED_GRIP = 0.35, BED_HOLD = 0.25;
 
 // still free and waiting beside (or driving over to) the digger it picked
 const waiting = (t) => !t.parked && !t.job && !t.target && !t.orders.length && (t.state === 'ready' || t.state === 'driving');
@@ -276,7 +281,7 @@ export class DumpTruck extends TruckBase {
     // row 78: the load is a heap of the sand that went in (loadheap.js), laid where each grain landed, so no two loads
     // look alike; it stands in for the model's old mound (same name, so hulls and paint still pass it by)
     const old = this.part('loadMesh');
-    this.heap = new LoadHeap({ w: 1.84, l: 2.48, nx: 16, nz: 20, cap: this.capacity, fullH: 0.42, wallH: 0.56, lip: 'z0' });
+    this.heap = new LoadHeap({ w: 1.84, l: 2.48, nx: 16, nz: 20, cap: this.capacity, fullH: 0.42, wallH: 0.56, hold: BED_HOLD, lip: 'z0' });
     this.loadMesh = this.heap.mesh; this.loadMesh.name = 'loadMesh';
     this.loadMesh.position.set(0, 0.08, 0.06);
     old.parent.add(this.loadMesh); old.removeFromParent();
@@ -301,7 +306,8 @@ export class DumpTruck extends TruckBase {
     if (dt > 0) {
       const spd = this.v / dt, a = (spd - this.spd0) / dt, lat = spd * this.turn / dt;
       this.spd0 = spd;
-      this.az += (clamp(a, -20, 20) - this.az) * 0.3; this.ax += (clamp(-lat, -12, 12) - this.ax) * 0.3;
+      const G = BED_GRIP * 9.8;
+      this.az += (clamp(a, -G, G) - this.az) * 0.3; this.ax += (clamp(-lat, -G, G) - this.ax) * 0.3;
       const v = this.tilt < 0.02 ? H.slosh(this.ax, this.az) : 0;
       if (v > 0) {
         _w.set(H.sx, 0.08 + H.wallH, H.sz + 0.06); this.bed.localToWorld(_w);
