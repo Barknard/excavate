@@ -178,10 +178,12 @@ export function createFleet({ sand, audio, particles, terrain, fleet = [], dotTe
     if (onPatch || moved.some((q) => discsOverlap(S.discs, spot.heading, spot.x, spot.z, q.S.discs, q.heading, q.x, q.z, 1.5))) {
       let d = ((Math.round(spot.x * 97) ^ Math.round(spot.z * 131)) | 0) || 1;
       const dice = () => { d ^= d << 13; d ^= d >>> 17; d ^= d << 5; return (d >>> 0) / 4294967296; };
+      // out toward the sandbox's edge first (away from the middle, where the work goes on), then any way
       let off = null;
-      for (const gap of [3, 1.5, 0.45]) {
+      const out0 = Math.atan2(spot.x - around.x, spot.z - around.z);
+      for (const [gap, fan] of [[3, 0.5], [1.5, 0.5], [3, 1], [1.5, 1], [0.45, 1]]) {
         for (let k = 0; k < 300 && !off; k++) {
-          const a = dice() * Math.PI * 2, rr = 2 + k * 0.06, x = spot.x + Math.sin(a) * rr, z = spot.z + Math.cos(a) * rr;
+          const a = out0 + (dice() * 2 - 1) * Math.PI * fan, rr = 2 + k * 0.06, x = spot.x + Math.sin(a) * rr, z = spot.z + Math.cos(a) * rr;
           if (fits(S, x, z, spot.heading, gap, true, moved)) off = { x, z, heading: spot.heading };
         }
         if (off) break;
