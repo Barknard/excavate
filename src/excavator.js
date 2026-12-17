@@ -64,6 +64,13 @@ const LOAD_C = new THREE.Vector3(0, 0.05, 0.42);     // the middle of the load i
 const FILL_T = 0.85, TOSS = 0.4;
 // one scoop's phases (s): reach, drop in, drag and curl (scaled by the bite's drag), lift, swing, dump, return
 const DIG_DUR = [0.9, 0.55, 1.4, 0.75, 1.0, 1.1, 0.8];
+// the fastest the bucket comes down while digging (m/s): a little over the quickest planned drop (into the sand, about
+// 3 m/s). What holds it up (ground it rides over, row 67; a truck's rim or cab it can't clear; its own tracks) can let go
+// all at once, and the pose worked out afresh each frame would drop it the whole way in one frame (0.88 m in the scoop test)
+const BUCKET_DOWN = 4;
+// a fall faster than this (m/s) is a jump, not a planned move (the quickest planned move falls about 6 m/s): only then
+// does the bucket ease down at BUCKET_DOWN, so ordinary scoops keep their timing
+const BUCKET_JUMP = 9;
 const NO_BITE = { depth: 1, drag: 1, entry: 0, curl: 0, fill: 1 };
 
 const ease = (t) => t < 0 ? 0 : t > 1 ? 1 : t * t * (3 - 2 * t);
@@ -1058,6 +1065,11 @@ export class Excavator {
     this.root.updateMatrixWorld(true);
     this.applyPose();
     this.keepBucketAbove(!(this.state === 'digging' && (this.phase === 1 || this.phase === 2)));
+    // (the bite is still taken at the planned depth inside updateDig: this only eases what is shown, so a scoop fills the same)
+    if (this.state === 'digging' && this._py !== undefined && this.pose.y < this._py - dt * BUCKET_DOWN && (this._ease || this.pose.y < this._py - dt * BUCKET_JUMP)) {
+      this.pose.y = this._py - dt * BUCKET_DOWN; this._ease = true; this.applyPose(false);
+    } else this._ease = false;
+    this._py = this.pose.y;
     const chuffed = this.audio.setHydraulics(running ? Math.min(1, (this.jointSpeed || 0) / dt / 2.2) : 0, running ? this.strain : 0);
     strainPuff(this, running && this.state !== 'waking' ? Math.min(1, (this.strain || 0) * 1.6) : 0, !!chuffed, dt);   // row 101: digging hard, a puff with the sound's chuff (strain.js)
 
