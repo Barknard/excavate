@@ -75,7 +75,8 @@ export function hardGround(m) {
     if (v === undefined) {
       G.at((i - 32768) / 2 + 0.25, (j - 32768) / 2 + 0.25, g);
       const wc = WET_CLIMB[g.state];
-      v = g.on !== false && (g.obstacle === 2 || g.slope > cliff || (wc !== undefined && g.slope > wc[mv.tracked ? 1 : 0]));
+      // (row 80) and water deeper than it wades: a short route went round a ridge's end straight into the pond beyond
+      v = g.on !== false && (g.obstacle === 2 || g.slope > cliff || (wc !== undefined && g.slope > wc[mv.tracked ? 1 : 0]) || g.water > mv.maxWade);
       memo.set(key, v);
     }
     return v;

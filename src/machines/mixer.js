@@ -17,6 +17,9 @@ const MIXER = {
   halfSize: { x: 1.14, y: 2.6, z: 2.77 }, boxOffset: { x: 0, y: 0, z: -0.39 },
   voice: { pitch: 0.9, gain: 0.45, kind: 'diesel' },
   bed: [0, 2.3, -2.05],
+  // row 106: how far its jacks level it ([pitch, roll], rad, machine.js): a jack reaches 0.74 m under the leg it hangs
+  // from (pump.js LEGS.y 0.66 to its 1.4 stop), across 2.72 m between the leg pairs (pitch) and 3.44 m side to side (roll)
+  levelMax: [Math.asin(0.74 / 2.72), Math.asin(0.74 / 3.44)],
 };
 // What the drum pours, picked on the job ring (jobring.js). 'cement' is the drum's own mix poured fully wet, as it
 // always was (the default; a build job's pour is always this). sand, soil, gravel and clay pour the drum's load as that
@@ -174,7 +177,7 @@ export class MixerTruck extends TruckBase {
       for (let k = 0; k < 4; k++) {
         const x = (k % 2 ? -1 : 1) * LEGS.out1, z = LEGS.z[k >> 1];
         const wx = e[0] * x + e[8] * z + e[12], wy = e[1] * x + e[9] * z + e[13], wz = e[2] * x + e[10] * z + e[14];
-        const rel = sand.heightAt(wx, wz) - wy;   // heightAt reads the far ground too, outside the sim window
+        const rel = sand.heightAt(wx, wz) - (this.padSink || 0) - wy;   // heightAt reads the far ground too, outside the sim window (row 106: a foot sunk into wet ground)
         this.footY[k] = clamp(LEGS.y - rel, 0.15, 1.4);
       }
     }
