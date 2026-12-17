@@ -51,10 +51,10 @@ export function truckWheels(root) {
 }
 
 // row 87: how far beside an excavator's swing a truck's middle stands to be loaded: the house's swing radius, the
-// truck's half width and a 0.8 m gap (a real loader keeps two feet or more off the tail swing, and a truck parks a
-// little crooked), so the house turning to dig and to dump passes the truck's side. The bed then sits 3.8 to 4.2 m out, inside the arm's 4.5 m dump reach.
+// truck's half width and a 0.5 m gap (a real loader keeps two feet or more off the tail swing), so the house turning
+// to dig and to dump passes the truck's side. The bed then sits 3.8 to 4.2 m out, inside the arm's 4.5 m dump reach.
 // The foreman's loading spot (foreman.js loadSpot) takes the same distance from here.
-export const LOAD_GAP = 0.8;
+export const LOAD_GAP = 0.5;
 export function loadLat(dig, truck) {
   const hr = dig && typeof dig.houseRadius === 'function' ? dig.houseRadius() : 2.1;
   const hw = truck && truck.spec && truck.spec.halfSize ? truck.spec.halfSize.x : 1.14;

@@ -36,8 +36,11 @@ const L2 = 1.7;   // stick pin to bucket pin
 const P0 = new THREE.Vector3(-0.1, 0.95, 0.85); // boom foot pin, in the upper body's frame
 const BOOM_MAX = 1.4;   // the boom's highest angle over level (rad, about 80 degrees)
 const UPPER_Y = 0.68;
+// row 87: how far the teeth hang under the wrist as the bucket swings (carried over a machine); how fast it swings the
+// long way round or over a machine (rad/s); the arm curled in and up while it waits for a truck (reaches 1.9 m, inside
+// the house's swing)
 const SWING_HANG = 0.95, SWING_RATE = 2.4;
-const HOLD_TUCK = { r: 2.0, y: 2.0, th: -2.6 };   // row 87: the arm curled in and up while it waits for a truck (reaches 2.3 m)   // row 87: how far the teeth hang under the wrist as the bucket swings (carried over a machine)
+const HOLD_TUCK = { r: 1.6, y: 2.4, th: -2.9 };
 const TRACK_X = 0.95, TRACK_R = 0.3, TRACK_A = 1.28;
 const CAPACITY = 46; // bucket volume in sand-cell units (a big, satisfying scoop)
 const TEETH = new THREE.Vector3(0, -0.15, 0.95);   // tooth tips, bucket frame
@@ -1546,8 +1549,11 @@ export class Excavator {
       // it (no tipping it on the ground beside the dig while a truck is coming)
       if (this.phase === 3) {
         // the truck it was going to fill has gone (full, or sent off) while it dug: another one, or wait, or beside
-        const D = this.dump, tr = D.truck;
-        if (tr && !(tr.canReceive() && this.reachOf(tr))) this.dump = this.truckInReach() || this.groundDump();
+        // (row 87: one still there is aimed at again where its bed is now: a truck nudged while it waited, by another
+        // driving past, gets the bucketful in its bed, not on the ground beside it)
+        const D = this.dump, tr = D.truck, R = tr && tr.canReceive() && this.reachOf(tr);
+        if (tr && !R) this.dump = this.truckInReach() || this.groundDump();
+        else if (R) this.dump = R;
         if (this.dump.wait && this.holdFull(dt)) { this.t = d; return 0.3; }
       }
       this.t = 0;
