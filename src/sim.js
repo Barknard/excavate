@@ -178,6 +178,12 @@ const RIVER_RATE = 0.075;  // the preserve's river, lake and pond refill a trenc
 const RIVER_Q = 0.9, RIVER_UMAX = 1.8, RIVER_REACH = 3.4, RIVER_FADE = 5, RIVER_BIN = 0.5;
 const POOL_MAX = 1.0;      // the highest the river backs up above its level
 const SEASON_FLOW = season.now === 'spring' ? 1.3 : 1;   // row 55: the river runs a little higher in spring (snowmelt)
+// Row 95 (Eddie: "if water is poured on snow, it makes ice"): in winter, water standing on snow (or on ice) freezes, this
+// much depth a paced second, into a sheet of ice that stays where it froze. ice[] holds the height of each cell's ice
+// top (NaN: none); a cell is iced while its ground still stands there (ICE_KEEP: dug into or buried, its ice is gone).
+// Only a puddle freezes (ICE_MIN deep), not the film a shower leaves. Ice is hard and slick to drive on (groundFeel).
+const ICE_ON = season.now === 'winter', ICE_RATE = 0.006, ICE_MIN = 0.003, ICE_KEEP = 0.03, ICE_MAX = 0.15;
+export const ICE_FEEL = { firm: 0.95, grip: 0.42, wetGrip: 0.34 };
 // the preserve's live river (setRiver with live: see stepSprings): where its water comes into the window and where it
 // runs out. SPRING_R: how far round its middle the water comes in (no wider than its channel); OUT_RATE: how fast the
 // water above the river's own level drains away where it runs out (depth per paced second: freely)
@@ -300,7 +306,7 @@ export class Sand {
     this.moistBand = new Float64Array(this.nb);
     this.maxD = 0; this.maxU = 0;
     this.pourFrame = -1e9;
-    this.poured = 0; this.soaked = 0; this.dried = 0; this.lost = 0; // water bookkeeping (for tests)
+    this.poured = 0; this.soaked = 0; this.dried = 0; this.lost = 0; this.frozen = 0; // water bookkeeping (for tests)
     this.awake = new Uint8Array(this.nb * this.nb);   // blocks that still need settling
     this.dirty = new Uint8Array(this.nb * this.nb);   // blocks whose shape or colour changed (for the renderer)
     this.waterOn = false;
@@ -325,6 +331,9 @@ export class Sand {
     // the window now, when rainBand last did each block's resting water (so soakResting leaves it alone meanwhile),
     // and its scratch. All inert until weather.js sets them.
     this.dryB = null; this.evapMul = 1; this.springMul = 1; this.rainOn = false; this.rainSim = false;
+    // row 95: the ice (see ICE_ON): each cell's ice top (NaN: none), made at the first freeze; iceList the cells that
+    // froze (rebuilt from ice[] after the window slides: iceStale), iceVer counts changes (waterfx.js redraws the sheet)
+    this.ice = null; this.iceB = null; this.iceList = []; this.iceStale = false; this.iceVer = 0;
     this.rainAt = new Int32Array(NB);
     this.rinc = null; this.rbW = new Float64Array(this.nb); this.rbN = new Int32Array(this.nb); this.rbM = new Float32Array(NB);
     this.rbF = new Uint8Array(this.nb);
@@ -538,8 +547,29 @@ export class Sand {
     const k = this.cellAt(x, z);
     let wet = k < 0 ? 0 : this.m[k];
     if (k >= 0 && this.w[k] > 0.02) wet = 1;
+    // row 95: ice is hard and slick (a little slicker still with water on it)
+    if (k >= 0 && this.ice !== null && this.iced(k)) {
+      out.firm = ICE_FEEL.firm; out.grip = this.w[k] > 0.005 ? ICE_FEEL.wetGrip : ICE_FEEL.grip; out.state = 'icy';
+      return out;
+    }
     // (materials.js feelOf: packed ground is a little firmer, freshly dug ground a little softer)
     return feelOf(k < 0 ? 0 : this.mat[k], wet, k < 0 ? undefined : this.pack[k], out);
+  }
+
+  // Row 95: is cell k covered in ice (its ground still at the ice's top)?
+  iced(k) { const t = this.ice[k]; return t - this.h[k] < ICE_KEEP && this.h[k] - t < ICE_KEEP; }
+  // ...and at world (x, z) (machines' sound, anything that wants to know)
+  iceAt(x, z) { if (this.ice === null) return false; const k = this.cellAt(x, z); return k >= 0 && this.iced(k); }
+  // the iced cells now (a list of cell indices; for drawing the sheet): after a slide of the window, found again
+  iceCells() {
+    if (this.ice === null) return this.iceList;
+    if (this.iceStale) {
+      const ice = this.ice, L = this.iceList;
+      L.length = 0;
+      for (let k = 0, N = ice.length; k < N; k++) if (ice[k] === ice[k]) L.push(k);
+      this.iceStale = false;
+    }
+    return this.iceList;
   }
 
   // the nearest cell to world (x, z), or -1 outside the box
@@ -1721,7 +1751,8 @@ export class Sand {
     let eW = false, eE = false, eS = false, eN = false;   // ground taken near the block's sides (see the wake at the end)
     const pushMark = this.pushN > 0 ? this.riverMark : null;
     const fedMark = this.bedFed ? this.riverMark : null, seep = BED_SEEP * dt;   // (row 96: see feedRiver)
-    let seeped = 0;
+    let seeped = 0, iceGrew = false;
+    const iceA = ICE_RATE * dt;
     const bi = b % nb, bj = (b / nb) | 0;
     const iS = bi * B, iE = Math.min(n, iS + B), jS = bj * B, jE = Math.min(n, jS + B);
     if (!wetB[b]) {
@@ -1755,6 +1786,19 @@ export class Sand {
           if (sed[k] > 0) { h[k] += sed[k]; this.cover(k, sedMat[k], sed[k]); sed[k] = 0; eroded = 1; }
           if (vx[k] !== 0 || vz[k] !== 0) { vx[k] = 0; vz[k] = 0; moving = 1; }
           continue;
+        }
+        // row 95: in winter a puddle on snow or ice freezes (not the river's or the lake's water), and stays as ice
+        // (no thicker than ICE_MAX: water the river keeps spilling onto a bank freezes into a rim, not a wall)
+        if (ICE_ON && wk > ICE_MIN && shore[k] < 254 && (mat[k] === 4 || (this.ice !== null && this.iced(k)))) {
+          if (this.ice === null) { this.ice = new Float32Array(this.n * this.n).fill(NaN); this.iceB = new Float32Array(this.n * this.n); }
+          const ice = this.ice, was = this.iced(k);
+          if (!was) { if (ice[k] !== ice[k]) this.iceList.push(k); this.iceB[k] = h[k]; }
+          const room = ICE_MAX - (h[k] - this.iceB[k]);
+          if (room > 0) {
+            let a = wk - ICE_MIN < iceA ? wk - ICE_MIN : iceA; if (a > room) a = room;
+            wk -= a; h[k] += a; this.frozen += a;
+            ice[k] = h[k]; iceGrew = true;
+          } else if (!was) { ice[k] = h[k]; iceGrew = true; }
         }
         // soak: dry ground drinks the puddle and darkens, fast at first and slower as it fills (gravel and sand
         // fast, soil slower, clay hardly at all, so water pools on clay); packed ground drinks slower than loose.
@@ -1857,7 +1901,8 @@ export class Sand {
     // water still soaking in fast enough to watch (a puddle on loose sand, anything on gravel): keep the block going
     // until it has gone. A slow soak (clay, packed ground, a pool on soaked sand) lets it rest, puddle and all. The
     // sea topping up keeps it going while it refills. (Per frame: this pass covers four.)
-    bKeep[b] = (wet && ((!this.rainOn && soakSum > W_SOAK_KEEP * 4 * wet) || seeped > 0) ? W_ACT * 2 : 0) + topped * 0.25;
+    bKeep[b] = (wet && ((!this.rainOn && soakSum > W_SOAK_KEEP * 4 * wet) || seeped > 0 || iceGrew) ? W_ACT * 2 : 0) + topped * 0.25;
+    if (iceGrew) { this.dirty[b] = 1; this.iceVer++; }
     this.blockW[b] = bw;
     if (!wet && wetB[b]) this.clearEdges(b); // just ran dry: no stale flow left on its edges
     wetB[b] = wet > 0 ? 1 : 0;
@@ -2435,6 +2480,7 @@ export class Sand {
     this.wake.fill(0); this.prevR.fill(0); this.inR.fill(0); this.act.fill(0);
     this.blockW.fill(0); this.wetBlock.fill(0);
     this.pushN = 0;   // which river water is backed up is looked at again (stepRiver)
+    if (this.ice !== null) { this.ice.fill(NaN); this.iceList.length = 0; this.iceStale = false; this.iceVer++; }   // (row 95: no ice)
     let t = 0;
     for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
       const v = w[j * n + i];

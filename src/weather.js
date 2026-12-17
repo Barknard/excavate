@@ -580,7 +580,8 @@ export class Weather {
     // the rain along the band's top and bottom edge, at each block's corners
     // (row 42: the window's ground drinks the shower as one, at the rain it gets on the whole, so the far ground round
     // it, which can't know where each cloud passed, wets just as the window's edge does: damp.js, winRain)
-    const r0 = this.r0, r1 = this.r1, ev = this.ev, wr = wet ? this.winRain : 0;
+    // (row 95: in winter what falls is snow, so it puts no water on the ground: no puddles to freeze over the whole snow)
+    const r0 = this.r0, r1 = this.r1, ev = this.ev, wr = wet && season.now !== 'winter' ? this.winRain : 0;
     r0.fill(wr); r1.fill(wr);
     const sun = this.sunRow(bj);
     // evaporation: the sun's, and a little in plain daylight air (less the more humid it is); none where it rains
