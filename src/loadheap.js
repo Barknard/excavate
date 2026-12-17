@@ -59,7 +59,7 @@ export class LoadHeap {
     for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) this.fl[j * nx + i] = this.floorFn ? this.floorFn(this.cx(i), this.cz(j)) : 0;
     this.total = 0; this.hx = 0; this.hz = this.l / 2; this.hasHit = false;
     this.leanX = 0; this.leanZ = 0; this.sx = 0; this.sz = 0; this.owe = 0; this.gx0 = 0; this.gz0 = 0; this.gX = 0; this.gZ = 0;
-    this.pv = 1; this.pr = 2.3; this.rk = 1; this.nc = 1; this.co = new Float32Array(8); this.fr = 0; this.lph = 0; this.idle = 99; this.px = 0; this.pz = this.l / 2; this.ox = 0; this.oz = 0;
+    this.pv = 1; this.pr = 2.3; this.rk = 1; this.cf = 1; this.lv = 1; this.ea = 1; this.ec = 1; this.es = 0; this.nc = 1; this.co = new Float32Array(8); this.fr = 0; this.lph = 0; this.idle = 99; this.px = 0; this.pz = this.l / 2; this.ox = 0; this.oz = 0;
     this.dirty = true; this.rng = o.seed || ((Math.imul(++SEEDS, 0x85ebca6b) ^ (Math.random() * 4294967296)) | 1);   // (its own dice, each game its own)
     // the mesh: (nx+1) x (nz+1) corners
     const V = (nx + 1) * (nz + 1);
@@ -108,14 +108,15 @@ export class LoadHeap {
     // (gravel rolls: its pieces run on past where sand would stop, so its heap lies lower and wider)
     const tA = Math.tan(ang * Math.PI / 180) * this.pv * (1 - 0.4 * (g.roll || 0));
     // how far past that it holds before it gives (its cohesion: a dry sand bite keeps a soft hump, damp soil a lump)
-    const cA = 0.012 * (g.coh || 2) * (0.5 + Math.min(1, moist) * 1.5);
+    const cA = 0.012 * (g.coh || 2) * (0.5 + Math.min(1, moist) * 1.5) * this.cf;   // (this.cf: each pour packs its own way)
     const r = Math.max(this.dx, this.dz) * this.pr * this.rk * (0.85 + this.rnd() * 0.3);
     const ci = (x + this.w / 2) / this.dx - 0.5, cj = z / this.dz - 0.5;
     const rc = Math.ceil(r / Math.min(this.dx, this.dz)) + 1;
     let sw = 0;
     const T = this.tmp;
     for (let j = Math.max(0, Math.floor(cj) - rc); j <= Math.min(nz - 1, Math.ceil(cj) + rc); j++) for (let i = Math.max(0, Math.floor(ci) - rc); i <= Math.min(nx - 1, Math.ceil(ci) + rc); i++) {
-      const d = Math.hypot((i - ci) * this.dx, (j - cj) * this.dz) / r, q = j * nx + i;
+      const ex = (i - ci) * this.dx, ez = (j - cj) * this.dz, eu = ex * this.ec + ez * this.es, ev = ez * this.ec - ex * this.es;
+      const d = Math.hypot(eu / this.ea, ev * this.ea) / r, q = j * nx + i;
       const wv = d < 1 ? (1 - d) * (0.75 + 0.5 * this.rnd()) : 0;
       T[q] = wv; sw += wv;
     }
@@ -165,11 +166,12 @@ export class LoadHeap {
       // stands in a tight peak the next), and where nothing says where it lands, its own spot that wanders a little
       // while it runs in (not a fresh random spot each frame: those average out to one mound in the middle every time)
       if (this.idle > 40 || this.total <= 1e-6) {
-        this.pv = 0.8 + this.rnd() * 0.4; this.pr = 1.4 + this.rnd() * 1.8;
+        if (this.total <= 1e-6) this.lv = 0.9 + this.rnd() * 0.2;   // (each load its own: how steep it stands as a whole)
+        this.pv = this.lv * (0.92 + this.rnd() * 0.16); this.pr = 1.4 + this.rnd() * 1.8; this.cf = 0.6 + this.rnd() * 0.9;
         this.px = (this.rnd() - 0.5) * this.w * 0.6; this.pz = this.l * (0.25 + this.rnd() * 0.5);
         // (and it comes in to one side of where it is aimed: a bite catches more on one side, a bucketful tips
         // off the high side of the bucket first)
-        this.ox = (this.rnd() - 0.5) * this.w * 0.12; this.oz = (this.rnd() - 0.5) * this.l * (this.l < 1.5 ? 0.35 : 0.2);   // (a bucket catches a bite far more unevenly)
+        this.ox = (this.rnd() - 0.5) * this.w * (this.l < 1.5 ? 0.4 : 0.12); this.oz = (this.rnd() - 0.5) * this.l * (this.l < 1.5 ? 0.35 : 0.2);   // (a bucket catches a bite far more unevenly)
         // (not in a bucket with an open lip, a loader's: its bite comes in across the cutting edge, and its own dice,
         // loaderbase.js, already vary each scoop)
         if (this.wZ1 < 0.1 || this.wZ0 < 0.1) this.ox = this.oz = 0;
@@ -179,8 +181,10 @@ export class LoadHeap {
         this.nc = 1 + Math.floor(this.rnd() * (1 + 3 * stick * (gm.chunk || 0.5)));
         if (this.nc > 4) this.nc = 4;
         this.rk = this.nc > 1 ? 0.5 + 0.2 * this.rnd() : 1;
-        for (let c = 0; c < this.nc; c++) { this.co[c * 2] = (this.rnd() - 0.5) * this.w * 0.55; this.co[c * 2 + 1] = (this.rnd() - 0.5) * this.l * 0.5; }
-        if (this.total <= 1e-6) this.lph = this.rnd() * 6.283;   // (and its lumps in their own places)
+        for (let c = 0; c < this.nc; c++) { const sx = this.nc > 1 ? 0.4 : 0.12, sz = this.nc > 1 ? 0.4 : 0.3; this.co[c * 2] = (this.rnd() - 0.5) * this.w * sx; this.co[c * 2 + 1] = (this.rnd() - 0.5) * this.l * sz; }
+        if (this.total <= 1e-6) this.lph = this.rnd() * 6.283;
+        // (and each pour runs out further one way than the other: loose dry stuff most, clods hardly)
+        const ang = this.rnd() * Math.PI; this.ec = Math.cos(ang); this.es = Math.sin(ang); this.ea = this.l < 1.5 ? 1 + this.rnd() * 0.7 * (1 - 0.6 * stick) : 1;   // (and its lumps in their own places)
       }
       this.idle = 0;
       let x = this.hx + this.ox, z = this.hz + this.oz;
@@ -192,7 +196,8 @@ export class LoadHeap {
       // (a little scatter round the hit: grains don't all land on one spot)
       x = Math.max(-this.w * 0.45, Math.min(this.w * 0.45, x + (this.rnd() - 0.5) * this.dx * 2));
       z = Math.max(this.l * 0.05, Math.min(this.l * 0.95, z + (this.rnd() - 0.5) * this.dz * 2));
-      if (this.nc > 1) { const c = ((this.fr++ / 4) | 0) % this.nc; x = Math.max(-this.w * 0.45, Math.min(this.w * 0.45, x + this.co[c * 2])); z = Math.max(this.l * 0.05, Math.min(this.l * 0.95, z + this.co[c * 2 + 1])); }
+      if (this.l < 1.5 || (this.nc > 1 && !this.hasHit)) {   // (in a bucket, even one heap lands off to its own side; in a bed, sand lies where its grain landed)
+        const c = ((this.fr++ / 4) | 0) % this.nc; x = Math.max(-this.w * 0.3, Math.min(this.w * 0.3, x + this.co[c * 2])); z = Math.max(this.l * 0.15, Math.min(this.l * 0.85, z + this.co[c * 2 + 1])); }   // (kept off the walls: a heap moved to a wall would go over it at the first swing)
       this.add(d, x, z, moist, mat | 0);
       this.hasHit = false;
     } else { this.idle++; if (d < -1e-4) this.take(-d); }
