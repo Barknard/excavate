@@ -23,7 +23,7 @@
 //   const row = new RightOfWay(fleet, crewOf); row.tick(now)   (foreman.update)
 //   row.gate(m) -> 0 hold still this frame, 1 go on                (foreman.swingGate, asked by moveBy before each move)
 import { profileOf, loadOf } from './machines/profile.js';
-import { passGiveWay } from './contact.js';
+import { passGiveWay, askAside } from './contact.js';
 
 const STEP = 0.75;          // m between the points of a booked strip
 const AHEAD_T = 3.5;        // s of driving booked ahead
@@ -213,6 +213,14 @@ export class RightOfWay {
       const m = M.m, W = m._rowW;
       if (W.moving || W.still < STALL || M.hand) continue;
       const o = (this.waiting(m) && m._row.for) || m.waitFor || m.blocker;
+      // an empty truck that pulled up beside m to be loaded (truckbase.js helps: a loader driving somewhere counts as a
+      // digger) and now stands in m's way while m only drives past: it is not being loaded, so it stops waiting for m
+      // and moves aside like any machine standing about (contact.js askAside)
+      if (o && o.atHelper === m && !(o.steps && o.steps.length) && this.now - (o._rowHelp || -99) >= ASK_EVERY) {
+        o._rowHelp = this.now; o.atHelper = null;
+        if (askAside(m, o)) { this.stats.asides++; this.stats.locks++; }
+        continue;
+      }
       if (!o || !o.root || o.fixed || o.prop || !o._rowW || o._rowW.moving || !o.steps || !o.steps[0] || o.steps[0].k !== 'drive') continue;
       const O = on.find((q) => q.m === o);
       if (!O) continue;
