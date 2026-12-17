@@ -17,6 +17,7 @@ const DEEP = new THREE.Color(0xb83a12);   // the top level's paint (row 41): a d
 const OPACITY = 0.62, OPACITY_TOP = 0.86, MAT_OPACITY = 0.86;   // how strongly level 1 and the top level show
 const GREY = new THREE.Color(0xeae6de);   // painted where the machine can't work: a pale chalky wash that shows on grass, dirt and gravel
 const LIFT = 0.04;
+const RELAY = 2;                          // frames between re-lays of paint over sand that is moving (row 79)
 const LINK_DOTS = 22, LINK_LIFE = 3.2;
 const GLOW_LIFE = 1.15;                   // seconds a tapped tree or rock glows (row 40)
 
@@ -86,6 +87,33 @@ export class PaintLayer {
   }
 
   ground(x, z) { const s = this.sand; return (s.inside(x, z) ? s.surfaceAt(x, z) : s.far ? s.heightAt(x, z) : 0) + LIFT; }
+  // Row 79 (Eddie: "Even if elevation goes up, it should be shown the brush stroke on top most layer until activity is
+  // done for that area"): a paint vertex sits just over the highest sand (or water) within one vertex spacing of it,
+  // not on the sand right under it. Then every sand cell inside a quad lies under all four of its corners, so a heap
+  // tipped on a fill, a pile rising between two vertices or a berm pushed up under a level stroke never pokes through
+  // the paint (it used to bury the middle of a quad until the next re-height). On a dig the paint still goes down with
+  // the ground (only a cell's own neighbourhood counts), hanging at most one spacing out over a hole's edge.
+  top(x, z, rad) {
+    const s = this.sand;
+    if (!s.inside(x, z)) return this.ground(x, z);
+    const [fi, fj] = s.toCell(x, z), n = s.n, H = s.h, Wt = s.w;
+    const R = Math.max(1, Math.ceil(rad / s.dx)), st = R > 2 ? 2 : 1;   // a big region's coarse grid: every other cell
+    const ci = Math.round(fi), cj = Math.round(fj);
+    const a0 = Math.max(0, ci - R), a1 = Math.min(n - 1, ci + R), b0 = Math.max(0, cj - R), b1 = Math.min(n - 1, cj + R);
+    let t = -Infinity;
+    for (let j = b0; j <= b1; j += st) for (let i = a0; i <= a1; i += st) { const k = j * n + i, v = H[k] + Wt[k]; if (v > t) t = v; }
+    return t > -Infinity ? t + LIFT : this.ground(x, z);
+  }
+  // has the sand under region r's paint changed lately: a sim block over it changed this frame (dirty: the terrain has
+  // not redrawn it yet) or is still settling (awake)?
+  stirred(r) {
+    const s = this.sand, A = s.awake, D = s.dirty, nb = s.nb, B = s.n / nb;
+    if (!A || !D) return true;
+    const [fi0, fj0] = s.toCell((r.i0 - 1) * CELL - r.hx, (r.j0 - 1) * CELL - r.hz), [fi1, fj1] = s.toCell((r.i1 + 2) * CELL - r.hx, (r.j1 + 2) * CELL - r.hz);
+    const bi0 = Math.max(0, Math.floor(fi0 / B) - 1), bi1 = Math.min(nb - 1, Math.floor(fi1 / B) + 1), bj0 = Math.max(0, Math.floor(fj0 / B) - 1), bj1 = Math.min(nb - 1, Math.floor(fj1 / B) + 1);
+    for (let bj = bj0; bj <= bj1; bj++) for (let bi = bi0; bi <= bi1; bi++) if (A[bj * nb + bi] || D[bj * nb + bi]) return true;
+    return false;
+  }
 
   // ---------- the stroke a finger is painting ----------
   begin(p, r, judge = null) {
@@ -204,6 +232,7 @@ export class PaintLayer {
 
   update(fleet) {
     const now = performance.now();
+    this.tickN = (this.tickN || 0) + 1;
     const dt = this.lastT ? Math.min(0.1, (now - this.lastT) / 1000) : 1 / 60;
     this.lastT = now;
     let changed = false;
@@ -227,7 +256,9 @@ export class PaintLayer {
       if (!e) { e = { mesh: null, ver: -1, fadeV: -1, frame: -99 }; this.shown.set(r, e); }
       if (e.ver !== r.version) { this.build(r, e); changed = true; }
       else if (e.fadeV !== r.fadeV) { this.recolor(r, e); changed = true; }
-      else if (sandMoved && this.sand.frame - e.frame > 15) { this.reheight(r, e); changed = true; }
+      // row 79: the sand under the paint moved (a dig, a dump, a slump): the paint follows it within a few frames, so a
+      // rising fill never covers it; a full re-lay now and then catches the last settling after its block went quiet
+      else if (e.mesh && e.mesh.visible && ((this.tickN - e.frame >= RELAY && this.stirred(r)) || (sandMoved && this.tickN - e.frame > 30))) { this.reheight(r, e); changed = true; }
     }
     for (const [r, e] of this.shown) {
       if (want.has(r) && !r.gone) continue;
@@ -241,7 +272,7 @@ export class PaintLayer {
 
   // ---------- the paint meshes ----------
   build(r, e) {
-    e.ver = r.version; e.fadeV = r.fadeV; e.frame = this.sand.frame;
+    e.ver = r.version; e.fadeV = r.fadeV; e.frame = this.tickN || 0;
     if (!r.count) { if (e.mesh) e.mesh.visible = false; return; }
     const span = Math.max(r.i1 - r.i0 + 1, r.j1 - r.j0 + 1) * CELL;
     const h = span > 18 ? CELL : CELL / 2;            // finer for small patches, coarser for big ones
@@ -255,7 +286,7 @@ export class PaintLayer {
     const show = e.show && e.show.length === nx * nz ? e.show : (e.show = new Float32Array(nx * nz));
     for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
       const k = j * nx + i, x = x0 + i * h, z = z0 + j * h;
-      pos[k * 3] = x; pos[k * 3 + 1] = this.ground(x, z); pos[k * 3 + 2] = z;
+      pos[k * 3] = x; pos[k * 3 + 1] = this.top(x, z, h); pos[k * 3 + 2] = z;
       uv[k * 2] = x / 2.3; uv[k * 2 + 1] = z / 2.3;
       const g = grey ? this.badAt(r, x, z) : 0, L = lv ? this.levelAt(r, x, z) : 0;
       const cr = ORANGE.r + (DEEP.r - ORANGE.r) * L, cg = ORANGE.g + (DEEP.g - ORANGE.g) * L, cb = ORANGE.b + (DEEP.b - ORANGE.b) * L;
@@ -345,11 +376,11 @@ export class PaintLayer {
   }
 
   reheight(r, e) {
-    e.frame = this.sand.frame;
+    e.frame = this.tickN || 0;
     const g = e.mesh && e.mesh.geometry;
     if (!g) return;
     const pos = g.attributes.position.array;
-    for (let k = 0; k < e.nx * e.nz; k++) pos[k * 3 + 1] = this.ground(pos[k * 3], pos[k * 3 + 2]);
+    for (let k = 0; k < e.nx * e.nz; k++) pos[k * 3 + 1] = this.top(pos[k * 3], pos[k * 3 + 2], e.h);
     g.attributes.position.needsUpdate = true;
   }
 

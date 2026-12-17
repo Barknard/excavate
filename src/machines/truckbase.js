@@ -50,7 +50,24 @@ export function truckWheels(root) {
   axle(root, 'wR2', [0.88, -0.88], 0.44, 0.4, -1.5, WH, { dual: true });
 }
 
+// row 87: how far beside an excavator's swing a truck's middle stands to be loaded: the house's swing radius, the
+// truck's half width and a 0.5 m gap (a real loader keeps two feet or more off the tail swing), so the house turning
+// to dig and to dump passes the truck's side. The bed then sits 3.8 to 4.2 m out, inside the arm's 4.5 m dump reach.
+// The foreman's loading spot (foreman.js loadSpot) takes the same distance from here.
+export const LOAD_GAP = 0.5;
+export function loadLat(dig, truck) {
+  const hr = dig && typeof dig.houseRadius === 'function' ? dig.houseRadius() : 2.1;
+  const hw = truck && truck.spec && truck.spec.halfSize ? truck.spec.halfSize.x : 1.14;
+  return Math.min(4.2, hr + hw + LOAD_GAP);
+}
+
 export class TruckBase extends Machine {
+  // row 104: what its tool reaches and holds, for the router and job planner (machines/profile.js)
+  workProfile() {
+    // loaded beside an excavator: its middle loadLat(excavator, truck) out from the digger's (LOAD_GAP clear of the house)
+    return { bed: this.spec.bed || null, loadGap: LOAD_GAP, capacity: this.capacity, ...this.workMore() };
+  }
+  workMore() { return {}; }
   rig() {
     this.wFL = this.part('wFL'); this.wFR = this.part('wFR');
     this.spins = [this.part('wFLSpin'), this.part('wFRSpin'), this.part('wR1'), this.part('wR2')];
@@ -205,7 +222,7 @@ export class TruckBase extends Machine {
     // from the excavator's swing) even when the truck comes in nose first the other way, but clear of its tracks
     // the truck's middle goes level with the swing: it may drive in or back in, and either way the bed (a metre behind
     // the middle) stays in reach
-    const lat = back ? 3.0 : 3.2;
+    const lat = back ? 3.0 : loadLat(dig, this);
     const [x, z] = this.clampXZ(E.x + sx * lat, E.z + sz * lat, 0.5);
     // beside an excavator (x, z) is where the bed goes: the truck backs it in there (bed: how far the bed sits behind the
     // truck's middle). A backhoe walks on along its trench between loads: its truck keeps the drive-up spot (it comes in

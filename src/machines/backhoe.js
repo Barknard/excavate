@@ -152,6 +152,13 @@ export class Backhoe extends Machine {
     return root;
   }
 
+  // row 104: what its tool reaches and holds, for the router and job planner (machines/profile.js)
+  workProfile() {
+    // the hoe swings SWING_MAX either side of straight back from its swing post (BH.SW, behind the middle); boom and
+    // stick together reach L1 + L2 from it. The front bucket loads like a small loader.
+    return { reachBack: -BH.SW[2] + BH.P0z + BH.L1 + BH.L2, swing: SWING_MAX * 2, capacity: this.capacity, visitDepth: BH_VISIT,
+      fillT: BH_FILL_T, outriggers: true };
+  }
   rig() {
     this.swing = this.part('swing'); this.hboom = this.part('hboom'); this.hstick = this.part('hstick'); this.hbucket = this.part('hbucket');
     // the load in the hoe's bucket (row 78): a heap of what went in (loadheap.js), lying in the shell with its open side
