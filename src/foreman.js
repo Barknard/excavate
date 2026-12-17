@@ -283,7 +283,8 @@ export class Foreman {
       if ((W.t += TICK) < STUCK_T) continue;
       W.t = 0;
       const rad = m.radius || 1.6;
-      if (this.fleet.some((o) => o !== m && o.root && !o.prop && Math.hypot(o.root.position.x - p.x, o.root.position.z - p.z) < rad + (o.radius || 1.6) + 0.6)) continue;
+      // (row 80) the tower crane never moves off: pressed against its footing is stuck like against a rock, not traffic
+      if (this.fleet.some((o) => o !== m && o.root && !o.prop && !o.fixed && Math.hypot(o.root.position.x - p.x, o.root.position.z - p.z) < rad + (o.radius || 1.6) + 0.6)) continue;
       // what it is up against: the ground just ahead of the way it was going
       // which way it was pushing: toward whatever last stopped it, else the way the wheels were turning
       let dir = m.reversing ? -1 : 1;
