@@ -206,7 +206,13 @@ export class LoaderBase extends Machine {
       this.bucket.updateMatrixWorld(true);
       const pts = this._gPts || (this._gPts = boxPoints(this.bucket, new Set(), 1));
       // (the lip is meant to be in the heap while it fills: only once half full, or with the heap well over the bucket)
-      if (groundLift(this.sand, this.bucket, pts, this.load >= this.capacity * 0.8 ? 0.3 : 0.9) > 0) s.done = true;
+      if (groundLift(this.sand, this.bucket, pts, this.load >= this.capacity * 0.8 ? 0.3 : 0.9) > 0) {
+        // buried at its first bite with next to nothing in it (a face left standing tall by the last scoop): it racks
+        // the bucket up through the face for up to a second and fills from it, as a real loader does, rather than haul
+        // a near empty bucket to the truck; buried again with that done, or once it holds a quarter, it backs out
+        if (this.load < this.capacity * s.fill * 0.25 && (s.rack || 0) < L.depth * 1.5) { const d = L.depth * 1.5 * dt; s.rack = (s.rack || 0) + d; s.cut += d; }
+        else s.done = true;
+      }
     }
     return 1;
   }
