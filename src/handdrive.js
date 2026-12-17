@@ -16,7 +16,7 @@
 //   H.set(f, s)        this frame's keys: f forward (+1) or back (-1), s left (+1) or right (-1), 0 for none
 //   H.release()        let go (the job carries on)
 //   m.hand.drives(m)   true while m is driven and up (the machines ask this each frame)
-import { blocked, traffic, bump, moved as movedNow } from './contact.js';
+import { blocked, traffic, bump, moved as movedNow, overlapAt, GAP } from './contact.js';
 
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 const toward = (v, to, up, down, dt) => {
@@ -32,6 +32,14 @@ const REV_WHEEL = 0.75;
 // how far (m) or how much turning (rad) makes a job start its part again from the new spot when let go
 const MOVED = 1.2, TURNED = 0.6;
 const EX_SPEED = 1.6, EX_TURN = 1.4;   // the excavator's own (excavator.js updateDrive)
+
+// something solid a little way ahead (another machine, the crane's footing, a big prop) at this speed: ease off to a
+// creep, as a driver would, so it comes up to it gently and stops there rather than nosing in at full speed
+const LOOK_T = 0.45, LOOK_MIN = 0.25, CREEP = 0.15, BRAKE = 6;
+function ahead(m, dir, v) {
+  const p = m.root.position, h = m.heading, L = (LOOK_MIN + v * LOOK_T) * dir;
+  return overlapAt(m, p.x + Math.sin(h) * L, p.z + Math.cos(h) * L, h, GAP) > overlapAt(m, p.x, p.z, h, GAP) + 1e-5;
+}
 
 export function canHand(m) {
   return !!m && m.kind !== 'crane' && !m.parked && (typeof m.moveBy === 'function' || typeof m.updateDrive === 'function');
@@ -75,6 +83,7 @@ export class HandDrive {
     m.feelTraction(dt);   // (before v is cleared: pulling away builds up while it keeps going, Heft.traction)
     m.v = 0; m.turn = 0;
     this.thr = toward(this.thr, this.f, THR_UP, THR_DOWN, dt);
+    if (Math.abs(this.thr) > CREEP && ahead(m, Math.sign(this.thr), Math.abs(this.thr) * S.speed)) this.thr = toward(this.thr, Math.sign(this.thr) * CREEP, 0, BRAKE, dt);
     this.steer = toward(this.steer, this.s, STEER_UP, STEER_DOWN, dt);
     if (Math.abs(this.thr) < 1e-3 && !this.f) this.thr = 0;
     if (Math.abs(this.steer) < 1e-3 && !this.s) this.steer = 0;
@@ -107,6 +116,7 @@ export class HandDrive {
     m.idle = 0;
     m.dt = Math.min(dt, 0.05);
     this.thr = toward(this.thr, this.f, THR_UP, THR_DOWN, dt);
+    if (Math.abs(this.thr) > CREEP && ahead(m, Math.sign(this.thr), Math.abs(this.thr) * EX_SPEED)) this.thr = toward(this.thr, Math.sign(this.thr) * CREEP, 0, BRAKE, dt);
     this.steer = this.s;
     if (Math.abs(this.thr) < 1e-3 && !this.f) this.thr = 0;
     const pv = this.pv; this.pv = 0;

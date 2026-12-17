@@ -5,7 +5,8 @@
 //   - the camera follows it, and its own job waits while it is driven
 // Then: soaked mud slows the wheel loader (the ground's own grip), it stops short of another machine in its way, the
 // arrows look around when no machine is picked while WASD always does, and a move order it had before it was driven
-// carries on once it is put down (row 93's X: select(null)). Prints one line a check; exit 1 if any fails. About 1 min.
+// carries on once it is put down (row 93's X: select(null)), and Space gives it the patch just ahead as its job.
+// Prints one line a check; exit 1 if any fails. About 1 min.
 //   node tools/handcheck.mjs
 import fs from 'node:fs'; import path from 'node:path'; import os from 'node:os'; import { pathToFileURL, fileURLToPath } from 'node:url';
 const GAME = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -38,28 +39,46 @@ const hold = (keys, s) => { K.clear(); for (const k of keys) K.add(k); sec(s); K
 const P = (m) => ({ x: m.root.position.x, z: m.root.position.z, h: m.heading });
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 const S = X.sand, lim = (S.bound ?? S.size / 2) - 4;
-// open, fairly flat ground for a machine: somewhere with 9 m clear ahead and behind, away from water and others
+// open, fairly flat ground for a machine: room ahead, behind and to both sides for its turning circle, away from water,
+// the edge and the others (its footprint tested where it would stand along the way: contact.js overlapAt)
+const C = await import(pathToFileURL(path.join(RUN, 'src/contact.js')).href);
 function openSpot(m) {
   let best = null;
   for (let x = -lim; x <= lim; x += 2) for (let z = -lim; z <= lim; z += 2) for (const h of [0, Math.PI / 2, Math.PI, -Math.PI / 2]) {
     const fx = Math.sin(h), fz = Math.cos(h);
     let bad = 0, g0 = Infinity, g1 = -Infinity;
-    for (let u = -6; u <= 9; u += 1) for (const s of [-2, 0, 2]) {
+    for (let u = -6; u <= 10; u += 1) for (let s = -4; s <= 4; s += 2) {
       const px = x + fx * u + fz * s, pz = z + fz * u - fx * s;
       if (Math.abs(px) > lim + 2 || Math.abs(pz) > lim + 2) { bad += 99; continue; }
       const k = S.cellAt(px, pz); if (k < 0 || S.w[k] > 0.01) bad += 9;
       const g = S.heightAt(px, pz); g0 = Math.min(g0, g); g1 = Math.max(g1, g);
-      for (const o of X.fleet) if (o !== m && Math.hypot(o.root.position.x - px, o.root.position.z - pz) < 4.5) bad += 9;
+      for (const o of X.fleet) if (o !== m && Math.hypot(o.root.position.x - px, o.root.position.z - pz) < 3.2) bad += 9;
+      if (bad > 30) break;
     }
-    for (let u = -4; u <= 7; u += 1) if (m.collides && m.collides(x + fx * u, z + fz * u, h)) bad += 50;
+    if (bad > 30) continue;
+    for (let u = -4; u <= 8; u += 2) for (const s of [-3, 0, 3]) if (C.overlapAt(m, x + fx * u + fz * s, z + fz * u - fx * s, h, C.GAP) > 0) bad += 50;
     const sc = bad + (g1 - g0) * 3;
     if (!best || sc < best.sc) best = { sc, x, z, h };
   }
   return best;
 }
 function placeAt(m, sp) {
+  if (!sp) return;
   if (m.stopNow) m.stopNow();
   m.root.position.x = sp.x; m.root.position.z = sp.z; m.heading = sp.h; m.v = 0;
+}
+// the others go to sleep where they stand, so none wanders into the one being driven while it is measured
+function hush(m) { for (const o of X.fleet) if (o !== m) { if (o.stopNow) o.stopNow(); if (o.sleep) o.sleep(); } sec(0.2); }
+// how far it turned while the keys are held and as it settles, frame by frame (a fast spin can go past half a turn)
+function turned(m, keys, s, settle) {
+  let h = m.heading, tot = 0;
+  K.clear(); for (const k of keys) K.add(k);
+  for (let i = 0, n = Math.round((s + settle) * 60); i < n; i++) {
+    if (i === Math.round(s * 60)) K.clear();
+    run(1); tot += wrap(m.heading - h); h = m.heading;
+  }
+  K.clear();
+  return tot;
 }
 const awake = (m) => m.isAwake() && m.state !== 'waking';
 function wakeUp(m) { if (!m.isAwake()) m.wake(); for (let i = 0; i < 300 && !awake(m); i++) run(1); }
@@ -70,6 +89,7 @@ const rows = [];
 for (const [kind, m] of kinds) {
   if (kind === 'crane') { X.select(m); hold(['ArrowUp'], 0.5); check(!I.driver.m, 'crane: the arrows do not drive the tower crane (it stands where it is)'); X.select(null); continue; }
   if (typeof m.moveBy !== 'function' && typeof m.updateDrive !== 'function') continue;
+  hush(m);
   const sp = openSpot(m);
   if (!sp || sp.sc > 30) { check(false, `${kind}: room to drive somewhere in the sandbox`); continue; }
   X.select(m); wakeUp(m); placeAt(m, sp); sec(0.6);
@@ -91,15 +111,16 @@ for (const [kind, m] of kinds) {
   const back = (d.x - a.x) * Math.sin(a.h) + (d.z - a.z) * Math.cos(a.h);
   check(back < -0.8, `${kind}: down backs it up (${back.toFixed(2)} m)`);
   // up and left: to its left (heading grows), up and right: to its right
-  a = P(m); hold(['ArrowUp', 'ArrowLeft'], 2.0); sec(0.5); d = P(m);
-  const tl = wrap(d.h - a.h);
-  a = P(m); hold(['ArrowUp', 'ArrowRight'], 2.0); sec(0.5); const e = P(m);
-  const tr = wrap(e.h - a.h);
+  placeAt(m, sp); sec(0.4);   // (each from the middle of its open ground, so the turning circle stays clear)
+  const tl = turned(m, ['ArrowUp', 'ArrowLeft'], 2.0, 0.5);
+  placeAt(m, sp); sec(0.4);
+  const tr = turned(m, ['ArrowUp', 'ArrowRight'], 2.0, 0.5);
+  placeAt(m, sp); sec(0.4);
   r.left = +tl.toFixed(2); r.right = +tr.toFixed(2);
   check(tl > 0.25 && tr < -0.25, `${kind}: up and left turns it left (${tl.toFixed(2)} rad), up and right turns it right (${tr.toFixed(2)} rad)`);
   // left alone: tracks turn on the spot; wheels stand (they only steer as they roll)
-  a = P(m); hold(['ArrowLeft'], 0.7); sec(0.3); d = P(m);
-  const spin = wrap(d.h - a.h), slid = Math.hypot(d.x - a.x, d.z - a.z);
+  a = P(m); const spin = turned(m, ['ArrowLeft'], 0.7, 0.3); d = P(m);
+  const slid = Math.hypot(d.x - a.x, d.z - a.z);
   if (wheel) check(Math.abs(spin) < 0.05 && slid < 0.1, `${kind}: left alone does not move a wheeled machine (${spin.toFixed(2)} rad, ${slid.toFixed(2)} m)`);
   else check(spin > 0.3 && slid < 0.5, `${kind}: left alone turns it on the spot (${spin.toFixed(2)} rad, moved ${slid.toFixed(2)} m)`);
   // no keys: it stands, its own job waiting (no sleeping off either)
@@ -115,7 +136,7 @@ for (const [kind, m] of kinds) {
 {
   const m = kinds.get('loader');
   if (m) {
-    const sp = openSpot(m); X.select(m); wakeUp(m);
+    hush(m); const sp = openSpot(m); X.select(m); wakeUp(m);
     const lane = (g, wet) => { const fx = Math.sin(sp.h), fz = Math.cos(sp.h); for (let u = -6; u <= 10; u += S.dx * 0.5) for (let s = -2.5; s <= 2.5; s += S.dx * 0.5) { const k = S.cellAt(sp.x + fx * u + fz * s, sp.z + fz * u - fx * s); if (k >= 0) { S.mat[k] = g; S.m[k] = wet; S.w[k] = 0; } } };
     const go = (g, wet) => { lane(g, wet); placeAt(m, sp); sec(0.6); const a = P(m); for (let i = 0; i < 30; i++) { K.clear(); K.add('ArrowUp'); sec(0.1); lane(g, wet); } K.clear(); const b = P(m); sec(0.8); return Math.hypot(b.x - a.x, b.z - a.z); };
     const dry = go(1, 0), mud = go(1, 1);
@@ -129,7 +150,7 @@ for (const [kind, m] of kinds) {
 {
   const m = kinds.get('loader'), o = kinds.get('bulldozer');
   if (m && o) {
-    const sp = openSpot(m);
+    hush(m); const sp = openSpot(m);
     X.select(m); wakeUp(m); placeAt(m, sp); sec(0.3);
     if (o.stopNow) o.stopNow();
     o.root.position.x = sp.x + Math.sin(sp.h) * 7; o.root.position.z = sp.z + Math.cos(sp.h) * 7; o.heading = sp.h + Math.PI / 2;
@@ -137,7 +158,6 @@ for (const [kind, m] of kinds) {
     let near = Infinity;
     for (let i = 0; i < 60; i++) { K.clear(); K.add('ArrowUp'); sec(0.1); near = Math.min(near, Math.hypot(m.root.position.x - o.root.position.x, m.root.position.z - o.root.position.z)); }
     K.clear(); sec(0.5);
-    const C = await import(pathToFileURL(path.join(RUN, 'src/contact.js')).href);
     const ov = C.overlapAt(m, m.root.position.x, m.root.position.z, m.heading, 0);
     const shoved = Math.hypot(o.root.position.x - (sp.x + Math.sin(sp.h) * 7), o.root.position.z - (sp.z + Math.cos(sp.h) * 7));
     // (overlap: the springs' dive on stopping can tip the nose a few cm in, less than the 6 cm gap machines keep)
@@ -164,7 +184,7 @@ for (const [kind, m] of kinds) {
 {
   const m = kinds.get('loader');
   if (m) {
-    const sp = openSpot(m);
+    hush(m); const sp = openSpot(m);
     X.select(m); wakeUp(m); placeAt(m, sp); sec(0.3);
     const gx = sp.x + Math.sin(sp.h) * 8, gz = sp.z + Math.cos(sp.h) * 8;
     m.goTo({ x: gx, z: gz }); sec(0.5);
@@ -178,6 +198,39 @@ for (const [kind, m] of kinds) {
     for (let i = 0; i < 30 && dn > 1.2; i++) { sec(1); dn = Math.hypot(m.root.position.x - gx, m.root.position.z - gz); }
     check(dn < 1.2, `put down, it carries on to the spot it was sent to (${d0.toFixed(1)} m away, now ${dn.toFixed(2)} m)`);
   }
+}
+
+// Space: it works the patch just ahead of it (a short brush stroke there), and that job takes over from the arrows
+{
+  const took = [], none = [];
+  for (const [kind, m] of kinds) {
+    if (kind === 'crane') continue;
+    hush(m); const sp = openSpot(m);
+    X.select(m); wakeUp(m); placeAt(m, sp); sec(0.3);
+    hold(['ArrowUp'], 0.4); sec(0.4);
+    const a = P(m), fx = Math.sin(a.h), fz = Math.cos(a.h);
+    const cells = [];
+    for (let d = 2; d <= 7; d += 0.5) for (let s = -1; s <= 1; s += 0.5) cells.push([a.x + fx * d + fz * s, a.z + fz * d - fx * s]);
+    const h0 = cells.map(([x, z]) => S.heightAt(x, z));
+    I.spaceHit = true; sec(0.2);
+    const job = !!(m.area && !m.area.finished) || !!(m.pendingArea && !m.pendingArea.finished);
+    (job && !I.driver.m ? took : none).push(kind);
+    if (kind === 'excavator') {   // it digs there, or holds its scoop for the truck it called to be beside it first
+      let dh = 0, at = false;
+      for (let i = 0; i < 25 && dh <= 0.5; i++) {
+        sec(1); dh = 0; cells.forEach(([x, z], k) => { dh += Math.abs(S.heightAt(x, z) - h0[k]); });
+        at = at || ((m.state === 'digging' || m.state === 'holding') && !!m.target);
+      }
+      check(dh > 0.5 || at, `Space: the excavator goes to work on the ground just ahead of it (${dh > 0.5 ? 'moved ' + dh.toFixed(2) + ' m of height over ' + cells.length + ' spots' : 'at the dig, holding its scoop for its truck'})`);
+    }
+    if (kind === 'bulldozer') {   // (on flat ground a pass changes little: it goes over the patch with its blade)
+      let far = 0;
+      for (let i = 0; i < 20; i++) { sec(1); const b = P(m); far = Math.max(far, (b.x - a.x) * fx + (b.z - a.z) * fz); }
+      check(far > 2, `Space: the bulldozer goes to work over the patch just ahead of it (${far.toFixed(1)} m along it)`);
+    }
+    m.stopNow && m.stopNow(); X.select(null); sec(0.2);
+  }
+  check(!none.length, `Space: each machine takes the patch ahead as its job and lets go of the arrows (${took.length} did${none.length ? '; not: ' + none.join(', ') : ''})`);
 }
 
 console.log('kind'.padEnd(14) + 'steer'.padEnd(7) + 'm/s'.padStart(6) + 'of spec'.padStart(9) + 'left'.padStart(7) + 'right'.padStart(7));
