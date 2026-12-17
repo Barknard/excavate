@@ -164,6 +164,10 @@ const SEEP_PIPE_MIN = 0.1; // a wall tighter than this (clay, mud: G_SEEP) seeps
 const RIVER_EVERY = 15;    // frames between looks at which of the river's water is backed up
 const RIVER_SEED = 2.5;    // the river's water this close to where it comes in and where it goes out
 const RIVER_WET = 0.003;   // water at least this deep joins the river's water to its neighbours'
+// row 96: a river bed its water no longer reaches (cut off by a dam above it) loses its water into the ground this fast
+// (depth per paced second): the ground under a running river is full, so it only drinks once the river stops coming
+// ("if water stops flowing, the river dries up"). Its ground stays dark and damp (its shore keeps it wet).
+const BED_SEEP = 0.004;
 const POOL_TOL = 0.04;     // water standing this far above the river's level is backed up (not just a ripple)
 const PUSH_RATE = 0.0375;  // how fast the river water behind a dam rises (depth per paced second, while it is all river)...
 const PUSH_MAX = 175;      // ...but the river brings in no more than this (cells x depth per paced second, a few hoses)
@@ -270,6 +274,7 @@ export class Sand {
     this.seaIn = 0; this.seaOut = 0;   // water the sea has topped up and taken back (bookkeeping, for tests)
     // the preserve's river (see setRiver): its ends in the window, which cells are backed up behind a dam (riverMark 2)
     this.river = null; this.riverMark = null; this.riverQ = null; this.pushN = 0;
+    this.bedFed = false;   // row 96: riverMark 3 marks the live river's water joined to where it comes in (stepRiver)
     this.riverU = null; this.riverV = null; this.riverFlow = false;   // the river's drawn current (see riverCurrent)
     this.seepShow = false; this.seepFrame = -1e9;   // a resting puddle soaked back a little: worth one redraw
     this._gs = new Float64Array(GROUND.length);
@@ -1715,6 +1720,8 @@ export class Sand {
     const rU = this.riverFlow ? this.riverU : null, rV = this.riverV;
     let eW = false, eE = false, eS = false, eN = false;   // ground taken near the block's sides (see the wake at the end)
     const pushMark = this.pushN > 0 ? this.riverMark : null;
+    const fedMark = this.bedFed ? this.riverMark : null, seep = BED_SEEP * dt;   // (row 96: see feedRiver)
+    let seeped = 0;
     const bi = b % nb, bj = (b / nb) | 0;
     const iS = bi * B, iE = Math.min(n, iS + B), jS = bj * B, jE = Math.min(n, jS + B);
     if (!wetB[b]) {
@@ -1768,6 +1775,8 @@ export class Sand {
           // (not under the river either, shore 254: the ground there is full, the river runs on over it)
           if (dr > 0 && wk > 0 && h[k] > sea && shore[k] < 254) { const s2 = Math.min(wk, dr * pf * dt); wk -= s2; this.soaked += s2; soakSum += s2; }
         }
+        // (row 96: ...unless the river no longer reaches it: then its bed drinks it, see feedRiver)
+        if (fedMark !== null && shore[k] === 254 && fedMark[k] !== 3) { const s2 = wk < seep ? wk : seep; wk -= s2; this.soaked += s2; seeped++; }
         // puddles stay; only a paper-thin film dries up, so slopes don't glisten forever
         if (wk < 0.0025) { const f = Math.min(wk, film); wk -= f; this.dried += f; }
         if (wk < 1e-4) { this.dried += wk; wk = 0; }
@@ -1848,7 +1857,7 @@ export class Sand {
     // water still soaking in fast enough to watch (a puddle on loose sand, anything on gravel): keep the block going
     // until it has gone. A slow soak (clay, packed ground, a pool on soaked sand) lets it rest, puddle and all. The
     // sea topping up keeps it going while it refills. (Per frame: this pass covers four.)
-    bKeep[b] = (wet && !this.rainOn && soakSum > W_SOAK_KEEP * 4 * wet ? W_ACT * 2 : 0) + topped * 0.25;
+    bKeep[b] = (wet && ((!this.rainOn && soakSum > W_SOAK_KEEP * 4 * wet) || seeped > 0) ? W_ACT * 2 : 0) + topped * 0.25;
     this.blockW[b] = bw;
     if (!wet && wetB[b]) this.clearEdges(b); // just ran dry: no stale flow left on its edges
     wetB[b] = wet > 0 ? 1 : 0;
@@ -1872,7 +1881,7 @@ export class Sand {
   // the rest. A dam then simply holds the river back: the water pools behind it as it keeps coming in.
   setRiver(r) {
     this.river = r;
-    this.pushN = 0;
+    this.pushN = 0; this.bedFed = false;
     if (this.riverMark) this.riverMark.fill(0);
     this.riverCurrent(r && r.pts ? r.pts : null);
     this.springs = null;
@@ -2029,6 +2038,7 @@ export class Sand {
     const mark = this.riverMark, Q = this.riverQ;
     mark.fill(0);
     this.pushN = 0;
+    if (R !== null && R.live && this.springs !== null) { this.feedRiver(); return; }
     if (R === null || L <= 0 || R.live) return;   // (a live river's water really comes in: stepSprings)
     const top = L + POOL_TOL;
     // flood from the river's wet cells within RIVER_SEED of (x, z), over wet neighbours (low ones only, for the way out)
@@ -2067,6 +2077,24 @@ export class Sand {
     }
     this.pushN = cnt;
     if (cnt) this.waterOn = true;
+  }
+
+  // Row 96: which of the live river's water its flow still reaches (riverMark 3): a flood from every way in over the
+  // water joined to it. The river's own bed (shore 254) anywhere else has been cut off, by a dam or a wall across it,
+  // and its water soaks away into the ground (BED_SEEP, wSoakBlock) as well as running on out, so the stretch below a
+  // dam drains and dries to a damp bed, and fills again once the water reaches it.
+  feedRiver() {
+    const n = this.n, N = n * n, w = this.w, mark = this.riverMark, Q = this.riverQ;
+    let qe = 0;
+    for (const s of this.springs.src) { const K = s.k; for (let q = 0; q < K.length; q++) { const k = K[q]; if (mark[k] !== 3) { mark[k] = 3; Q[qe++] = k; } } }
+    for (let q = 0; q < qe; q++) {
+      const k = Q[q], i = k % n;
+      if (i < n - 1) { const k2 = k + 1; if (mark[k2] !== 3 && w[k2] >= RIVER_WET) { mark[k2] = 3; Q[qe++] = k2; } }
+      if (i > 0) { const k2 = k - 1; if (mark[k2] !== 3 && w[k2] >= RIVER_WET) { mark[k2] = 3; Q[qe++] = k2; } }
+      if (k + n < N) { const k2 = k + n; if (mark[k2] !== 3 && w[k2] >= RIVER_WET) { mark[k2] = 3; Q[qe++] = k2; } }
+      if (k >= n) { const k2 = k - n; if (mark[k2] !== 3 && w[k2] >= RIVER_WET) { mark[k2] = 3; Q[qe++] = k2; } }
+    }
+    this.bedFed = true;
   }
 
   // running water in cell k (flow direction ux, uz) bites into its dry, higher neighbours: up to `amt` of each, more
