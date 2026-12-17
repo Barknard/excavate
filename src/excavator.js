@@ -1660,8 +1660,19 @@ export class Excavator {
     if (this.fleet) for (const o of this.fleet) {
       if (o === this || !o.capacity || typeof o.canReceive !== 'function') continue;
       if (!((o.job && o.job.mate === this) || this.haulMate === o || this.helping === o)) continue;
-      if (o.load > o.capacity * 0.9) continue;   // full, off to tip: it is not the one this load waits for
-      best = Math.min(best, Math.hypot(o.root.position.x - p.x, o.root.position.z - p.z));
+      const q = o.root.position;
+      let d = Math.hypot(q.x - p.x, q.z - p.z);
+      if (o.load > o.capacity * 0.9) {
+        // full, off to tip: it comes back once tipped, so count its drive to the tip spot and back here (row 87: a
+        // truck tipping 10 m away is back in seconds); tipping where it stands (its steps only the tip's motions), its
+        // way back from there; full with nothing to do yet, it is not the one this load waits for
+        const st = o.steps;
+        let g = null;
+        if (st) for (let i = st.length - 1; i >= 0 && !g; i--) if (st[i].x !== undefined && st[i].x !== null) g = st[i];
+        if (g) d = Math.hypot(g.x - q.x, g.z - q.z) + Math.hypot(g.x - p.x, g.z - p.z);
+        else if (o.state !== 'working' && !(st && st.length)) continue;
+      }
+      best = Math.min(best, d);
     }
     return best;
   }
