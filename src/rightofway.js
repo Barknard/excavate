@@ -244,6 +244,8 @@ export class RightOfWay {
       for (const M of on) {
         if (M.m === o || M.hand || op.x < M.bb[0] || op.x > M.bb[1] || op.z < M.bb[2] || op.z > M.bb[3]) continue;
         if (this.crewOf && this.crewOf(o) && this.crewOf(o) === this.crewOf(M.m)) continue;
+        // a truck paired to help this digger (teamup.js helping) waits where it is to be loaded: moving it off spoils the load
+        if (o.helping === M.m || M.m.helping === o || (o.haul && o.haul.truck === M.m) || (M.m.haul && M.m.haul.truck === o)) continue;
         const r = hw + 0.15 + M.w, near = M.hl + IDLE_AHEAD;
         let hit = false;
         for (let j = 1; j < M.pts.length && !hit; j++) {
