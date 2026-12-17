@@ -34,7 +34,7 @@ const BASE = [
 const MODES = opt('--only', '') ? [opt('--only')] : ['off', 'mpm'];
 const SEEDS = (process.env.SEEDS || '1').split(',').map(Number);
 let SCENES = [];
-for (const seed of SEEDS) for (const mode of MODES) for (const b of BASE) SCENES.push({ ...b, mode, seed });
+for (const seed of SEEDS) for (const mode of MODES) BASE.forEach((b, si) => SCENES.push({ ...b, mode, seed, si }));
 if (opt('--scenes')) { const keep = opt('--scenes').split(',').map(Number); SCENES = SCENES.filter((s, i) => keep.includes(i)); }
 fs.mkdirSync(OUT, { recursive: true });
 
@@ -58,7 +58,7 @@ try {
       window.__t = 0; const now = () => window.__t; Object.defineProperty(performance, 'now', { value: now, configurable: true });
       window.__raf = null; window.requestAnimationFrame = (f) => { window.__raf = f; return 1; };
       try { localStorage.clear(); } catch {}
-    }, S.seed * 7919 + 13);
+    }, S.seed * 7919 + 13 + S.si * 104729);   // each scene its own dice (else dry and wet sand bucketfuls come out alike)
     await p.goto(`http://127.0.0.1:${PORT}/index.html?newmachines=1&skip=1&season=summer${S.mode === 'mpm' ? '&grains=mpm' : ''}`, { waitUntil: 'load' });
     await p.waitForFunction(() => window.excavate && window.__raf, { timeout: 120000 });
     const setup = await p.evaluate(async (S) => {
