@@ -630,6 +630,13 @@ export class Foreman {
       const T = C.dig.target, q = t.root.position;
       // (row 91: unless the digger is moving on and it stands in its way: then it moves off, below)
       const moving = C.dig.state === 'driving' && T && this.inPath(C.dig, q.x, q.z) < this.passR(C.dig, t);
+      // parked beside it with its bed at the very edge of the arm's dump reach (the digger turned to a new bite since): it
+      // creeps a little forward or back along its own heading so the bed sits well inside the reach (a bed at 2.2 m from
+      // the swing, or 4.4, took every bucketful over its side onto the ground, for good: cr_assist)
+      if (!moving && C.dig.state !== 'driving' && t.state === 'ready' && !(t.steps && t.steps.length) && t.load < t.fillAt() && t.canReceive() && t.atHelperWas === C.dig) {
+        const st = this.creepToReach(C.dig, t);
+        if (st) { t.atHelper = null; t.state = 'driving'; t.steps = [st]; t.idle = 0; this.stats.creeps = (this.stats.creeps || 0) + 1; return true; }
+      }
       if (!moving && t.load < t.fillAt() && t.canReceive() && this.inReach(C.dig, t) && !(T && Math.hypot(T.x - q.x, T.z - q.z) < 2.6)) { t.atHelper = C.dig; t.atHelperWas = C.dig; t.idle = 0; return true; }
       // row 86 (Eddie: the dump truck follows its excavator to the dig site and pulls in beside it): while the digger is
       // still on its way to where it will dig, the truck goes no further than the lead-in point short of its loading spot
@@ -839,6 +846,26 @@ export class Foreman {
     const out = C.actives.slice().sort((a, b) => b.load - a.load);
     for (const m of this.fleet) if (!out.includes(m)) out.push(m);
     return out;
+  }
+  // a short creep along truck t's own heading that brings its bed well inside digger d's dump reach (the middle of 2.2 to
+  // 4.5 m from the swing), or null when it is in reach already or no clear creep of up to 1.6 m does better
+  creepToReach(d, t) {
+    if (typeof d.toLowerPolar !== 'function' || typeof t.bedWorld !== 'function') return null;
+    const b = t.bedWorld(), r0 = d.toLowerPolar(b).r, MID = 3.3;
+    if (r0 > 2.6 && r0 < 4.1) return null;
+    const h = t.heading || 0, fx = Math.sin(h), fz = Math.cos(h), q = t.root.position;
+    let best = null, be = Math.abs(r0 - MID) - 0.4;
+    for (let k = -8; k <= 8; k++) {
+      const s = k * 0.2;
+      if (!k) continue;
+      b.x += fx * s; b.z += fz * s;
+      const r = d.toLowerPolar(b).r;
+      b.x -= fx * s; b.z -= fz * s;
+      const e = Math.abs(r - MID) + Math.abs(s) * 0.1;
+      if (r > 2.6 && r < 4.1 && e < be && !t.collides(q.x + fx * s, q.z + fz * s, h)) { be = e; best = s; }
+    }
+    if (best === null) return null;
+    return { k: 'drive', x: q.x + fx * best, z: q.z + fz * best, rev: best < 0, tol: 0.15, maxT: 6, creep: true };
   }
   inReach(d, t) {
     const b = t.bedWorld();

@@ -22,6 +22,11 @@
 // turning house and an arm, and a machine counts as stuck only until it gets there. With main after row 87 and the old
 // wall, gap fell to 17 of 24 (frozen 10.3 s) though nothing in the right of way changed: the parked excavator's arm
 // reached over the opening. With this wall (seeds 1-4): gap 23 of 24, frozen 3.5 s; swap 24 of 24, frozen 3.3 s.
+// Idle machines asked aside ahead of a mover (rightofway.js, after the gate sat near its bar on main c9b0c37), 24 seeds:
+//   gap 136 -> 141 of 144 got there, overlapped 1414 -> 870 s; swap 142 -> 144 of 144, overlapped 535 -> 379 s. The
+//   misses had been a machine that got there first standing awake in the next one's way, nosed into and shoved along.
+//   A machine that does not get there is named with where it ended and what it was doing; WATCH=<label> prints one
+//   machine's drive each second.
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
@@ -108,6 +113,7 @@ if (argv[0] === '--one') {
       if (w.arrT < 0 && Math.hypot(p.x - P.g.x, p.z - P.g.z) < 3) w.arrT = t;
       // got there (within 3 m, the scene's own measure): edging the last metre beside a machine that got there first
       // is parking, not being stuck in the crowd, so it counts no more
+      if (process.env.WATCH && (m.label || m.kind) === process.env.WATCH && Math.abs(t * 4 - Math.round(t * 4)) < 0.01 && Math.round(t * 4) % 4 === 0) console.error(`t ${t.toFixed(0)} ${p.x.toFixed(1)},${p.z.toFixed(1)} ${m.state} ${(m.steps || []).map((q) => q.k + (q.giveWay ? 'G' : '') + (q.aside ? 'A' : '') + (q.detour ? 'D' : '') + (q.rev ? '<' : '') + (q.k === 'drive' ? '>' + (+q.x).toFixed(1) + ',' + (+q.z).toFixed(1) + (q.route ? 'r' + (q.ri||0) + '/' + q.route.length : '') : '')).join(' ')} row ${m._row && m._row.for ? (m._row.for.label || m._row.for.kind) : '-'} wait ${m.waitFor ? (m.waitFor.label || m.waitFor.kind) : '-'} blk ${m.blocker ? (m.blocker.label || m.blocker.kind) : '-'} ahead ${m._ahead ? (m._ahead.who.label || m._ahead.who.kind) + '@' + m._ahead.dist + (m._ahead.who.parked ? 'P' : '') : '-'}`);
       if (w.arrT >= 0) continue;
       const driving = st && st.k === 'drive' && !st.hold;
       if (!driving || Math.hypot(p.x - w.x, p.z - w.z) > 0.35) { w.x = p.x; w.z = p.z; w.st = 0; w.fz = 0; continue; }
@@ -129,7 +135,13 @@ if (argv[0] === '--one') {
       if (overlap(bx[i], bx[j])) { R.clash += DT; if (!on.has(key)) { on.add(key); R.clashN++; } } else on.delete(key);
     }
   }
-  const per = plan.map((P) => { const w = W.get(P.m); return { m: P.m.label || P.m.kind, worst: +w.worst.toFixed(1), frozen: +w.fworst.toFixed(1), total: +w.total.toFixed(1), at: w.at, arr: +w.arrT.toFixed(1) }; });
+  const per = plan.map((P) => {
+    const w = W.get(P.m), m = P.m, p = m.root.position;
+    const o = { m: m.label || m.kind, worst: +w.worst.toFixed(1), frozen: +w.fworst.toFixed(1), total: +w.total.toFixed(1), at: w.at, arr: +w.arrT.toFixed(1) };
+    // (one that never got there: where it ended, how far short, what it was doing)
+    if (w.arrT < 0) o.end = { x: +p.x.toFixed(1), z: +p.z.toFixed(1), g: [+P.g.x.toFixed(1), +P.g.z.toFixed(1)], short: +Math.hypot(p.x - P.g.x, p.z - P.g.z).toFixed(1), state: m.state, steps: (m.steps || []).map((q) => q.k + (q.giveWay ? 'G' : '') + (q.detour ? 'D' : '') + (q.rev ? '<' : '')).join(' '), blocker: m.blocker ? (m.blocker.label || m.blocker.kind) : '-' };
+    return o;
+  });
   fs.writeFileSync(OUTF, JSON.stringify({ scene: SCENE, seed, n: plan.length, wall: wall.length, per, allT, R }));
   process.exit(0);
 }
@@ -147,7 +159,7 @@ const one = (sc, seed) => new Promise((done) => {
   let err = '';
   ch.stderr.on('data', (b) => { err += b; }); ch.stdout.on('data', (b) => { err += b; });
   ch.on('close', () => {
-    if (process.env.TRACE) process.stderr.write(err);
+    if (process.env.TRACE || process.env.WATCH) process.stderr.write(err);
     try { done(JSON.parse(fs.readFileSync(outf, 'utf8'))); } catch { done({ scene: sc, seed, err: err.slice(-1500) }); }
   });
 });
@@ -161,6 +173,7 @@ for (const r of res) {
   const worst = Math.max(...r.per.map((p) => p.worst)), frozen = Math.max(...r.per.map((p) => p.frozen || 0)), tot = r.per.reduce((s, p) => s + p.total, 0), arr = r.per.filter((p) => p.arr >= 0).length;
   const W = r.per.reduce((a, p) => (p.worst > a.worst ? p : a), r.per[0]);
   console.log(`${r.scene} seed ${r.seed}: ${arr} of ${r.n} got there${r.allT >= 0 ? ` (all by ${r.allT.toFixed(0)} s)` : ''}; longest stuck ${worst.toFixed(1)} s (${W.m}${W.at ? ` at ${W.at.x},${W.at.z} t ${W.at.t}` : ''}), stuck ${tot.toFixed(0)} s in all; longest with nothing moving for it ${frozen.toFixed(1)} s; bodies overlapped ${r.R.clash.toFixed(1)} s (${r.R.clashN} times)`);
+  for (const p of r.per) if (p.end) console.log(`  not there: ${p.m} ended ${p.end.x},${p.end.z}, ${p.end.short} m short of ${p.end.g.join(',')} (${p.end.state}; ${p.end.steps || 'no steps'}; in its way ${p.end.blocker})`);
   const S = sum[r.scene] || (sum[r.scene] = { runs: 0, n: 0, arr: 0, worst: 0, frozen: 0, tot: 0, clash: 0, allT: [] });
   S.runs++; S.n += r.n; S.arr += arr; S.worst = Math.max(S.worst, worst); S.frozen = Math.max(S.frozen, frozen); S.tot += tot; S.clash += r.R.clash; S.allT.push(r.allT);
 }
