@@ -30,7 +30,7 @@ export const GAP = 0.06;          // the gap a driving machine keeps from everyt
 const GRAZE = 0.1;               // any move may press this much (summed, gap included): settle slides it off
 const TURN_TOL = 0.12;            // turning on the spot may press this much deeper (summed, gap included)
 const ASIDE_TOL = 0.3;            // moving aside for the machine that asked may graze it this much (summed, gap included)
-const RB_MID = 0.5, RB_R = 0.32, RB_REACH = 3.4;   // a rock breaker's hammer: its middle (down from its pin), a circle round it, and how far out it can be
+const RB_MID = 0.5, RB_R = 0.32;   // a rock breaker's hammer: its middle (down from its pin) and a circle round it
 const LOW = 1.2;                  // a bucket lower than this (above the machine's base) sweeps the ground
 const LOOK = 2.4;                 // how far ahead a driving machine looks
 const PUSH_MIN = 0.012;           // overlaps smaller than this are left alone (no jitter)
@@ -199,7 +199,17 @@ export function feet(m) {
     R = Math.max(R, d + 0.72);
   }
   if (m.fhang) R = Math.max(R, HEAD_REACH);
-  if (m.kind === 'rockbreaker' && m.rham) R = Math.max(R, RB_REACH);
+  m._rbh = null;
+  if (m.kind === 'rockbreaker' && m.rham) {
+    // its hammer: counted only while it hangs low, and only as far out as it is now, so far machines skip it
+    const e = m.rham.matrixWorld.elements, p = m.root.position;
+    if (e[13] - e[5] * RB_MID - p.y < LOW) {
+      const dx = e[12] - e[4] * RB_MID - p.x, dz = e[14] - e[6] * RB_MID - p.z, h = m.heading || 0, s = Math.sin(h), c = Math.cos(h);
+      const H = m._rbhv || (m._rbhv = [0, 0]);
+      H[0] = dx * s + dz * c; H[1] = dx * c - dz * s; m._rbh = H;
+      R = Math.max(R, Math.hypot(H[0], H[1]) + RB_R);
+    }
+  }
   // row 87: the excavator's arm when held up (the low bucket above covers it lower down)
   m._nhi = 0;
   if (m.kind === 'excavator' && m.pose && m.pose.y + ARM_UP >= LOW && typeof m.solveArm === 'function') R = Math.max(R, armUp(m));
@@ -301,14 +311,7 @@ function shapes(m) {
   // a rock breaker's hammer held low (out at the end of its arm, hanging from the stick's pin): a circle round the
   // hammer's middle, from its turn now. Like the felling head it meets the other machines (a truck driving at it stops
   // short instead of driving onto it), not the rocks and trees it is there to break
-  if (m.kind === 'rockbreaker' && m.rham && F !== m._body) {
-    const e = m.rham.matrixWorld.elements, p = m.root.position, h = m.heading || 0, s = Math.sin(h), c = Math.cos(h);
-    const wx = e[12] - e[4] * RB_MID, wy = e[13] - e[5] * RB_MID, wz = e[14] - e[6] * RB_MID;
-    if (wy - p.y < LOW) {
-      const dx = wx - p.x, dz = wz - p.z;
-      L[k++] = dx * s + dz * c; L[k++] = dx * c - dz * s; L[k++] = RB_R; L[k++] = 0; L[k++] = 0; L[k++] = 0;
-    }
-  }
+  if (m._rbh && F !== m._body) { L[k++] = m._rbh[0]; L[k++] = m._rbh[1]; L[k++] = RB_R; L[k++] = 0; L[k++] = 0; L[k++] = 0; }
   m._nT = k / 6;   // all of the above: what tools === true places
   // row 87: a raised arm last (placed only for 'tall', see TOPS); its undersides in m._hiY
   if (m._nhi > 0) {
