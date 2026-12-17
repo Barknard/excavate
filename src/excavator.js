@@ -22,7 +22,7 @@ import { groundLift } from './tooldepth.js';
 import { setUnloadSpot, unloadSpotOf } from './teamup.js';
 import { biteShape, cutFloor, atFloor, newBedSpot, bedSpot } from './bite.js';
 import { aroundFixed, clearOfFixed } from './crane.js';
-import { feet, settle, settled, takenBy, overlapAt, blocked, traffic, bump, backOff, sideStep, clearOf, askAside, takeGiveWay, passGiveWay, standoff, moved as movedNow } from './contact.js';
+import { feet, frameNo, settle, settled, takenBy, overlapAt, blocked, traffic, bump, backOff, sideStep, clearOf, askAside, takeGiveWay, passGiveWay, standoff, moved as movedNow } from './contact.js';
 
 const YELLOW = 0xf2b705, YELLOW_DK = 0xd99a00, DARK = 0x3a3e45, BLACK = 0x1f2124, STEEL = 0xd7dce3, RED = 0xc8452f;
 // count what goes into the bucket by kind of ground (call before adding vol to o.load); the load is whatever most of it is
@@ -45,6 +45,7 @@ const SWING_HANG = 0.95, SWING_RATE = 2.4;
 // row 92: how long after a tap wakes it with an order it starts to move (its start-up finishing on the way; the long
 // arm needs a little longer than the other machines' 0.35 s, kit.js WAKE_GO); woken to make way for another machine it
 // moves off after 0.35 s (row 87: a log truck waiting on it ran out of day in cr_logs)
+const BOULDER_PAD = 0.06;   // row 66: the bucket keeps this much clear of a standing boulder
 const EX_WAKE_GO = 0.6, WAKE_GO_X = 0.35;
 const HOLD_TUCK = { r: 1.6, y: 2.4, th: -2.9 };
 const TRACK_X = 0.95, TRACK_R = 0.3, TRACK_A = 1.28;
@@ -559,6 +560,8 @@ export class Excavator {
       }
       // nor into its own tracks (row 66: a curled bucket dragged in close came into the front of the tracks)
       if (q0r(this) < 3.3) lift = Math.max(lift, this.ownLift());
+      // nor into a standing boulder (row 66, the Nature Preserve): it comes up over the rock's dome, digging or not
+      lift = Math.max(lift, this.boulderLift());
       if (near) {
         const P = this._clipPts || (this._clipPts = [edgePoints(this.bucket, new Set(), 0.3), edgePoints(this.stick, new Set([this.bucket]), 0.5), edgePoints(this.boom, new Set([this.stick]), 0.7)]);
         lift = Math.max(lift, liftFor(this, this.bucket, P[0], 0.08), liftFor(this, this.stick, P[1], 0.1), liftFor(this, this.boom, P[2], 0.1));
@@ -582,6 +585,33 @@ export class Excavator {
     if (keep) { q.swing = keep[0]; q.r = keep[1]; this.applyPose(false); this.upper.updateMatrixWorld(true); }
   }
 
+  // row 66: how far up the bucket must go to be clear of the standing boulders beside it (the Nature Preserve). A boulder
+  // is two discs of rock (fell.js), each a dome as high as 0.8 of its size; the ones fell.js handed out as obstacles
+  // this frame or the last (alive and near) are the ones that count. 0: none in the way
+  boulderLift() {
+    const c = this._fell;
+    if (!c || !c.big.length) return 0;
+    const F = frameNo(), p = this.root.position;
+    let need = 0, P = null, e = null;
+    for (const o of c.big) {
+      if (o.tree || !(o.stamp >= F - 1) || !o.w) continue;
+      if (Math.abs(o.x - p.x) > 9 || Math.abs(o.z - p.z) > 9) continue;
+      if (!P) { P = this._bPts || (this._bPts = edgePoints(this.bucket, new Set(), 0.15)); e = this.bucket.matrixWorld.elements; }
+      const base = this.ground(o.x, o.z), top = 0.8 * o.s + BOULDER_PAD, w = o.w;
+      for (let i = 0; i < P.length; i += 3) {
+        const a = P[i], b = P[i + 1], d = P[i + 2];
+        const x = e[0] * a + e[4] * b + e[8] * d + e[12], y = e[1] * a + e[5] * b + e[9] * d + e[13], z = e[2] * a + e[6] * b + e[10] * d + e[14];
+        if (y > base + top) continue;
+        for (let j = 0; j < w.length; j += 3) {
+          const r = w[j + 2] + BOULDER_PAD, h = Math.hypot(x - w[j], z - w[j + 1]);
+          if (h >= r) continue;
+          const yd = base + top * Math.sqrt(1 - (h / r) * (h / r));
+          if (yd - y > need) need = yd - y;
+        }
+      }
+    }
+    return need;
+  }
   // how far up the bucket must go to be clear of its own tracks (the undercarriage's box, 0.05 over its top)
   ownLift() {
     const B = this._ownBox || (this._ownBox = ownBox(this.lower, new Set([this.upper])));
