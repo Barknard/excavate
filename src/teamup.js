@@ -62,7 +62,7 @@
 // Cost: a look at the fleet five times a second (a handful of machines); rings and flags are a few small meshes.
 import * as THREE from 'three';
 import { toon } from './toon.js';
-import { DIGGERS, BUCKETERS, letGo, greet, recruit, sourceSpot, areasOf } from './team.js';
+import { DIGGERS, BUCKETERS, letGo, greet, recruit, sourceSpot, areasOf, keptOff } from './team.js';
 import { logOrder } from './orderlog.js';   // (row 47) the order log
 // the order log's words for each way of helping (assistKind)
 const ASSIST_WORDS = { haul: 'carries its sand', fill: 'fills it', logs: 'hauls its logs', drum: 'fills its drum', share: 'shares its job', after: 'works after it' };
@@ -194,6 +194,7 @@ export function autoUnload(m) {
     const x = I.cx + Math.cos(a / 20 * Math.PI * 2) * r, z = I.cz + Math.sin(a / 20 * Math.PI * 2) * r;
     if (Math.abs(x - (s.ox || 0)) > lim || Math.abs(z - (s.oz || 0)) > lim || !s.inside(x, z, 2.5)) continue;
     if (A.contains(x, z, 2.5)) continue;
+    if (keptOff(s, x, z, 2)) continue;   // (row 109) never on the ground kept for digging in (the clay hollow and the rest)
     let bad = false, wet = 0, hs = 0, h2 = 0, n = 0;
     for (const ar of avoid) if (ar.contains(x, z, 2.5)) { bad = true; break; }
     if (bad) continue;

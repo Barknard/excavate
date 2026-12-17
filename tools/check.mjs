@@ -398,6 +398,16 @@ if (!FAST && !failed && !process.env.NOPAINT && fs.existsSync(path.join(GAME, 't
   if (r.status === 0) ok('paint', line.replace(/^paint: /, '') + ' (a stroke over a rising heap)');
   else fail('paint', (out.split('\n').filter((l) => l.startsWith('FAIL') || l.startsWith('paint:')).join('; ') || 'the paint check did not run:\n' + String(r.stderr || out).slice(-2000)));
 }
+// 16 gap: machines sent through one gap both ways, and six crossing a circle, take turns: nobody stands frozen with
+// nothing moving for it, nearly all get there, and bodies overlap less than before right of way (Lane C's meter, row 108,
+// tools/gapcheck.mjs, fixed dice; before row 108: gap 17 of 24, frozen 8 s, overlapped 524 s)
+if (!FAST && !failed && !process.env.NOGAP && fs.existsSync(path.join(GAME, 'tools/gapcheck.mjs'))) {
+  const r = spawnSync(process.execPath, [path.join(GAME, 'tools/gapcheck.mjs'), '--max-frozen', '5', '--min-arrived', '0.9', '--max-clash', '450'], { cwd: GAME, encoding: 'utf8', timeout: 6 * 60 * 1000 });
+  const out = String(r.stdout || '');
+  const lines = out.split('\n').filter((l) => / all \(/.test(l)).map((l) => l.replace(/ \(\d+ runs of \d+ s\)/, ''));
+  if (r.status === 0) ok('gap', lines.join('; '));
+  else fail('gap', (out.split('\n').filter((l) => l.startsWith('FAIL') || / all \(/.test(l)).join('; ') || 'the gap check did not run:\n' + String(r.stderr || out).slice(-2000)));
+}
 fs.rmSync(RUN, { recursive: true, force: true });
 console.log(failed ? `\n${failed} stage(s) failed: do not push` : '\nall checks passed');
 process.exit(failed ? 1 : 0);
