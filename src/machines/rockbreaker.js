@@ -159,6 +159,10 @@ export class RockBreaker extends Machine {
     return root;
   }
 
+  // row 104: what its tool reaches and holds, for the router and job planner (machines/profile.js)
+  workProfile() {
+    return { reach: RK_REACH, workRadius: RK_WORK, hits: RK.MAX };
+  }
   rig() {
     this.upper = this.part('upper'); this.rboom = this.part('rboom'); this.rstick = this.part('rstick'); this.rham = this.part('rhammer'); this.chisel = this.part('rchisel');
     this.spr = [this.part('rspr0'), this.part('rspr1')];

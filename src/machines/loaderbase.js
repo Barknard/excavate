@@ -49,6 +49,12 @@ export class LoaderBase extends Machine {
     this.dockWith = null;
     this.applyArms();
   }
+  // row 104: what its tool reaches and holds, for the router and job planner (machines/profile.js)
+  workProfile() {
+    const L = this.spec.L;
+    return { bucketWidth: L.width, cutDepth: L.depth, digRun: L.run, dumpReach: L.dumpReach, backOff: L.back, intoTrucks: !!L.truck,
+      capacity: this.capacity, fillT: FILL_T, stand: L.dumpReach };
+  }
   rig() {
     this.arms = this.part('arms');
     this.bucket = this.part('bucket');

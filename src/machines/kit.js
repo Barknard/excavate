@@ -295,6 +295,8 @@ export const gridInside = (reg, spacing, cap) => reg.cover(spacing, cap, 0.6);
 // load: extra weight when full; spread: tracks and wide drums spread the weight (1 = tyres); bounce: how lively the
 // springs are; lean: extra roll on side slopes; freq, damp: the springs when empty; ruts: heavy tyres groove soft
 // ground; slosh: a tank of water that surges about; heavy: tracks bridge lumps and the body never jumps (ride.js, row 82).
+// row 92: how long after a tap wakes a machine that has an order it starts to move (its start-up finishes on the way)
+export const WAKE_GO = 0.35;
 export const HEFT = {
   bulldozer: { mass: 1.7, spread: 2.4, track: true, bounce: 0.3, lean: 0.03, freq: 1.9, damp: 0.7, heavy: true },
   grader: { mass: 1.25, spread: 1.15, bounce: 0.85, lean: 0.12, freq: 2.5, damp: 0.33, ruts: true },
