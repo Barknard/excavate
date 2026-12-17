@@ -319,7 +319,7 @@ const THR0 = 0.2;   // pulling away starts at this share of full speed
 const SLURRY = 0.6; // how much softer the ground goes under standing water
 // row 100: how hard a loaded tyre presses (Heft press) for the ground's own sink figure; how much of the sink stays as
 // a rut once the tyre has gone by, less the little that springs back (m), and the deepest rut
-const SINK_REF = 1.6, RUT_SHARE = 0.6, RUT_FIRM = 0.012, RUT_MAX = 0.045;
+const SINK_REF = 1.6, RUT_SHARE = 0.52, RUT_FIRM = 0.015, RUT_MAX = 0.045;
 // row 71: how boggy each wet ground state is (mud and soupy sand drag and spin wheels; slick clay mostly lacks grip,
 // which its low grip already says; slush clogs a little). Tracks feel about a third of it (TRACK_BOG).
 export const BOG = { mud: 1, soupy: 0.85, slush: 0.6, slick: 0.35, soaked: 0.2, flooded: 1 };
