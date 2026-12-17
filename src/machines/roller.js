@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import * as FD from '../fleetdetail.js';
 import { Machine } from './machine.js';
 import { laneStep, sweepLanes } from '../lanework.js';
-import { KIND } from '../materials.js';
+import { GROUND, KIND } from '../materials.js';
 import { BK, CB, CH, DK, LR, ST, TAU, Y, YD, axle, box, clamp, cyl, lamp, lampMarker, tailLamps, marker, mats, pin, rails, rbox, stack, torus, wrapAngle, HEFT } from './kit.js';
 
 // ======================================================================================================================
@@ -23,7 +23,19 @@ const ROLLER = {
 // carries (m); every: how often it looks round for loose ground (s); tan: a slope of loose ground that steep (about 30
 // degrees, where dry sand rests at 38) gives way and slides down; size: how big a slide (m); hop: loose grains dancing
 // at the drum's ends (one every this many s)
-const VIB = { amp: 0.012, reach: [1.15, 2.0], every: 0.3, tan: 0.58, size: 0.2, hop: 0.08 };
+// Row 106: the slope that gives way is no longer one figure for every ground. Shaken grains settle a little flatter
+// than the same stuff heaped up at rest, so it is settle x the ground's own loose angle of repose (materials.js GROUND
+// loose: dry, dampest, soaked, by its moisture as feelOf reads it): dry sand 33 -> 30 degrees (tan 0.58, as before),
+// damp sand up to 48 degrees, gravel 35, dry soil 32. tan stays as the figure for ground with no entry.
+const VIB = { amp: 0.012, reach: [1.15, 2.0], every: 0.3, tan: 0.58, settle: 0.91, size: 0.2, hop: 0.08 };
+// the slope (tan) that loose ground of kind g at moisture wet gives way at under the drum's shaking
+export function vibTan(g, wet) {
+  const G = GROUND[g];
+  if (!G || !G.loose) return VIB.tan;
+  const L = G.loose, u = wet >= G.mMax ? 1 : wet <= 0 ? 0 : wet / G.mMax, p = G.mPeak;
+  const ang = u <= p ? L[0] + (L[1] - L[0]) * u / p : L[1] + (L[2] - L[1]) * (u - p) / (1 - p);
+  return Math.tan(ang * VIB.settle * Math.PI / 180);
+}
 // the kinds of ground a shaking drum makes slide (loose grains; clay, mud, rock, turf, snow and road hold)
 const VIB_LOOSE = new Set([KIND.sand, KIND.soil, KIND.gravel]);
 // (the shiver and the dancing grains are only for show: they draw on their own dice, so shaking never changes what else
@@ -173,8 +185,8 @@ export class RoadRoller extends Machine {
     const st = S.groundFeel(x, z, this._vf || (this._vf = {})).state;
     if (st !== 'dry' && st !== 'damp') return;
     const gx = (S.heightAt(x + e, z) - S.heightAt(x - e, z)) / (2 * e), gz = (S.heightAt(x, z + e) - S.heightAt(x, z - e)) / (2 * e);
-    const g = Math.hypot(gx, gz);
-    if (g < VIB.tan) return;
+    const g = Math.hypot(gx, gz), k = S.cellAt ? S.cellAt(x, z) : -1;
+    if (g < (k >= 0 && S.m ? vibTan(S.mat[k], S.m[k]) : VIB.tan)) return;
     const [ci, cj] = S.toCell(x, z);
     const R = Math.random;
     Math.random = ownDice;

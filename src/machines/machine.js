@@ -31,8 +31,15 @@ export let LIM = 30;
 const WORK_STALL = 4;
 // row 87: room kept between a machine driving past and the circle an excavator's house sweeps
 const HOUSE_CLEAR = 0.4;
-// row 97: the most stabilizers or outriggers tip a machine back toward level (rad, about 13 degrees)
+// row 97: the most stabilizers or outriggers tip a machine back toward level (rad, about 13 degrees). Row 106: a
+// machine's own spec.levelMax ([pitch, roll], from its legs' travel and spread) wins; this is the default
 const LEVEL_MAX = 0.22;
+// Row 106: the pads stand on what is under them. On wet ground (soaked sand, mud, slick clay: any boggy state) a pad
+// sinks by the ground's sink figure (materials.js sink, as a loaded tyre does) x PAD_SPREAD (a pad spreads the weight
+// wider than a tyre): the machine stands that much lower and the leg travel spent pushing it in (PAD_TRAVEL, about a
+// leg's stroke) no longer lifts, so it comes less far back to level. On ice a pad skids, so it levels PAD_ICE as far.
+// Dry and damp ground hold a pad as before.
+const PAD_SPREAD = 0.6, PAD_TRAVEL = 0.45, PAD_ICE = 0.5;
 
 export class Machine {
   constructor(opts, spec) {
@@ -149,10 +156,20 @@ export class Machine {
     // row 97: stabilizers or outriggers down (levelK, 0..1) jack the body up level on a slope, as far as their travel
     // goes (LEVEL_MAX): the downhill side rises, the uphill side stays on the ground
     const lv = this._lv = this.levelK ? this.levelK() : 0;
+    this.padSink = 0;
     if (lv > 0.001) {
-      const dp = clamp(this.pitch * lv, -LEVEL_MAX, LEVEL_MAX), dr = clamp(this.roll * lv, -LEVEL_MAX, LEVEL_MAX);
+      const LM = this.spec.levelMax;
+      let mp = LM ? LM[0] : LEVEL_MAX, mr = LM ? LM[1] : LEVEL_MAX, pad = 0;
+      if (H.state === 'icy') { mp *= PAD_ICE; mr *= PAD_ICE; }
+      else if (H.bog > 0 && H.feel.sink > 0) {
+        pad = H.feel.sink * PAD_SPREAD;
+        const t = Math.max(0, 1 - pad / PAD_TRAVEL);
+        mp *= t; mr *= t;
+      }
+      const dp = clamp(this.pitch * lv, -mp, mp), dr = clamp(this.roll * lv, -mr, mr);
       this.pitch -= dp; this.roll -= dr;
-      ps.y += Math.abs(Math.sin(dp)) * R.halfL + Math.abs(Math.sin(dr)) * R.halfW;
+      this.padSink = pad * lv;
+      ps.y += Math.abs(Math.sin(dp)) * R.halfL + Math.abs(Math.sin(dr)) * R.halfW - this.padSink;
     }
     this.root.rotation.set(this.pitch, this.heading, this.roll, 'YXZ');
     if (this.contacts) this.feelGround(k >= 1 ? 1 : Math.min(1, (this.dt || 1 / 60) * 12));
