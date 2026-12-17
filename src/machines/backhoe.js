@@ -32,6 +32,10 @@ const BACKHOE = {
   prints: { pitch: 0.17, at: [[0.78, 0.95], [-0.78, 0.95], [0.82, -0.65], [-0.82, -0.65]], w: 0.3, l: 0.06, a: 0.2 },
   dust: [[0.82, -1.0], [-0.82, -1.0]],
   hits: [[0, 1.0, 0.6], [0, 1.6, -0.35], [0, 1.2, -1.8], [0, 0.6, 1.9]],
+  // row 106: how far its stabilizers level it ([pitch, roll], rad, machine.js): side to side the inner leg slides out
+  // STAB_TELE 0.45 m across the 2.06 m between the two feet (asin 0.22); nose to tail the front bucket and the legs
+  // share it, the same 0.22 as row 97 gave every machine
+  levelMax: [0.22, Math.asin(0.45 / 2.06)],
 };
 const BH_VISIT = 0.3;   // about how deep one visit's three scoops dig a spot (a deeper Dig digs again, orderDone)
 
@@ -264,7 +268,7 @@ export class Backhoe extends Machine {
         T.updateMatrixWorld(true);
         const w = (this._tw || (this._tw = new THREE.Vector3())).set(0, -0.025, 0);
         T.localToWorld(w);
-        const gap = w.y - this.sand.heightAt(w.x, w.z) - STAB_HOVER;
+        const gap = w.y - this.sand.heightAt(w.x, w.z) + (this.padSink || 0) - STAB_HOVER;   // (row 106: a pad sunk into wet ground)
         const want = clamp(tx[k] + gap, 0, STAB_TELE) * this.stab;
         tx[k] += (want - tx[k]) * Math.min(1, (this.dt || 1 / 60) * 6);
       } else tx[k] *= 0.8;
