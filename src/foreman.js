@@ -61,6 +61,7 @@ import { loadLat } from './machines/truckbase.js';   // (row 87) how far out a t
 import { snapGoal } from './nav.js';   // (row 91) a goal moved to the nearest spot the machine can stand on
 import { haulRoad, backRoad } from './haulloop.js';   // (row 91) the haul loop's road out to the tip and way back
 import { playlog } from './playlog.js';
+import { RightOfWay } from './rightofway.js';   // (row 108) who goes first where machines want the same space
 import { onFresh } from './machines/pump.js';   // (row 48) concrete still setting
 
 const TICK = 0.25;                 // seconds between the foreman's looks at the site
@@ -148,6 +149,8 @@ export class Foreman {
     this._g = {};
     this.stats = { crews: 0, backins: 0, turns: 0, joins: 0, holds: 0, swingWaits: 0, clears: 0, breaks: 0, fells: 0, phases: [], ms: 0, ticks: 0,
       plans: 0, steps: [], stuck: 0, unstuck: [] };
+    this.crewOfM = new Map();
+    this.row = new RightOfWay(fleet, (m) => this.crewOfM.get(m));   // (row 108) right of way
   }
 
   // ------------------------------------------------------------------ the ground
@@ -209,6 +212,9 @@ export class Foreman {
     this.fillTick();
     for (let i = this.chains.length - 1; i >= 0; i--) if (this.chainTick(this.chains[i])) this.chains.splice(i, 1);
     this.planTick();
+    this.crewOfM.clear();
+    for (const [d, C] of this.crews) { this.crewOfM.set(d, C); for (const t of C.trucks) this.crewOfM.set(t, C); }
+    this.row.tick(this.now);
     this.stuckTick();
     this.dropTick();
     if ((this.keepT = (this.keepT || 0) - TICK) <= 0) { this.keepT = KEEP_T; this.keepClear(); }
@@ -234,6 +240,7 @@ export class Foreman {
       const driving = s && s.k === 'drive' && !s.hold && !s.work && !s.backout && !s.giveWay && !s.aside && !s.search && !m.parked && !asleep(m) && (s.t || 0) > 1;
       if (!driving || W.step !== s) { W.step = driving ? s : null; W.t = 0; W.x = p.x; W.z = p.z; W.h = m.heading; W.bd = Infinity; if (!driving) W.tries = 0; continue; }
       if (this.now - (m._freshT ?? -9) < 1) { W.t = 0; continue; }   // waiting at the edge of a fresh pour (freshGate)
+      if (this.row.waiting(m)) { W.t = 0; continue; }   // waiting its turn for the space ahead (row 108)
       const gd = Math.hypot(s.x - p.x, s.z - p.z);
       // getting somewhere: a third of a metre, nearer the goal, or turning (a crawler pivoting round on the spot)
       const dh = Math.abs(Math.atan2(Math.sin(m.heading - (W.h ?? m.heading)), Math.cos(m.heading - (W.h ?? m.heading))));
@@ -1124,6 +1131,7 @@ export class Foreman {
   // moveBy asks before every move (vehicles.js): 0 stops at the edge of a swinging excavator's reach, 1 goes on
   swingGate(m, d, dh) {
     if (d && this.freshGate(m, d, dh)) return 0;
+    if (d && this.row.gate(m) <= 0) return 0;   // (row 108) waiting for the machine given the space first
     if (!this.zones.length || !d) return 1;
     const p = m.root.position;
     for (const Z of this.zones) {
