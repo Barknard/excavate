@@ -71,6 +71,12 @@ const BUCKET_DOWN = 4;
 // a fall faster than this (m/s) is a jump, not a planned move (the quickest planned move falls about 6 m/s): only then
 // does the bucket ease down at BUCKET_DOWN, so ordinary scoops keep their timing
 const BUCKET_JUMP = 9;
+// how far out from its own tracks the bucket starts rising over them (m; ownLift)
+const OWN_RAMP = 0.5;
+// the house swings round no faster than SWING_EASE (rad/s) to catch up with a turn it was held back from (a truck in
+// the way, keepBucketAbove's holdArm) and let go of: worked out afresh each frame, the turn would snap round up to 0.9
+// rad (3 m at the bucket) in one frame. Only a turn faster than SWING_JUMP is a snap (a planned swing peaks at about 5)
+const SWING_EASE = 3, SWING_JUMP = 8;
 const NO_BITE = { depth: 1, drag: 1, entry: 0, curl: 0, fill: 1 };
 
 const ease = (t) => t < 0 ? 0 : t > 1 ? 1 : t * t * (3 - 2 * t);
@@ -586,13 +592,14 @@ export class Excavator {
     // or reach further in: it holds the last turn and reach that went no deeper, and the other machine, meeting an arm
     // that stands still, waits or goes round
     const st = this._clipHold || (this._clipHold = { ok: null, d: 0 });
-    if (!near) { st.ok = null; st.d = 0; return; }
+    if (!near) { st.ok = null; st.d = 0; this._held = false; return; }
     const P = this._clipPts, q = this.pose;
     // (row 87: the house too, its counterweight swinging round behind: it holds the turn that would carry it into a
     // truck beside it, as the arm does)
     const H = this._housePts || (this._housePts = edgePoints(this.upper, new Set([this.boom]), 0.4));
     const d = Math.max(liftFor(this, this.bucket, P[0], 0.05), liftFor(this, this.stick, P[1], 0.05), liftFor(this, this.boom, P[2], 0.05), liftFor(this, this.upper, H, 0.05));
     const keep = holdArm(st, d, [q.swing, q.r]);
+    this._held = !!keep;
     if (keep) { q.swing = keep[0]; q.r = keep[1]; this.applyPose(false); this.upper.updateMatrixWorld(true); }
   }
 
@@ -623,7 +630,9 @@ export class Excavator {
     }
     return need;
   }
-  // how far up the bucket must go to be clear of its own tracks (the undercarriage's box, 0.05 over its top)
+  // how far up the bucket must go to be clear of its own tracks (the undercarriage's box, 0.05 over its top). It starts
+  // rising OWN_RAMP before the bucket is over the tracks, so a bucket dragged in at the ground comes up over them
+  // instead of jumping up 0.4 to 0.8 m in one frame where it reaches the tracks' edge
   ownLift() {
     const B = this._ownBox || (this._ownBox = ownBox(this.lower, new Set([this.upper])));
     const P = this._ownPts || (this._ownPts = edgePoints(this.bucket, new Set(), 0.3));
@@ -633,9 +642,10 @@ export class Excavator {
     for (let i = 0; i < P.length; i += 3) {
       const x = P[i], y = P[i + 1], z = P[i + 2];
       const lx = e[0] * x + e[4] * y + e[8] * z + e[12], lz = e[2] * x + e[6] * y + e[10] * z + e[14];
-      if (lx < B[0] - 0.05 || lx > B[3] + 0.05 || lz < B[2] - 0.05 || lz > B[5] + 0.05) continue;
+      const out = Math.max(B[0] - 0.05 - lx, lx - B[3] - 0.05, B[2] - 0.05 - lz, lz - B[5] - 0.05);
+      if (out >= OWN_RAMP) continue;
       const ly = e[1] * x + e[5] * y + e[9] * z + e[13];
-      if (ly < B[4] + 0.05) need = Math.max(need, B[4] + 0.05 - ly);
+      if (ly < B[4] + 0.05) need = Math.max(need, (B[4] + 0.05 - ly) * (out > 0 ? 1 - out / OWN_RAMP : 1));
     }
     return need;
   }
@@ -1064,12 +1074,18 @@ export class Excavator {
     this.audio.setTracks(moving);
     this.root.updateMatrixWorld(true);
     this.applyPose();
+    if (this.state === 'digging' && this._ps !== undefined) {
+      const ds = wrapAngle(this.pose.swing - this._ps);
+      if (Math.abs(ds) > dt * SWING_EASE && (this._sEase || Math.abs(ds) > dt * SWING_JUMP)) {
+        this.pose.swing = this._ps + Math.sign(ds) * dt * SWING_EASE; this._sEase = true; this.applyPose(false);
+      } else this._sEase = false;
+    } else this._sEase = false;
     this.keepBucketAbove(!(this.state === 'digging' && (this.phase === 1 || this.phase === 2)));
     // (the bite is still taken at the planned depth inside updateDig: this only eases what is shown, so a scoop fills the same)
     if (this.state === 'digging' && this._py !== undefined && this.pose.y < this._py - dt * BUCKET_DOWN && (this._ease || this.pose.y < this._py - dt * BUCKET_JUMP)) {
       this.pose.y = this._py - dt * BUCKET_DOWN; this._ease = true; this.applyPose(false);
     } else this._ease = false;
-    this._py = this.pose.y;
+    this._py = this.pose.y; this._ps = this.pose.swing;
     const chuffed = this.audio.setHydraulics(running ? Math.min(1, (this.jointSpeed || 0) / dt / 2.2) : 0, running ? this.strain : 0);
     strainPuff(this, running && this.state !== 'waking' ? Math.min(1, (this.strain || 0) * 1.6) : 0, !!chuffed, dt);   // row 101: digging hard, a puff with the sound's chuff (strain.js)
 
@@ -1598,7 +1614,8 @@ export class Excavator {
       const lift = groundLift(this.sand, this.bucket, this._gPts || (this._gPts = boxPoints(this.bucket, new Set(), 1)), 0.3);
       if (lift > 0.005) p.y += lift;
     }
-    if (this.t >= d && (this.phase === 0 || this.phase === 4 || this.phase === 6) && this.swingBehind()) { this.t = d; return load; }
+    // (and for the house to catch up with a turn it was held back from, once nothing holds it: SWING_EASE)
+    if (this.t >= d && (this.phase === 0 || this.phase === 4 || this.phase === 6) && (this.swingBehind() || (this._sEase && !this._held))) { this.t = d; return load; }
     if (this.t >= d) {
       // lifted clear with a full bucket and no truck beside it yet, but one on its way: hold the load up and wait for
       // it (no tipping it on the ground beside the dig while a truck is coming)
