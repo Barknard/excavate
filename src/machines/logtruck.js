@@ -19,7 +19,9 @@ import { ringPoints, edgePoints, holdArm } from '../armclip.js';
 const LT = { COLZ: 0.62, COLY: 1.06, PIVY: 0.72, L1: 1.45, L2: 1.45, HANG: 0.46, BUNK_Y: 0.95, BUNK_Z: -0.85, SIDE: 2.05, NEAR: 3.0,
   // a deck place the jaws miss by more than LAY_MISS: a machine within LAY_ASK of it is asked to move over (the crane
   // waits up to LAY_WAIT s), then the truck parks beside it again; after LAY_TRIES goes the log is laid where it hangs
-  LAY_MISS: 0.7, LAY_ASK: 4.5, LAY_WAIT: 8, LAY_TRIES: 3 };
+  LAY_MISS: 0.7, LAY_ASK: 4.5, LAY_WAIT: 8, LAY_TRIES: 3,
+  // standing still before a log goes down: no move over STILL_MOVE m for STILL_FRAMES frames (waits LAY_SETTLE_MAX s at most)
+  STILL_MOVE: 0.004, STILL_FRAMES: 8, LAY_SETTLE_MAX: 3 };
 const LT_SLOTS = [[-0.46, 0], [0, 0], [0.46, 0], [-0.23, 0.33], [0.23, 0.33]];
 const LT_BOLSTERS = [-0.3, -1.4];
 const LT_WOOD = ['log', 'stick', 'branch'];
@@ -294,6 +296,14 @@ export class LogTruck extends TruckBase {
     }
     return best;
   }
+  // stopped and settled: not driving, and the body has not moved or rocked over the last few frames (STILL_FRAMES)
+  standingStill() {
+    const p = this.root.position, w = this._still || (this._still = { x: p.x, z: p.z, n: 0 });
+    const moved = Math.hypot(p.x - w.x, p.z - w.z) > LT.STILL_MOVE;
+    w.x = p.x; w.z = p.z;
+    w.n = moved || Math.abs(this.v || 0) > 0.01 || this.drive ? 0 : w.n + 1;
+    return w.n >= LT.STILL_FRAMES;
+  }
   // the other machine standing nearest (x, z), within r
   nearestTo(x, z, r) {
     let best = null, bd = r;
@@ -400,7 +410,10 @@ export class LogTruck extends TruckBase {
             { k: 'drive', x: b[0], z: b[1], tol: 0.45, face: tries ? b[2] : undefined }, ...lay(i, tries + 1));
           return;
         }
-        this.steps.unshift(poseStep(0.4, () => ({ open: 1 })), { k: 'call', fn() { this.letGo(S); } });
+        // a full stop before the jaws open: no log is put down while the truck still rolls or rocks (a nudge from a
+        // log or a machine waits until it has settled again)
+        this.steps.unshift({ k: 'wait', dur: LT.LAY_SETTLE_MAX, until() { return this.standingStill(); } },
+          poseStep(0.4, () => ({ open: 1 })), { k: 'call', fn() { this.letGo(S); } });
       } },
     ];
     if (holding && this.held) out.push(...lay(k++));

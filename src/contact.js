@@ -474,15 +474,32 @@ export function overlapAt(m, x, z, h, gap = 0, toolsOf = true) {
 // half second of grazing, if the machine went less than a quarter of the way it tried, the graze stops counting for a
 // second: it is blocked, so it asks the other aside, goes round or gives the spot up like any stop.
 const GRAZE_N = 30, GRAZE_HOLD = 60;
-function grazing(m, p, nx, nz) {
-  const g = m._gz || (m._gz = { f: -9, n: 0, x: 0, z: 0, want: 0, stuck: -1 });
+// A graze that shoves: a machine nosing into a standing one (asleep, parked) moves on at its own pace and the
+// bump-apart pushes the standing one ahead of it, frame after frame (a dump truck pushed a parked flatbed 7 m). Over the
+// same half second, if what it touched has nowhere to go and did not drive itself but went ahead of it (more than SHOVE_MIN and at least half
+// as far as this one went, the way it is going), the graze stops counting too.
+const SHOVE_MIN = 0.03, SHOVE_COS = 0.8;
+function grazing(m, p, nx, nz, who) {
+  const g = m._gz || (m._gz = { f: -9, n: 0, x: 0, z: 0, want: 0, stuck: -1, o: null, ox: 0, oz: 0 });
   if (FRAME < g.stuck) return false;
-  if (g.f < FRAME - 1) { g.n = 0; g.x = p.x; g.z = p.z; g.want = 0; }
+  if (g.f < FRAME - 1) { g.n = 0; g.x = p.x; g.z = p.z; g.want = 0; g.o = null; }
+  if (who !== g.o) { g.o = who || null; if (who) { g.ox = who.root.position.x; g.oz = who.root.position.z; } }
   if (g.f !== FRAME) { g.n++; g.want += Math.hypot(nx - p.x, nz - p.z); }
   g.f = FRAME;
   if (g.n < GRAZE_N) return true;
-  const went = Math.hypot(p.x - g.x, p.z - g.z), stuck = g.want > 0.05 && went < g.want * 0.25;
+  const ux = p.x - g.x, uz = p.z - g.z, went = Math.hypot(ux, uz);
+  let stuck = g.want > 0.05 && went < g.want * 0.25;
+  const o = g.o;
+  if (!stuck && o && !o.prop && !o.fixed && o.root && !o.target && !(o.steps && o.steps.length) && FRAME - (o._movedF ?? -999) > GRAZE_N && went > 1e-4) {
+    const ox = o.root.position.x - g.ox, oz = o.root.position.z - g.oz;
+    const along = (ox * ux + oz * uz) / went, cx = o.root.position.x - p.x, cz = o.root.position.z - p.z;
+    const ahead = (cx * ux + cz * uz) / (went * Math.hypot(cx, cz) || 1);   // it stands ahead, not beside (a squeeze past)
+    // pushed ahead of it, not nudged aside as it squeezes by: stop; one standing awake with nothing to do (got where it
+    // was sent) is radioed to move aside at once, so the stop is short (one asleep is left to the usual blocked steps)
+    if (along > SHOVE_MIN && along > went * 0.5 && ahead > SHOVE_COS) { stuck = true; if (o.state === 'ready') askAside(m, o); }
+  }
   g.n = 0; g.x = p.x; g.z = p.z; g.want = 0;
+  if (o) { g.ox = o.root.position.x; g.oz = o.root.position.z; }
   if (stuck) g.stuck = FRAME + GRAZE_HOLD;
   return !stuck;
 }
@@ -500,7 +517,7 @@ export function blocked(m, nx, nz, nh) {
   if (who && who.prop && !spare) { who.pressM = m; who.pressF = FRAME; }
   // a light touch, gap included, is no stop: the bump-apart (settle) slides it along what it touched, as a corner
   // brushing a boulder or a truck's side slides off it
-  if (next <= GRAZE && !spare && grazing(m, p, nx, nz)) return false;
+  if (next <= GRAZE && !spare && grazing(m, p, nx, nz, who)) return false;
   const dx = nx - p.x, dz = nz - p.z;
   if (dx * dx + dz * dz < 1e-6 && next <= TURN_TOL) return false;   // turning on the spot beside something
   // getting out of the way of the machine that radioed it (askAside): it may graze that one a little as it slides
