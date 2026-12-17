@@ -201,6 +201,7 @@ export function feet(m) {
   // row 87: the excavator's arm when held up (the low bucket above covers it lower down)
   m._nhi = 0;
   if (m.kind === 'excavator' && m.pose && m.pose.y + ARM_UP >= LOW && typeof m.solveArm === 'function') R = Math.max(R, armUp(m));
+  else if (m.kind === 'logtruck' && m.kslew && m.kboom && m.kjib) R = Math.max(R, craneUp(m));
   m._reach = R;
   m._feetF = FRAME;
   return out;
@@ -223,6 +224,28 @@ function armUp(m) {
   // the bucket hangs off the wrist toward its teeth (pose.th: the bucket's angle)
   const th = p.th === undefined ? -1.6 : p.th;
   put(wx + 0.45 * Math.cos(th), wy + 0.45 * Math.sin(th) - 0.1, ARM_BR);
+  m._nhi = n;
+  return R;
+}
+
+// a log truck's crane (logtruck.js LT: column at CR_Z, boom foot CR_Y over the base, booms CR_L1, CR_L2) into m._hi the
+// same way, read off the parts as applyCrane left them (so its lift out of the cab counts too): the outer boom and the
+// grapple hanging off its tip can stand out over a machine beside the truck, and one driving in under them stops
+const CR_Z = 0.62, CR_Y = 1.78, CR_L1 = 1.45, CR_L2 = 1.45, CR_R = 0.13, CR_GRAB = 0.64;
+function craneUp(m) {
+  const w = m.kslew.rotation.y, a1 = -m.kboom.rotation.x, s = a1 - m.kjib.rotation.x, sw = Math.sin(w), cw = Math.cos(w);
+  const H = m._hi || (m._hi = Array.from({ length: 8 }, () => [0, 0, 0, 0]));
+  let n = 0, R = 0;
+  const put = (d, y, r, under) => {
+    const c = H[n++]; c[0] = CR_Z + cw * d; c[1] = r; c[2] = sw * d; c[3] = y - under;
+    const e = Math.hypot(c[0], c[2]) + r; if (e > R) R = e;
+  };
+  const ex = CR_L1 * Math.cos(a1), ey = CR_Y + CR_L1 * Math.sin(a1);
+  for (const t of [0.5, 1]) put(ex * t, CR_Y + (ey - CR_Y) * t, CR_R, CR_R * 0.8);
+  const wx = ex + CR_L2 * Math.cos(s), wy = ey + CR_L2 * Math.sin(s);
+  for (const t of [0.33, 0.67, 1]) put(ex + (wx - ex) * t, ey + (wy - ey) * t, CR_R, CR_R * 0.8);
+  // the grapple under the tip, wider with its jaws open
+  put(wx, wy, 0.24 + 0.12 * ((m.pose && m.pose.open) || 0), CR_GRAB);
   m._nhi = n;
   return R;
 }
@@ -831,7 +854,15 @@ export function settle(fleet, time, dt) {
         const vl = Math.hypot(vx, vz);
         if (vl < 1e-6) { vx = 1; vz = 0; } else { vx /= vl; vz /= vl; }
         const ma = mass(a), mb = mass(b);
-        const wa = mb === Infinity ? 1 : ma === Infinity ? 0 : mb / (ma + mb), wb = 1 - wa;
+        let wa = mb === Infinity ? 1 : ma === Infinity ? 0 : mb / (ma + mb);
+        // a machine driving into one standing at its work (or parked) does not shove it: the one that drove takes the
+        // whole push back, so its creep gets nowhere and the graze rule stops it (blocked: it asks aside or goes round).
+        // A log truck at its logs was slid half a metre by a dump truck nosing in at a crawl, its jib into the truck.
+        if (ma !== Infinity && mb !== Infinity && !b.prop) {
+          const am = driving(a), bm = driving(b);
+          if (am && !bm) wa = 1; else if (bm && !am) wa = 0;
+        }
+        const wb = 1 - wa;
         const step = Math.min(deep + 0.004, PUSH_MAX);
         if (wa > 0) shove(a, vx * step * wa, vz * step * wa);
         if (wb > 0 && !b.prop) shove(b, -vx * step * wb, -vz * step * wb);
@@ -841,6 +872,8 @@ export function settle(fleet, time, dt) {
   }
   return any;
 }
+// moved under its own drive this frame or the one before (moved(m), called by every driving machine)
+function driving(m) { return FRAME - (m._movedF ?? -999) <= 2; }
 function shove(m, dx, dz) {
   const p = m.root.position, L = m.sand ? (m.sand.bound ?? m.sand.size / 2) - 1.75 : 1e9;
   p.x = clamp(p.x + dx, -L, L); p.z = clamp(p.z + dz, -L, L);
