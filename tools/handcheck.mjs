@@ -5,7 +5,8 @@
 //   - the camera follows it, and its own job waits while it is driven
 // Then: soaked mud slows the wheel loader (the ground's own grip), it stops short of another machine in its way, the
 // arrows look around when no machine is picked while WASD always does, and a move order it had before it was driven
-// carries on once it is put down (row 93's X: select(null)). Prints one line a check; exit 1 if any fails. About 1 min.
+// carries on once it is put down (row 93's X: select(null)), and Space gives it the patch just ahead as its job.
+// Prints one line a check; exit 1 if any fails. About 1 min.
 //   node tools/handcheck.mjs
 import fs from 'node:fs'; import path from 'node:path'; import os from 'node:os'; import { pathToFileURL, fileURLToPath } from 'node:url';
 const GAME = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -178,6 +179,36 @@ for (const [kind, m] of kinds) {
     for (let i = 0; i < 30 && dn > 1.2; i++) { sec(1); dn = Math.hypot(m.root.position.x - gx, m.root.position.z - gz); }
     check(dn < 1.2, `put down, it carries on to the spot it was sent to (${d0.toFixed(1)} m away, now ${dn.toFixed(2)} m)`);
   }
+}
+
+// Space: it works the patch just ahead of it (a short brush stroke there), and that job takes over from the arrows
+{
+  const took = [], none = [];
+  for (const [kind, m] of kinds) {
+    if (kind === 'crane') continue;
+    const sp = openSpot(m);
+    X.select(m); wakeUp(m); placeAt(m, sp); sec(0.3);
+    hold(['ArrowUp'], 0.4); sec(0.4);
+    const a = P(m), fx = Math.sin(a.h), fz = Math.cos(a.h);
+    const cells = [];
+    for (let d = 2; d <= 7; d += 0.5) for (let s = -1; s <= 1; s += 0.5) cells.push([a.x + fx * d + fz * s, a.z + fz * d - fx * s]);
+    const h0 = cells.map(([x, z]) => S.heightAt(x, z));
+    I.spaceHit = true; sec(0.2);
+    const job = !!(m.area && !m.area.finished) || !!(m.pendingArea && !m.pendingArea.finished);
+    (job && !I.driver.m ? took : none).push(kind);
+    if (kind === 'excavator') {
+      sec(25);
+      let dh = 0; cells.forEach(([x, z], i) => { dh += Math.abs(S.heightAt(x, z) - h0[i]); });
+      check(dh > 0.5, `Space: the excavator digs the ground just ahead of it (moved ${dh.toFixed(2)} m of height over ${cells.length} spots)`);
+    }
+    if (kind === 'bulldozer') {   // (on flat ground a pass changes little: it goes over the patch with its blade)
+      let far = 0;
+      for (let i = 0; i < 20; i++) { sec(1); const b = P(m); far = Math.max(far, (b.x - a.x) * fx + (b.z - a.z) * fz); }
+      check(far > 2, `Space: the bulldozer goes to work over the patch just ahead of it (${far.toFixed(1)} m along it)`);
+    }
+    m.stopNow && m.stopNow(); X.select(null); sec(0.2);
+  }
+  check(!none.length, `Space: each machine takes the patch ahead as its job and lets go of the arrows (${took.length} did${none.length ? '; not: ' + none.join(', ') : ''})`);
 }
 
 console.log('kind'.padEnd(14) + 'steer'.padEnd(7) + 'm/s'.padStart(6) + 'of spec'.padStart(9) + 'left'.padStart(7) + 'right'.padStart(7));
