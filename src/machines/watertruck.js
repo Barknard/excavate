@@ -3,6 +3,7 @@ import * as FD from '../fleetdetail.js';
 import { TRUCK_COMMON, TruckBase, truckChassis, truckWheels } from './truckbase.js';
 import { BL, CB, CH, DK, ST, WH, Y, box, cyl, ladder, lampMarker, tailMarkers, marker, pin, rails, rod, sphere, tube, HEFT } from './kit.js';
 import { _w } from './machine.js';
+import { turnLanes } from '../lanework.js';
 
 // ------------------------------------------------------------------ water truck
 const WATER = {
@@ -79,7 +80,9 @@ export class WaterTruck extends TruckBase {
       { k: 'anim', dur: 3.5, fn(k, dt, s) { return this.sprayTool(dt, 0, s); } },
     ];
   }
-  planArea(poly) { return this.planPasses(poly, 1.7, { ext0: 0.5, ext1: 0.5 }); }
+  // lanes side by side, back and forth: it sprays one, turns round at its end onto the next and sprays that one coming
+  // back (row 49; lanework.js turnLanes). A painted stroke's first lane goes the brush's way.
+  planArea(poly) { return turnLanes(this.planPasses(poly, 1.7, { ext0: 0.5, ext1: 0.5 }), this.planStroke); }
 
   // is the spray bar's point (x, z) over where it was sent: the painted area for a pass, near the spot for one spot
   sprayHere(x, z) {
