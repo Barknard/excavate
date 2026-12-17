@@ -306,7 +306,8 @@ export function sagAt(sag, z, A) {
 //                           ...) and how boggy that is (BOG, 0..1): row 71, wheels slow and spin in mud and soupy sand,
 //                           tracks hold far better, slick clay gives little grip (so slopes stall)
 //   H.rest(dt)              a frame standing still (it loses its way, so the next start pulls away again)
-//   H.sinkAt(r, w)          how far a wheel of radius r sinks here; w: standing water under that wheel
+//   H.sinkAt(r, w)          how far a wheel of radius r sinks here (row 100: from the ground's own sink and its press);
+//                           w: standing water under that wheel
 //   H.rutDepth, H.mark      how deep a rut its tyres cut here (0 on firm ground), how dark its prints are (1 = usual)
 //   H.motion(dt, v, kappa)  squat, dive, roll in turns and tank slosh from how it moves (dt 0 resets); true while
 //                           the body still sways
@@ -316,6 +317,9 @@ const clampH = (v, a, b) => (v < a ? a : v > b ? b : v);
 const DRY = { firm: 0.4, grip: 0.75 };
 const THR0 = 0.2;   // pulling away starts at this share of full speed
 const SLURRY = 0.6; // how much softer the ground goes under standing water
+// row 100: how hard a loaded tyre presses (Heft press) for the ground's own sink figure; how much of the sink stays as
+// a rut once the tyre has gone by, less the little that springs back (m), and the deepest rut
+const SINK_REF = 1.6, RUT_SHARE = 0.6, RUT_FIRM = 0.012, RUT_MAX = 0.045;
 // row 71: how boggy each wet ground state is (mud and soupy sand drag and spin wheels; slick clay mostly lacks grip,
 // which its low grip already says; slush clogs a little). Tracks feel about a third of it (TRACK_BOG).
 export const BOG = { mud: 1, soupy: 0.85, slush: 0.6, slick: 0.35, soaked: 0.2, flooded: 1 };
@@ -340,7 +344,11 @@ export class Heft {
   get heavy() { return clampH(this.mass / 1.3, 0.45, 2.2); }
   // how hard it presses on the ground for its footprint (tracks and wide drums spread the weight)
   get press() { return clampH(this.mass / this.spread / 1.15, 0.35, 2.2); }
-  get rutDepth() { return Math.min(0.045, 0.035 * Math.max(0, this.press * this.soft - 0.55)); }
+  get rutDepth() {
+    // row 100: a share of how far its tyres sink here (the ground's own sink, materials.js): heavier, deeper
+    if (this.sinkG !== undefined) return Math.min(RUT_MAX, Math.max(0, RUT_SHARE * this.sinkHere(this.puddle / 8) - RUT_FIRM));
+    return Math.min(RUT_MAX, 0.035 * Math.max(0, this.press * this.soft - 0.55));
+  }
   get mark() { return clampH(1 + 0.8 * (this.press * this.soft - 0.6), 0.7, 1.8); }
 
   carry(extra) {
@@ -355,7 +363,7 @@ export class Heft {
     const f = this.feel;
     if (sand.groundFeel) {
       const g = sand.groundFeel(x, z, f);
-      if (g && g !== f) { f.firm = g.firm; f.grip = g.grip; f.state = g.state; }
+      if (g && g !== f) { f.firm = g.firm; f.grip = g.grip; f.state = g.state; f.sink = g.sink; }
       if (!Number.isFinite(f.firm)) f.firm = DRY.firm;
       if (!Number.isFinite(f.grip)) f.grip = DRY.grip;
     } else { f.firm = DRY.firm; f.grip = DRY.grip; f.state = 'dry'; }
@@ -367,9 +375,17 @@ export class Heft {
     this.soft0 = clampH((0.75 - f.firm) / 0.4, 0, 1);
     this.soft = this.soft0 + this.puddle * SLURRY;
     this.gripG = Math.max(0.15, f.grip - this.puddle * 0.2);
+    this.sinkG = f.state === 'icy' ? 0 : Number.isFinite(f.sink) ? f.sink : undefined;   // (ice: no sink at all)
   }
 
+  // row 100: how far its tyres or tracks sink here: the ground's own sink for a loaded tyre (materials.js GROUND sink:
+  // dry sand some, damp sand firm, soaked sand and wet clay deep, gravel and rock hardly; rolled ground less, fresh dug
+  // more) times how hard it presses for its footprint (heavier and loaded deeper, wide tracks shallower), deeper still
+  // under standing water
+  sinkHere(w) { return this.sinkG * this.press / SINK_REF * (1 + Math.min(1, w * 8) * SLURRY); }
   sinkAt(r, w) {
+    // (it eases toward the deepest a tyre goes, 0.3 of its radius: a heavier load still sinks a little further)
+    if (this.sinkG !== undefined) { const c = r * 0.3; return c * (1 - Math.exp(-this.sinkHere(w) / c)); }
     const s = this.soft0 + Math.min(1, w * 8) * SLURRY;
     return r * Math.min(0.3, 0.1 * this.press * s * s);
   }
