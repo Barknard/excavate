@@ -123,6 +123,9 @@ export class TruckBase extends Machine {
       }
       return;
     }
+    // grains of a pour still in the air over its bed: it stays put until they land (it drove off to a new spot under a
+    // falling bucketful, then the foreman sent it to tip once they had landed: cr_assist, row 106)
+    if (this.incoming > 0.01) return;
     const dig = this.findDigger();
     if (!dig) { this.atHelper = null; return; }
     this.idle = 0;
