@@ -887,7 +887,8 @@ export class Excavator {
     this.root.updateMatrixWorld(true);
     const p = this.pose;
     let moving = 0, load = 0.2;
-    switch (this.state) {
+    if (this.hand && this.hand.drives(this)) ({ moving, load } = this.hand.stepEx(this, dt));   // driven by hand with the arrow keys (handdrive.js, row 107): its own job waits
+    else switch (this.state) {
       case 'asleep':
         break;
       case 'waking': {
