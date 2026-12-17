@@ -372,9 +372,11 @@ export class Backhoe extends Machine {
     const tr = this.helping || this.haulMate;
     if (tr && tr.canReceive && tr.canReceive()) {
       const B0 = tr.bedWorld(), bc = this.polar(B0.x, B0.z);
-      // (row 78: each bucketful let go over its own spot on the bed, the reach check kept on the bed's middle)
+      // (row 78: each bucketful let go over its own spot on the bed, the reach check kept on the bed's middle. A bed
+      // whose middle is in reach takes the bucketful even when its own spot, drawn up to 0.24 m off the middle, lies
+      // just past 3.5 m: the hoe held a full bucket 120 s over a truck standing right there, its middle at 3.2 m)
       const B = bedSpot(this, tr, this._bs || (this._bs = { x: 0, y: 0, z: 0 })), bp = this.polar(B.x, B.z);
-      bp.r = bc.r > 1.0 && bc.r < 3.5 ? bp.r : bc.r;
+      bp.r = bc.r > 1.0 && bc.r < 3.5 ? clamp(bp.r, 1.05, 3.4) : bc.r;
       // (the bucket tips 3 m out at most: a bed further off waits for the truck to pull up, rather than spill short)
       if (bp.r > 1.0 && bp.r < 3.5) { Dp.sw = bp.swing; Dp.rd = clamp(bp.r, 1.4, 3.0); Dp.gd = B.y - this.pivotY() + 0.2; Dp.truck = tr; return true; }
     }
