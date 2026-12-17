@@ -18,12 +18,15 @@
 //   - a primary that has not moved for STALL s is the cause of the wait, not its cure: whatever stops it (another
 //     machine) is asked to give way, and its waiters are let go for a moment;
 //   - nobody waits more than WAIT_MAX s at a time for one primary (it then goes carefully, contact.js keeps them apart).
+// A machine standing about awake with nothing to do on a mover's strip, a little way ahead of it, is asked to move aside
+// before the mover reaches it (one that got where it was sent first and stopped in the next one's way). The time a
+// machine spends following a slower one along its way is added to its drive's time, as a wait is.
 // Left out: work passes, nosing up to a truck, giving way and convoy lines (their own rules), the crew round one digger
 // (the foreman's loading dance), parked and sleeping machines.
 //   const row = new RightOfWay(fleet, crewOf); row.tick(now)   (foreman.update)
 //   row.gate(m) -> 0 hold still this frame, 1 go on                (foreman.swingGate, asked by moveBy before each move)
 import { profileOf, loadOf } from './machines/profile.js';
-import { passGiveWay, askAside } from './contact.js';
+import { passGiveWay, askAside, settled } from './contact.js';
 
 const STEP = 0.75;          // m between the points of a booked strip
 const AHEAD_T = 3.5;        // s of driving booked ahead
@@ -34,6 +37,7 @@ const STALL = 1.5;            // s a primary may stand still before its waiters 
 const WAIT_MAX = 14;        // s at most waiting for one primary
 const ASK_EVERY = 2.5;      // s between asking the same machine to pull over
 const AGE = 6;       // claim gained per second waited
+const IDLE_AHEAD = 7;       // m past its own nose within which a mover has an idle machine on its strip asked aside
 const SAME_WAY = 0.55;      // cos of the angle under which two machines go the same way (follow, no waiting)
 
 const hyp = Math.hypot;
@@ -45,7 +49,7 @@ export class RightOfWay {
     this.fleet = fleet; this.crewOf = crewOf;
     this.now = 0;
     this.on = [];             // this look's movers
-    this.stats = { looks: 0, pairs: 0, waits: 0, asides: 0, stalls: 0, timeouts: 0, locks: 0, ms: 0, maxMovers: 0 };
+    this.stats = { looks: 0, pairs: 0, waits: 0, asides: 0, stalls: 0, timeouts: 0, locks: 0, idle: 0, ms: 0, maxMovers: 0 };
   }
 
   // a machine on a drive that the rules here are for (null: leave it to its own rules)
@@ -228,6 +232,32 @@ export class RightOfWay {
       if (low.hand || low.convoy) continue;
       if (this.asked(low.m, high.m)) { this.stats.asides++; this.stats.locks++; low.m._row = null; }
     }
+    // a machine standing about awake with nothing to do on a mover's strip a little way ahead (one that got where it
+    // was sent first, say, and stopped in the way of the next): asked to move aside now, before the mover reaches it,
+    // rather than nosed into and shoved along at a crawl. Parked and dozing machines are left to be asked when reached.
+    if (on.length) for (const o of this.fleet) {
+      if (o.state !== 'ready' || o.parked || o.fixed || o.prop || !o.root || (o.steps && o.steps.length) || typeof o.makeWay !== 'function') continue;
+      if (this.now - (o._rowIdle || -99) < ASK_EVERY) continue;
+      const op = o.root.position, P = profileOf(o), hl = halfL(P), hw = halfW(P), off = Math.max(0, hl - hw);
+      const fx = Math.sin(o.heading || 0), fz = Math.cos(o.heading || 0), cz = (P && P.size && P.size.box && P.size.box.cz) || 0;
+      const body = [[op.x + fx * (cz + off), op.z + fz * (cz + off)], [op.x + fx * cz, op.z + fz * cz], [op.x + fx * (cz - off), op.z + fz * (cz - off)]];
+      for (const M of on) {
+        if (M.m === o || M.hand || op.x < M.bb[0] || op.x > M.bb[1] || op.z < M.bb[2] || op.z > M.bb[3]) continue;
+        if (this.crewOf && this.crewOf(o) && this.crewOf(o) === this.crewOf(M.m)) continue;
+        // a truck paired to help this digger (teamup.js helping) waits where it is to be loaded: moving it off spoils the load
+        if (o.helping === M.m || M.m.helping === o || (o.haul && o.haul.truck === M.m) || (M.m.haul && M.m.haul.truck === o)) continue;
+        const r = hw + 0.15 + M.w, near = M.hl + IDLE_AHEAD;
+        let hit = false;
+        for (let j = 1; j < M.pts.length && !hit; j++) {
+          if (M.pts[j][2] > near) break;
+          for (const c of body) if ((c[0] - M.pts[j][0]) ** 2 + (c[1] - M.pts[j][1]) ** 2 < r * r) { hit = true; break; }
+        }
+        if (!hit) continue;
+        o._rowIdle = this.now;
+        if (askAside(M.m, o)) { this.stats.asides++; this.stats.idle++; }
+        break;
+      }
+    }
     this.stats.looks++;
     if (t0) this.stats.ms += performance.now() - t0;
   }
@@ -241,12 +271,15 @@ export class RightOfWay {
 
   // moveBy asks before each move (through foreman.swingGate): 0 holds still this frame
   gate(m) {
-    const r = m._row;
+    const r = m._row, s = m.drive, dt = m.dt || 1 / 60;
+    // following a machine going the same way at its slower pace (contact.js): the time that costs is not the drive's
+    // own either, so a truck behind a slow one is not given up as out of time metres short of where it was sent
+    const a = m._ahead, o = a && a.who;
+    if (s && !s.giveWay && o && m._traf < 1 && !o.prop && !o.fixed && !o.parked && !settled(o)) s.maxT = (s.maxT || 0) + dt * (1 - m._traf);
     if (!r || this.now - r.t > 0.6) return 1;
-    const s = m.drive;
     if (s && (s.giveWay || s.aside)) return 1;
     // the wait is not the drive's time running out, nor its getting no nearer
-    if (s) { s.maxT = (s.maxT || 0) + (m.dt || 1 / 60); if (s.stall) s.stall = Math.max(0, s.stall - (m.dt || 1 / 60)); }
+    if (s) { s.maxT = (s.maxT || 0) + dt; if (s.stall) s.stall = Math.max(0, s.stall - dt); }
     return 0;
   }
   waiting(m) { const r = m._row; return !!(r && this.now - r.t <= 0.6); }
