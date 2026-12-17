@@ -47,7 +47,7 @@ const SWING_HANG = 0.95, SWING_RATE = 2.4;
 // moves off after 0.35 s (row 87: a log truck waiting on it ran out of day in cr_logs)
 const BOULDER_PAD = 0.06;   // row 66: the bucket keeps this much clear of a standing boulder
 const EX_WAKE_GO = 0.6, WAKE_GO_X = 0.35;
-const HOLD_TUCK = { r: 1.6, y: 2.4, th: -2.9 };
+const HOLD_TUCK = { r: 1.9, y: 2.4, th: -2.9 };   // (row 66: tucked in closer, r 1.6, the bucket came 0.7 m into the cab)
 const TRACK_X = 0.95, TRACK_R = 0.3, TRACK_A = 1.28;
 const CAPACITY = 46; // bucket volume in sand-cell units (a big, satisfying scoop)
 const TEETH = new THREE.Vector3(0, -0.15, 0.95);   // tooth tips, bucket frame

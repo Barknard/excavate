@@ -14,6 +14,9 @@
 // loose: [dry, dampest, soaked] for freshly dumped or poured stuff, the real angle of repose of a heap: dry sand
 // about 34, damp sand about 44, soaked sand loses its grip and slumps flatter. A cell between loose and packed
 // (pack[]) holds an angle in between, so a dumped load slumps into a cone instead of standing as a tall dome.
+// (Dec 17, Eddie: "why do all my mounds look the same?": the gaps are widened a little for a toy, in the real order:
+// dry sand a smooth low cone, damp sand steep, soaked sand slumped flat, gravel steep with an uneven stony face and
+// stones rolling on past its foot, clay steep and lumpy; tools/world/heaps.mjs dumps a truck load of each and checks it.)
 // Row 98 (material-flow-research.md): phi: [dry, damp, soaked] friction angle, the slope a long face of it holds;
 // hc: [dry, damp, soaked] cohesion as a height (m), the straight wall undisturbed ground stands (clay a metre and more,
 // damp sand a sandcastle's, dry sand and gravel none); jit, jitW: how much the angle varies over the ground's lumps
@@ -43,7 +46,7 @@ import { season } from './season.js';
 export const GROUND = [
   { name: 'sand', firm: 0.35, grip: 0.7, wetFirm: 0.22, wetGrip: 0.5,
     firmK: [0.35, 0.6, 0.22], gripK: [0.7, 0.82, 0.5], mMax: 1, wetName: 'soupy', packWet: [0.35, 1.6, 0.2],
-    angDry: 36, angDamp: 80, mPeak: 0.55, angSoaked: 34, angSlurry: 14, loose: [33, 46, 26], phi: [33, 42, 28], hc: [0, 0.35, 0], jit: 0.88, jitW: 0.22, sink: [0.08, 0.025, 0.16],
+    angDry: 36, angDamp: 80, mPeak: 0.55, angSoaked: 34, angSlurry: 14, loose: [33, 53, 17], phi: [33, 42, 28], hc: [0, 0.35, 0], jit: 0.88, jitW: 0.22, sink: [0.08, 0.025, 0.16],
     soak: 0.012, hold: 0.05, drain: 0.003, dryRate: 1, erode: 1, grain: 1,
     vc: 1, settle: 1, psi: 0.3, mStage: 0.25,
     coh: 2, chunk: 0.42, roll: 0, seep: 1, slump: 0.006, lump: 0.4,
@@ -57,10 +60,10 @@ export const GROUND = [
     col: ['#9a7150', '#76543a', '#5c412c'], gcol: ['#8c6546', '#6b4b33', '#533a27'] },
   { name: 'gravel', firm: 0.85, grip: 0.8, wetFirm: 0.8, wetGrip: 0.75,
     firmK: [0.85, 0.85, 0.8], gripK: [0.8, 0.8, 0.75], mMax: 1, wetName: 'soaked', packWet: [1, 1, 0.8],
-    angDry: 41, angDamp: 42, mPeak: 0.5, angSoaked: 41, angSlurry: 36, loose: [39, 40, 39], phi: [39, 40, 38], hc: [0, 0.02, 0], jit: 0.85, jitW: 0.3, sink: [0.02, 0.02, 0.03],
+    angDry: 41, angDamp: 42, mPeak: 0.5, angSoaked: 41, angSlurry: 36, loose: [39, 40, 39], phi: [39, 40, 38], hc: [0, 0.02, 0], jit: 0.8, jitW: 0.5, sink: [0.02, 0.02, 0.03],
     soak: 0.04, hold: 0.025, drain: 0.045, dryRate: 3, erode: 0.12, grain: 1.35,
     vc: 3, settle: 1.5, psi: 0.1, mStage: 0.1,
-    coh: 1.2, chunk: 0.42, roll: 0.5, seep: 3, slump: 0.003, lump: 0.5,
+    coh: 1.2, chunk: 0.42, roll: 0.8, seep: 3, slump: 0.003, lump: 0.6,
     col: ['#b3aea4', '#94908a', '#7d7a75'], gcol: ['#a7a298', '#8a867f', '#75716b'] },
   { name: 'clay', firm: 0.6, grip: 0.9, wetFirm: 0.32, wetGrip: 0.18,
     firmK: [0.6, 0.55, 0.32], gripK: [0.9, 0.55, 0.18], mMax: 0.72, wetName: 'slick', packWet: [0.5, 1.2, 0.2],

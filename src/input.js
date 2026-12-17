@@ -38,7 +38,7 @@
 //     1 to 4 pick a hand tool.
 //   - arrow keys with a machine picked (row 107, handdrive.js): drive it by hand, up forward, down back, left and right
 //     steer (tracks turn on the spot). Its own job waits; putting it down, or a new order, lets it carry on. The camera
-//     follows it.
+//     follows it. Space: it works the patch just ahead of it, as a short brush stroke there would (workAhead).
 //   - two fingers held in the top-left corner for 2 seconds: the grown-up panel
 //   - one finger tapping the top corners right, left, right, left (each tap within 1.5 s): a new day.
 //     The clock starts over, the sun comes back up and the sleepy moon goes away. Grown-ups only.
@@ -176,6 +176,8 @@ export class Input {
       if (k === '-' || k === '_') hooks.zoomBy(1.2);
       if (k === '1' || k === '2' || k === '3' || k === '4') hooks.select(TOOLS[+k - 1]);
       if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'w', 'a', 's', 'd'].includes(k)) { this.keys.add(k); hooks.wake(); e.preventDefault(); }
+      // Space with a machine picked (row 107): it works the patch just ahead of it (workAhead)
+      if (k === ' ' && this.machine && !e.repeat) { this.spaceHit = true; hooks.wake(); e.preventDefault(); }
       // Escape: a half-drawn stroke or road goes, and the picked machine or tool is put down (row 93); its orders run on
       if (k === 'Escape') { this.marker.cancel(); if (this.roadDraw) this.roadEnd(true); hooks.select(null); }
     });
@@ -669,6 +671,22 @@ export class Input {
     const kind = this.levelKind(m);
     if (kind && P.stroke) this.air.start(P.stroke.region, this.levelOf(m, kind), LEVELS); else this.air.stop();
     this.audio.tock();
+  }
+  // (row 107) Space with a machine picked: it works the patch just ahead of it, the same as a short brush stroke there
+  // (a dig, a push, a pass, a pour, whatever its job is). That job takes over from the arrows; pressing an arrow again
+  // drives it by hand and its job waits, as with any other order. False: nothing to work there.
+  workAhead(m) {
+    const P = this.marker && this.marker.paint;
+    if (!P || P.painting || !m || !m.root) return false;
+    const fx = Math.sin(m.heading), fz = Math.cos(m.heading), p = m.root.position, r = this.paintR();
+    const a = (m.radius || 2) + r * 0.7, len = Math.max(1.6, r * 1.5);
+    const at = (d) => { const x = p.x + fx * d, z = p.z + fz * d; return new THREE.Vector3(x, this.sand.heightAt(x, z), z); };
+    const w0 = at(a);
+    if (!this.onMap(w0)) return false;
+    this.paintBegin(w0);
+    for (let d = 0.25; d <= len + 1e-6; d += 0.25) { const w = at(a + d); if (!this.onMap(w)) break; P.to(w); }
+    this.machineUp({ x: 0, y: 0 }, false);   // handed over exactly as a finger's stroke is (and logged the same way)
+    return true;
   }
   // (row 89) while a machine's stroke is being painted, the spot under the finger soaks up levels; holding still on the
   // sand a little past a tap starts a stroke there with nothing drawn yet. True while it works.
@@ -1448,6 +1466,7 @@ export class Input {
         this.audio.tock(); logOrder(m, 'driven by hand');
         if (this.hooks.commanded) this.hooks.commanded(m);   // the camera follows it, and a scene it was building lets it go
       }
+      if (this.spaceHit) { this.spaceHit = false; if (drive && this.workAhead(m)) busy = true; }
       if (this.driver.m && (!drive || this.driver.m !== m)) this.driver.release();
       if (this.driver.m) { this.driver.set(-ay, -ax); if (this.driver.busy) { busy = true; this.hooks.wake(); } }
     }

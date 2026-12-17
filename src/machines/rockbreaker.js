@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import * as D from '../detail.js';
 import { anyNear, liftFor } from '../hull.js';
 import { ringPoints, holdArm } from '../armclip.js';
+import { groundLift } from '../tooldepth.js';
 import { CHUNK, NCX, NCZ, MAP_X0, MAP_Z0 } from '../chunks.js';
 import { trackSag, sagAt, SAG_N } from '../ride.js';
 import { Region, inArea } from '../region.js';
@@ -231,6 +232,17 @@ export class RockBreaker extends Machine {
   // and the truck, meeting a hammer that stands still, stops short of it
   applyArm() {
     this.setArm();
+    // row 66: driving with the arm tucked, the hammer rode through a bank or a bump in the rock (0.13 m in): the arm
+    // lifts that much (up to 0.6 m) while it drives, easing back down as the ground allows. Breaking is not driving:
+    // the chisel works the rock then.
+    const s0 = this.steps && this.steps[0], up = this.hamUp || 0;
+    if (this.sand && this.root.parent && (up > 0 || (s0 && s0.k === 'drive'))) {
+      this.root.updateMatrixWorld(true);
+      const pts = this._gPts || (this._gPts = ringPoints(this.rham));
+      const driving = s0 && s0.k === 'drive', lift = driving ? groundLift(this.sand, this.rham, pts, 0.04) : 0;
+      const want = lift > 0 ? Math.min(0.6, up + lift) : !driving || !groundLift(this.sand, this.rham, pts, 0) ? Math.max(0, up - 0.02) : up;
+      if (want !== up) { this.hamUp = want; this.setArm(); }
+    }
     const st = this._clipHold || (this._clipHold = { ok: null, d: 0 });
     if (!this.fleet || !anyNear(this, 9)) { st.ok = null; st.d = 0; return; }
     const P = this._clipPts || (this._clipPts = [ringPoints(this.rham), ringPoints(this.rstick, new Set([this.rham]))]);
@@ -242,7 +254,7 @@ export class RockBreaker extends Machine {
   setArm() {
     const p = this.pose;
     this.upper.rotation.y = p.swing;
-    const [a1, s] = solve2(p.r, p.y + this.bob, RK.L1, RK.L2);
+    const [a1, s] = solve2(p.r, p.y + this.bob + (this.hamUp || 0), RK.L1, RK.L2);
     this.rboom.rotation.x = -a1;
     this.rstick.rotation.x = -(s - a1);
     this.rham.rotation.x = s;

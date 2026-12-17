@@ -34,6 +34,8 @@ export let LIM = 30;
 const WORK_STALL = 4;
 // row 87: room kept between a machine driving past and the circle an excavator's house sweeps
 const HOUSE_CLEAR = 0.4;
+// row 97: the most stabilizers or outriggers tip a machine back toward level (rad, about 13 degrees)
+const LEVEL_MAX = 0.22;
 
 export class Machine {
   constructor(opts, spec) {
@@ -148,6 +150,14 @@ export class Machine {
     easeTargets(this, R, dt);   // (plant.js: a planted truck's pose changes slowly)
     if (k >= 1) R.snap(); else R.step(dt);
     ps.y = R.y - this.sinkY; this.pitch = R.pitch; this.roll = R.roll;
+    // row 97: stabilizers or outriggers down (levelK, 0..1) jack the body up level on a slope, as far as their travel
+    // goes (LEVEL_MAX): the downhill side rises, the uphill side stays on the ground
+    const lv = this._lv = this.levelK ? this.levelK() : 0;
+    if (lv > 0.001) {
+      const dp = clamp(this.pitch * lv, -LEVEL_MAX, LEVEL_MAX), dr = clamp(this.roll * lv, -LEVEL_MAX, LEVEL_MAX);
+      this.pitch -= dp; this.roll -= dr;
+      ps.y += Math.abs(Math.sin(dp)) * R.halfL + Math.abs(Math.sin(dr)) * R.halfW;
+    }
     this.root.rotation.set(this.pitch, this.heading, this.roll, 'YXZ');
     if (this.contacts) this.feelGround(k >= 1 ? 1 : Math.min(1, (this.dt || 1 / 60) * 12));
   }
@@ -1262,7 +1272,8 @@ export class Machine {
     this.heftPose(dt);
     if (!this.v) this.heft.rest(dt);
     const H = this.heft, sway = this.ride && (H.swaying || H.changed(this.ride));
-    if (Math.abs(this.v) > 0 || Math.abs(this.turn) > 0 || this.state === 'waking' || this.state === 'working' || sway || (this.ride && !this.ride.settled())) this.placeOnGround(0.5);
+    const lvGo = this.levelK && Math.abs(this.levelK() - (this._lv || 0)) > 0.002;   // (row 97: legs going down or up)
+    if (Math.abs(this.v) > 0 || Math.abs(this.turn) > 0 || this.state === 'waking' || this.state === 'working' || sway || lvGo || (this.ride && !this.ride.settled())) this.placeOnGround(0.5);
     else if (this.ride && (this.rideT = (this.rideT || 0) - dt) <= 0) {
       // standing still: look every quarter second whether the sand moved under it, and ride down or up if it did
       this.rideT = 0.25;
