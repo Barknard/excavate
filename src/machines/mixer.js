@@ -231,11 +231,14 @@ export class MixerTruck extends TruckBase {
       if (!s.from) { s.from = { ...this.bp }; s.l0 = this.legs; }
       const F = s.from, P = this.bp;
       this.v = 0; this.work = 0.6; this.hoseOn = false;
-      const close = ease(k / 0.4), turn = ease((k - 0.38) / 0.2), lower = ease((k - 0.55) / 0.2);
+      // the hose is reeled up first and the first section lifts, so the outer sections fold up high, not through a
+      // truck parked under the boom
+      const reel = ease(k / 0.12), lift = ease((k - 0.06) / 0.14), close = ease((k - 0.14) / 0.3);
+      const turn = ease((k - 0.42) / 0.18), lower = ease((k - 0.58) / 0.17);
       P.q2 = lerp(F.q2, FOLDED.q2, close); P.q3 = lerp(F.q3, FOLDED.q3, close);
-      P.a1 = lerp(lerp(F.a1, 1.25, close), FOLDED.a1, lower);
+      P.a1 = lerp(lerp(F.a1, Math.max(F.a1, 1.25), lift), FOLDED.a1, lower);
       P.yaw = F.yaw + wrapAngle(FOLDED.yaw - F.yaw) * turn;
-      this.hoseLen = lerp(1, 0.35, close);
+      this.hoseLen = Math.min(this.hoseLen, lerp(1, 0.35, reel));
       this.legs = s.l0 * (1 - ease((k - 0.75) / 0.25));
       if (k >= 1) { this.bp = { ...FOLDED }; this.legs = 0; }
       return 0.55;
