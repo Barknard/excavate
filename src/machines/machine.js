@@ -910,7 +910,30 @@ export class Machine {
   // press deeper in; turning on the spot beside something and moves that ease off always may. Bodies never pass
   // through each other, so `ignore` (kept for callers) no longer lets one machine drive into another.
   collides(nx, nz, nh) {
-    return blocked(this, nx, nz, nh);
+    if (blocked(this, nx, nz, nh)) return true;
+    // row 87: nor into the circle an excavator's house sweeps as it turns (its counterweight's corners stand 2.1 m out,
+    // past the body circles contact.js gives it): a truck backing in to be loaded stops at the edge of the swing
+    // instead of nosing its corner in under the house ("the truck sits too close and is hit by the excavator")
+    const F = this.fleet;
+    if (!F || !this.spec || !this.spec.halfSize) return false;
+    const p = this.root.position;
+    for (const o of F) {
+      if (o === this || o.kind !== 'excavator' || !o.root || typeof o.houseRadius !== 'function') continue;
+      const q = o.root.position;
+      if (Math.abs(q.x - nx) > 7 || Math.abs(q.z - nz) > 7) continue;
+      const R = o.houseRadius();
+      const next = this.intoDisc(q.x, q.z, R, nx, nz, nh);
+      if (next > 0.01 && next > this.intoDisc(q.x, q.z, R, p.x, p.z, this.heading || 0) + 1e-5) { this.blocker = o; return true; }
+    }
+    return false;
+  }
+  // how far a disc (cx, cz, r) reaches into this machine's box (spec.halfSize, boxOffset) if it stood at (x, z, h)
+  intoDisc(cx, cz, r, x, z, h) {
+    const hs = this.spec.halfSize, oz = (this.spec.boxOffset && this.spec.boxOffset.z) || 0;
+    const s = Math.sin(h), c = Math.cos(h), dx = cx - x, dz = cz - z;
+    const lx = dx * c - dz * s, lz = dx * s + dz * c - oz;
+    const ex = Math.max(0, Math.abs(lx) - hs.x), ez = Math.max(0, Math.abs(lz) - hs.z);
+    return r - Math.hypot(ex, ez);
   }
 
   // wheeled drives to a spot plan a route first (forward and reverse arcs, three-point turns), then drive it

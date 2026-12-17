@@ -12,7 +12,7 @@ import { ExcavatorPB as PartBuilder } from './detail.js';   // folds the plain t
 import { Region, inArea, strokeOf, alongStroke } from './region.js';
 import { recruit, letGo, freshPart, truckComing } from './team.js';
 import { GROUND } from './sim.js';
-import { anyNear, boxPoints, liftFor } from './hull.js';
+import { anyNear, boxPoints, liftFor, meshesOf, pointsOf } from './hull.js';
 import { edgePoints, holdArm, ownBox } from './armclip.js';
 import { partLocal } from './grains.js';
 import { groundLift } from './tooldepth.js';
@@ -558,7 +558,10 @@ export class Excavator {
     const st = this._clipHold || (this._clipHold = { ok: null, d: 0 });
     if (!near) { st.ok = null; st.d = 0; return; }
     const P = this._clipPts, q = this.pose;
-    const d = Math.max(liftFor(this, this.bucket, P[0], 0.05), liftFor(this, this.stick, P[1], 0.05), liftFor(this, this.boom, P[2], 0.05));
+    // (row 87: the house too, its counterweight swinging round behind: it holds the turn that would carry it into a
+    // truck beside it, as the arm does)
+    const H = this._housePts || (this._housePts = edgePoints(this.upper, new Set([this.boom]), 0.4));
+    const d = Math.max(liftFor(this, this.bucket, P[0], 0.05), liftFor(this, this.stick, P[1], 0.05), liftFor(this, this.boom, P[2], 0.05), liftFor(this, this.upper, H, 0.05));
     const keep = holdArm(st, d, [q.swing, q.r]);
     if (keep) { q.swing = keep[0]; q.r = keep[1]; this.applyPose(false); this.upper.updateMatrixWorld(true); }
   }
@@ -1127,7 +1130,7 @@ export class Excavator {
       // look ahead (slow for what is in the way, or wait for a machine with a better claim), then the move rule
       v *= traffic(this, v * dir, 0, dt);
       const nh = this.heading + e * Math.min(1, dt * 4);
-      if (v > 1e-6 && blocked(this, pos.x + Math.sin(nh) * v * dir, pos.z + Math.cos(nh) * v * dir, nh)) {
+      if (v > 1e-6 && (blocked(this, pos.x + Math.sin(nh) * v * dir, pos.z + Math.cos(nh) * v * dir, nh) || this.houseInto(pos.x + Math.sin(nh) * v * dir, pos.z + Math.cos(nh) * v * dir))) {
         if (!this.blockT) bump(this, this.blocker, this.spd || 0);
         this.blockT = (this.blockT || 0) + dt;
         v = 0;
@@ -1500,6 +1503,31 @@ export class Excavator {
       if (R) return R;
     }
     return null;
+  }
+  // row 87: how far the house reaches out from its swing (its counterweight's corners at the back): a truck parked to
+  // be loaded stands its own half width and a gap beyond this, so the house swings past its side (Eddie: "the truck
+  // sits too close and is hit by the excavator"). Measured once from the model (the arm left out: it lifts clear)
+  houseRadius() {
+    if (Excavator._houseR) return Excavator._houseR;
+    const P = pointsOf(meshesOf(this.upper, new Set([this.boom])), this.upper, 0.2, false);
+    let r = 0;
+    for (let i = 0; i < P.length; i += 3) r = Math.max(r, Math.hypot(P[i], P[i + 2]));
+    return (Excavator._houseR = r > 0.5 ? r : 2.1);
+  }
+  // row 87: would standing at (x, z) put the circle the house sweeps deeper into a machine beside it (a truck parked
+  // to be loaded): the digger stepping along its dig stops short rather than walk its counterweight into the truck
+  houseInto(x, z) {
+    const F = this.fleet, p = this.root.position;
+    if (!F) return false;
+    const R = this.houseRadius();
+    for (const o of F) {
+      if (o === this || !o.root || typeof o.intoDisc !== 'function' || !o.spec || !o.spec.halfSize) continue;
+      const q = o.root.position;
+      if (Math.abs(q.x - x) > 7 || Math.abs(q.z - z) > 7) continue;
+      const h = o.heading || 0, next = o.intoDisc(x, z, R, q.x, q.z, h);
+      if (next > 0.01 && next > o.intoDisc(p.x, p.z, R, q.x, q.z, h) + 1e-5) { this.blocker = o; return true; }
+    }
+    return false;
   }
   // where to swing to tip into hauler o, if its bed is in reach
   reachOf(o) {
