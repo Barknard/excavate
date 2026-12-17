@@ -381,6 +381,11 @@ export class Weather {
     const shown = this.updateClouds(dt);
     this.light();
     this.sand.evapMul = 0.3 + this.sun;   // thin films in running water dry with the sun and the air too (sim.js)
+    // row 95: the sun's warmth on the ice (sim.js meltIce): in winter only on a sunny afternoon (the second half of the
+    // day's play, before the golden hour), full in any warmer season
+    const D = this.daylight;
+    const pm = D && D.running && !D.over && D.elapsed > D.sessionLength * 0.5 && D.sessionLength - D.elapsed > 60;
+    this.sand.thaw = season.now !== 'winter' ? 1 : pm ? Math.min(1, Math.max(0, (this.sun - 0.45) / 0.35)) : 0;
     const show = this.real ? this.stepRain(dt, playing) : (this.sand.dryMul = 1 + DRY_SUN * this.sun, false);   // (no rain hooks: the old drying)
     // row 42 (damp.js, the world lane's): the same shower and drying on the preserve's far ground, so the sim window
     // never stands out as a damp, dark square after a shower. The rain is passed as the shower's level and as its
@@ -580,7 +585,8 @@ export class Weather {
     // the rain along the band's top and bottom edge, at each block's corners
     // (row 42: the window's ground drinks the shower as one, at the rain it gets on the whole, so the far ground round
     // it, which can't know where each cloud passed, wets just as the window's edge does: damp.js, winRain)
-    const r0 = this.r0, r1 = this.r1, ev = this.ev, wr = wet ? this.winRain : 0;
+    // (row 95: in winter what falls is snow, so it puts no water on the ground: no puddles to freeze over the whole snow)
+    const r0 = this.r0, r1 = this.r1, ev = this.ev, wr = wet && season.now !== 'winter' ? this.winRain : 0;
     r0.fill(wr); r1.fill(wr);
     const sun = this.sunRow(bj);
     // evaporation: the sun's, and a little in plain daylight air (less the more humid it is); none where it rains
