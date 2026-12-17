@@ -322,7 +322,11 @@ export function* routeSearch(m, goal, opts = {}) {
       open.push(c);
     }
   }
-  const end = found || (opts.partial ? best : null);
+  let end = found || (opts.partial ? best : null);
+  // the best it could do gets it hardly any nearer (a goal it can't fit on, a few metres off): no route rather than a
+  // shuffle back and forth that ends where it is (cr_logs: a log truck 40 to 110 s going to and fro for a 3 m move);
+  // the drive then goes straight in as far as it goes
+  if (!found && end && end !== start) { const h0 = heur(start.x, start.z, start.h); if (h0 - bestH < Math.max(0.6, h0 * 0.2)) { end = null; navStats.noGain = (navStats.noGain || 0) + 1; } }
   if (!end || end === start) { navStats.n++; navStats.none++; return null; }
   const moves = [];
   for (let n = end; n && n.up; n = n.up) moves.push({ d: n.d, k: n.k, x: n.x, z: n.z, h: n.h });
