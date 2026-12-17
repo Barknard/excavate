@@ -35,6 +35,11 @@ import { season } from './season.js';
 const KIND_ASPHALT = KIND.asphalt;
 export { GROUND };
 export const GROUND_LAYER = 0.004;  // this much of a new kind landed on a cell (all at once or bit by bit) covers it
+// m[] is how damp the top of a cell is (its top few centimetres, what a slope and its colour go by), not its whole depth: what
+// lands on a cell (a dump, a blade's spill, a slide) mixes its moisture into the top M_MIX of it. (Weighting by the whole
+// column made every damp load land dry: 5 cm of damp sand on 2 m of dry ground came out 2% as damp, so damp and soaked
+// heaps slumped like dry ones and every mound looked the same.)
+const M_MIX = 0.03;
 const GROUND_SEED = 7;              // the starting patches are the same every fresh fill
 const rad = (d) => Math.tan(d * Math.PI / 180);
 const G_TD = Float32Array.from(GROUND, (g) => rad(g.angDry));
@@ -844,7 +849,7 @@ export class Sand {
         const k = j * n + i;
         const a = vol * shape(i, j, d) / wsum;   // a lumpy cone, the shape stuff takes as it pours down
         const h0 = this.h[k];
-        this.m[k] = (this.m[k] * h0 + moist * a) / Math.max(1e-6, h0 + a);
+        const d0 = h0 < M_MIX ? h0 : M_MIX; this.m[k] = (this.m[k] * d0 + moist * a) / Math.max(1e-6, d0 + a);
         this.h[k] = h0 + a;
         this.cover(k, g >= 0 ? g : this.mat[k], a);
         // dumped or poured stuff lies loose: 0.03 of it buries packed ground under loose. Sticky kinds land partly
@@ -1025,7 +1030,7 @@ export class Sand {
     share[3] = sw[3] > 0 ? top / sw[3] : 0;
     const put = (k, a) => {
       const h0 = H[k];
-      M[k] = (M[k] * h0 + moist * a) / Math.max(1e-6, h0 + a);
+      const d0 = h0 < M_MIX ? h0 : M_MIX; M[k] = (M[k] * d0 + moist * a) / Math.max(1e-6, d0 + a);
       H[k] = h0 + a;
       this.cover(k, km, a);
       pk[k] = 0;
@@ -1442,7 +1447,7 @@ export class Sand {
                 const k3 = j3 * n + i3, r = a * roll;
                 if (h[k3] + r < h[k2] && w[k3] < 0.03) {
                   const h3 = h[k3];
-                  m[k3] = (m[k3] * h3 + m[k] * r) / Math.max(1e-6, h3 + r);
+                  const d3 = h3 < M_MIX ? h3 : M_MIX; m[k3] = (m[k3] * d3 + m[k] * r) / Math.max(1e-6, d3 + r);
                   h[k3] = h3 + r;
                   if (mat[k3] !== gd) this.cover(k3, gd, r); else if (under[k3] !== gd) top[k3] += r;
                   const p3 = pack[k3]; if (p3) pack[k3] = r >= 0.033 ? 0 : p3 * (1 - r * 30);
@@ -1451,7 +1456,7 @@ export class Sand {
               }
             }
             const h2 = h[k2];
-            m[k2] = (m[k2] * h2 + m[k] * a) / Math.max(1e-6, h2 + a);
+            const d2 = h2 < M_MIX ? h2 : M_MIX; m[k2] = (m[k2] * d2 + m[k] * a) / Math.max(1e-6, d2 + a);
             h[k2] = h2 + a;
             // what slides down covers what it lands on (see cover; a plain one-kind cell of the same kind needs nothing)
             if (mat[k2] !== gd) this.cover(k2, gd, a); else if (under[k2] !== gd) top[k2] += a;
