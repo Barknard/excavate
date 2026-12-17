@@ -50,7 +50,7 @@
 //   showPlan(cards, boss) -> plan, plan (the cards shown now, or null; .cards [{ m, act, state, who }] for tests)
 import { Region } from './region.js';
 import { SiteCards } from './sitecards.js';
-import { isFree, greet, areasOf, YIELD, depotOf, depotDump, areaKind, pileKind, pileHasEnough, pileStocked } from './team.js';
+import { isFree, greet, areasOf, YIELD, depotOf, depotDump, areaKind, pileKind, pileHasEnough, pileStocked, keptOff } from './team.js';
 import { GROUND } from './materials.js';
 import { dropFor, sandSpots, showAuto, hideAuto, pileAxes } from './teamup.js';   // the team's unload flag, planted by the child (jobring.js Drop spot)
 import { logOrder } from './orderlog.js';   // (row 47) the grown-up's order log
@@ -896,6 +896,7 @@ export class Foreman {
     for (let r = rad + 5; r <= rad + 11; r += 1.5) for (let a = 0; a < 24; a++) {
       const x = I.cx + Math.cos(a / 24 * Math.PI * 2) * r, z = I.cz + Math.sin(a / 24 * Math.PI * 2) * r;
       if (Math.abs(x) > lim || Math.abs(z) > lim || !s.inside(x, z, 2)) continue;
+      if (keptOff(s, x, z, 2 + 2.4)) continue;   // (row 109) the three spots side by side all off the ground kept for digging in
       let bad = false;
       for (const ar of avoid) if (ar.contains(x, z, 1.8)) { bad = true; break; }
       if (bad) continue;

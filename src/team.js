@@ -205,6 +205,9 @@ function spotNear(sand, fleet, cx, cz, { r0 = 0, r1 = 8, step = 1, avoid = [], k
       if (Math.hypot(p.x - x, p.z - z) < (m.radius || 1.8) + 1.4) { bad = true; break; }
     }
     if (bad) continue;
+    // (row 109) a low spot to tip loads on is never the ground left to dig in (the clay hollow, the soaked low spot,
+    // the gravel rise): trucks filled the clay hollow with sand (sim.js keepOff)
+    if (lowest && keptOff(sand, x, z, 2)) continue;
     const h = sand.heightAt(x, z);
     let s = lowest ? -h : h;
     s -= (from ? Math.hypot(x - from.x, z - from.z) : d) * 0.03;
@@ -212,6 +215,9 @@ function spotNear(sand, fleet, cx, cz, { r0 = 0, r1 = 8, step = 1, avoid = [], k
   }
   return best;
 }
+
+// (row 109) the starting ground's patches kept for digging in (sim.js keepOff, on worlds that have them), r m round
+export function keptOff(sand, x, z, r) { return !!(sand && typeof sand.keepOff === 'function' && sand.keepOff(x, z, r)); }
 
 // where a truck that carries sand away from a painted area should tip it: low ground a little way off
 export function haulAwaySpots(sand, fleet, area) {
