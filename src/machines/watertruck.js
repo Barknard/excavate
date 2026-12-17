@@ -3,7 +3,6 @@ import * as FD from '../fleetdetail.js';
 import { TRUCK_COMMON, TruckBase, truckChassis, truckWheels } from './truckbase.js';
 import { BL, CB, CH, DK, ST, WH, Y, box, cyl, ladder, lampMarker, tailMarkers, marker, pin, rails, rod, sphere, tube, HEFT } from './kit.js';
 import { _w } from './machine.js';
-import { snakeLanes, sweepLanes } from '../lanework.js';
 
 // ------------------------------------------------------------------ water truck
 const WATER = {
@@ -82,9 +81,7 @@ export class WaterTruck extends TruckBase {
     ];
   }
   workMore() { return { barBehind: WT_BAR, lane: WT_LANE }; }   // row 104 (machines/profile.js)
-  // row 49: lane by lane across the area, back and forth (up one lane, round at the end, down the next), as a water
-  // truck works a site, not all its passes the brush's way with a drive back round for each
-  planArea(poly) { return snakeLanes(sweepLanes(this.planPasses(poly, WT_LANE, { ext0: 0.5, ext1: 0.5 }), this.planStroke)); }
+  planArea(poly) { return this.planPasses(poly, WT_LANE, { ext0: 0.5, ext1: 0.5 }); }
 
   // is the spray bar's point (x, z) over where it was sent: the painted area for a pass, near the spot for one spot
   sprayHere(x, z) {
