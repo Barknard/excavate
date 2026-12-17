@@ -325,7 +325,8 @@ export class WindowTerrain {
     const pos = sl.pos.array, col = sl.col.array, wdep = sl.wdep.array, wfl = sl.wflow.array;
     for (let j = j0; j < j0 + B; j++) {
       for (let i = i0, k = j * n + i0, v = (j & 127) * V + (i0 & 127); i < i0 + B; i++, k++, v++) {
-        if (!(mv & 1) && (Math.abs(h[k] - pos[v * 3 + 1]) > 0.004 || Math.abs(m[k] - col[v * 3]) > 0.04)) { mv |= 1; if (mv === 3) return 3; }
+        // the sand moved: the whole block is written again, so its water need not be looked at (update)
+        if (!(mv & 1) && (Math.abs(h[k] - pos[v * 3 + 1]) > 0.004 || Math.abs(m[k] - col[v * 3]) > 0.04)) return 3;
         if (mv & 2) continue;
         const wk = w[k], wv = wdep[v];
         if (((wk > 0.004 || wv > 0.004) && Math.abs(wk - wv) > 0.005) ||
@@ -353,16 +354,24 @@ export class WindowTerrain {
     }
   }
 
-  // the skirts copy the edge vertices, 3 units lower
+  // the skirts copy the edge vertices, 3 units lower. Only the edge vertices in rows written since the last copy
+  // (r0..r1, every row when full): the rest have not changed (row 76)
   skirts(sl) {
     const pos = sl.pos.array, nrm = sl.nrm.array, col = sl.col.array, ga = sl.gmat.array, uv = sl.uv.array, g2 = sl.gmat2.array, g3 = sl.gmat3.array;
-    for (let side = 0; side < 4; side++) for (let t = 0; t < V; t++) {
+    const r0 = sl.full ? 0 : sl.r0, r1 = sl.full ? V - 1 : sl.r1;
+    for (let side = 0; side < 4; side++) {
+      // sides 0 and 1 are whole rows (0 and V - 1); sides 2 and 3 are columns, one vertex in each row
+      const t0 = side < 2 ? 0 : r0, t1 = side < 2 ? V - 1 : r1;
+      if (side === 0 && !(sl.full || sl.rows[0])) continue;
+      if (side === 1 && !(sl.full || sl.rows[V - 1])) continue;
+      for (let t = t0; t <= t1; t++) {
       const e = edgeVertex(side, t), s = GV + side * V + t;
       pos[s * 3] = pos[e * 3]; pos[s * 3 + 1] = pos[e * 3 + 1] - SKIRT; pos[s * 3 + 2] = pos[e * 3 + 2];
       nrm[s * 3] = nrm[e * 3]; nrm[s * 3 + 1] = nrm[e * 3 + 1]; nrm[s * 3 + 2] = nrm[e * 3 + 2];
       col[s * 3] = col[e * 3]; col[s * 3 + 1] = col[e * 3 + 1]; col[s * 3 + 2] = col[e * 3 + 2];
       for (let u = 0; u < 4; u++) { ga[s * 4 + u] = ga[e * 4 + u]; g2[s * 4 + u] = g2[e * 4 + u]; g3[s * 4 + u] = g3[e * 4 + u]; }
       uv[s * 2] = uv[e * 2]; uv[s * 2 + 1] = uv[e * 2 + 1];
+      }
     }
   }
 
