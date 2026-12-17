@@ -116,13 +116,14 @@ for (let k = 0; k < N; k++) {
       const L = legsFor(m, s0);
       if (s0.legsDone) planNs.push(Number(process.hrtime.bigint() - t0));
       if (L) m.steps.splice(0, 0, ...L);
+      if (s0.legsDone && process.env.TRACK && (m.label || '').includes(process.env.TRACK)) console.error('planned', JSON.stringify((m.steps || []).map((t) => [+(+t.x).toFixed(1), +(+t.z).toFixed(1)])));
     }
   }
   const now = (k + 1) * DT;
   ms.forEach((m, q) => {
     const R = rec[q], p = m.root.position, g = goals[q];
     if (R.arr >= 0) return;
-    if (process.env.TRACK && (m.label || '').includes(process.env.TRACK) && k % 8 === 0) console.error('t', now, m.state, p.x.toFixed(1), p.z.toFixed(1), 'step', m.steps && m.steps[0] ? [m.steps[0].k, (+m.steps[0].x).toFixed(1), (+m.steps[0].z).toFixed(1)].join(' ') : '-', 'n', m.steps ? m.steps.length : 0);
+    if (process.env.TRACK && (m.label || '').includes(process.env.TRACK) && k % 8 === 0) console.error('t', now, m.state, p.x.toFixed(1), p.z.toFixed(1), 'step', m.steps && m.steps[0] ? [m.steps[0].k, (+m.steps[0].x).toFixed(1), (+m.steps[0].z).toFixed(1)].join(' ') : '-', 'n', m.steps ? m.steps.length : 0, 'blk', m.blocker ? (m.blocker.label || m.blocker.kind) : '-', 'wait', m.waitFor ? (m.waitFor.label || m.waitFor.kind) : '-', 'row', m._row && m._row.for ? (m._row.for.label || m._row.for.kind) : '-', 'ahead', m._ahead ? (m._ahead.who.label || m._ahead.who.kind || (m._ahead.who.tree ? 'tree' : 'prop')) + '@' + m._ahead.dist : '-', 'go', F ? F.goes(m, p.x, p.z).toFixed(2) : '-', 'grip', (m.grip ?? 1).toFixed(2), 'h', (m.heading || 0).toFixed(2), 'route', m.steps[0] && m.steps[0].route ? m.steps[0].route.length + '@' + (m.steps[0].ri || 0) : '-', 'esc', m.esc ? 'y' : '-', 'blkT', (m.blockT || 0).toFixed(1), 'w', S.w ? S.sample(S.w, p.x, p.z).toFixed(2) : '-', 'spd', (m._spd || 0).toFixed(2));
     R.len += Math.hypot(p.x - R.x, p.z - R.z); R.x = p.x; R.z = p.z;
     if (Math.hypot(p.x - g.x, p.z - g.z) < 1.6) { R.arr = now; return; }
     // no progress: within 0.5 m of where it was 4 s ago
