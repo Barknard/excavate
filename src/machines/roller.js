@@ -2,11 +2,16 @@ import * as THREE from 'three';
 import * as FD from '../fleetdetail.js';
 import { Machine } from './machine.js';
 import { laneStep, sweepLanes } from '../lanework.js';
+import { ownDiceFor } from './strain.js';
 import { BK, CB, CH, DK, LR, ST, TAU, Y, YD, axle, box, clamp, cyl, lamp, lampMarker, tailLamps, marker, mats, pin, rails, rbox, stack, torus, wrapAngle, HEFT } from './kit.js';
 
 // ======================================================================================================================
 //                                                    Road roller
 // ======================================================================================================================
+// row 103: the drum's vibration: how far it buzzes (m) and how fast it looks (a second; real drums run 30 to 50 a
+// second, too fast to see), how much the front frame trembles (radians), how long it takes to wind up or down and to
+// stop after the drum stops pressing (s), and how often dry ground beside the drum shivers up dust (s)
+export const VIB = { amp: 0.006, hz: 11, tremble: 0.004, wind: 0.6, hold: 0.3, dust: 0.5 };
 const ROLLER = {
   kind: 'roller', label: 'Road Roller', action: 'roll', steer: 'wheel', speed: 1.3, turnR: 2.4,
   radius: 2.1, halfSize: { x: 1.1, y: 2.35, z: 1.65 }, boxOffset: { x: 0, y: 0, z: -0.08 },
@@ -19,7 +24,7 @@ const ROLLER = {
 };
 export class RoadRoller extends Machine {
   static SPEC = ROLLER;
-  constructor(o) { super(o, ROLLER); this.rollAcc = 0; }
+  constructor(o) { super(o, ROLLER); this.rollAcc = 0; this.vib = 0; this.vibOn = 0; this.vibPh = 0; this.vibDust = 0; }
 
   static buildTemplate() {
     const root = new THREE.Group();
@@ -139,6 +144,7 @@ export class RoadRoller extends Machine {
       if (this.sand.inside(C.x, C.z, 0.8)) this.terrain.stamp(C.x, C.z, h, 1.85, 0.12, 0.05);
     }
     this.work = 0.6;
+    this.vibOn = VIB.hold;   // (the drum vibrates while it presses: animate)
     return 0.65;
   }
 
@@ -160,6 +166,34 @@ export class RoadRoller extends Machine {
     this.front.rotation.y = this.steerVis;
     this.drum.rotation.x = this.travel / 0.55;
     this.wR.rotation.x = this.travel / 0.5;
+    this.vibrate(dt);
+  }
+
+  // Row 103: a vibratory roller's drum shakes while it presses the ground: the drum buzzes in its yoke, the front frame
+  // trembles with it, and dry ground beside the drum shivers up a little dust. It winds up and down over a moment, and
+  // is still while it only drives (or rolls back over a band already flat). Motion only, no flashing.
+  vibrate(dt) {
+    this.vibOn = Math.max(0, this.vibOn - dt);
+    const want = this.vibOn > 0 ? 1 : 0;
+    this.vib += clamp(want - this.vib, -dt / VIB.wind, dt / VIB.wind);
+    const D = this.drum, k = this.vib;
+    if (D.userData.y0 === undefined) D.userData.y0 = D.position.y;
+    if (k <= 0) { D.position.y = D.userData.y0; this.front.rotation.z = 0; return; }
+    this.vibPh += dt * VIB.hz * TAU;
+    D.position.y = D.userData.y0 + VIB.amp * k * Math.sin(this.vibPh);
+    this.front.rotation.z = VIB.tremble * k * Math.sin(this.vibPh * 0.5 + 1);
+    if ((this.vibDust -= dt) <= 0 && k > 0.8 && this.particles && this.sand) {
+      this.vibDust = VIB.dust;
+      ownDiceFor(() => {
+        for (const sd of [-1.05, 1.05]) {
+          const P = this.local(sd, 0.95);
+          const S = this.sand;
+          if (!S.inside(P.x, P.z, 0.3) || !this.particles.dust || S.sample(S.m, P.x, P.z) > 0.3 || S.sample(S.w, P.x, P.z) > 0.005) continue;
+          this.particles.dust({ x: P.x, y: S.heightAt(P.x, P.z) + 0.05, z: P.z }, 1);
+          this.vibPuffs = (this.vibPuffs || 0) + 1;
+        }
+      });
+    }
   }
 }
 
