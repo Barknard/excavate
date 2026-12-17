@@ -69,14 +69,15 @@ export class StopSign {
     this.xb = null;
   }
 
-  // m: the picked machine (or null); top: world point just above its selection box; show: false hides it
-  update(m, top, show) {
+  // m: the picked machine (or null); top: world point just above its selection box; show: false hides the sign;
+  // xShow (default show): the X, which also shows while the machine is still waking up, so it can be put down any time
+  update(m, top, show, xShow = show) {
     this.machine = m;
     const on = !!(m && top && show);
     if (this.el.hidden === on) this.el.hidden = !on;
-    const xOn = on && !!this.onDone;
+    const xOn = !!(m && top && xShow && this.onDone);
     if (this.xEl.hidden === xOn) this.xEl.hidden = !xOn;
-    if (!on) { this.xb = null; return; }
+    if (!on && !xOn) { this.xb = null; return; }
     const v = this.v.copy(top).project(this.camera);
     const r = this.canvas.getBoundingClientRect();
     // keep the whole sign on screen (and clear of the tool tray's corner) even when the machine is near an edge
@@ -92,6 +93,7 @@ export class StopSign {
       this.xb = { x: xx, y: xy, r: 29 };
       this.xEl.style.transform = `translate(${xx.toFixed(1)}px, ${xy.toFixed(1)}px)`;
     }
+    if (!xOn) this.xb = null;
     const busy = m.state !== 'ready' || (m.orders && m.orders.length > 0);
     this.el.classList.toggle('idle', !busy);
   }

@@ -226,7 +226,7 @@ function updateSelBox(dt) {
   // the stop sign sits just above the top of the box
   const hs = m.halfSize || { x: 1.3, y: 2.2, z: 2.2 };
   _top.set(o.x, hs.y + 0.5, o.z).applyMatrix4(selLocal);
-  stopSign.update(m, _top, !input.asleep && !panel.isOpen && m.isAwake());
+  stopSign.update(m, _top, !input.asleep && !panel.isOpen && m.isAwake(), !input.asleep && !panel.isOpen);   // (row 93) the X shows while waking too
   // the job ring (jobring.js) round the box, beside the stop sign; not in the whole-site view, where it would crowd
   jobRing.update(m, selBox.matrix, { x: hs.x + 0.22, y: hs.y + 0.22, z: hs.z + 0.22 }, !input.asleep && !panel.isOpen && cam.view !== 'whole');
   // a gentle glow for a moment after picking, then steady (no flashing)
@@ -415,6 +415,7 @@ function select(s) {
     input.setSelection(null);
     for (const m of fleet) m.selected = false;
     buildSelBox(null); cam.follow = null;
+    stopSign.update(null); jobRing.update(null);   // hide the sign, X and ring now, not on the next drawn frame
     toolbar.show(null, input.brushR);
     wakeRender();
     return;
@@ -430,6 +431,7 @@ function select(s) {
     extras.onSelect(s);
   }
   toolbar.show(s, input.brushR);
+  if (typeof s !== 'string') updateSelBox(0);   // (rows 92, 93) the box, stop sign and X show at once, not on the next drawn frame
   wakeRender();
 }
 function commanded(m) { builder.release(m, true); cam.follow = m; wakeRender(); }   // the child's order wins over building a scene
