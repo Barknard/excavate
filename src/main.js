@@ -414,7 +414,7 @@ function select(s) {
     if (input.sel === null) return;
     input.setSelection(null);
     for (const m of fleet) m.selected = false;
-    buildSelBox(null); cam.follow = null;
+    buildSelBox(null);   // the camera stays with it (cam.follow) until someone looks around by hand: no jump
     stopSign.update(null); jobRing.update(null);   // hide the sign, X and ring now, not on the next drawn frame
     toolbar.show(null, input.brushR);
     wakeRender();

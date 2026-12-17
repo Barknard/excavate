@@ -1,7 +1,7 @@
 // Excavate's airbrush check (Lane U, row 89): with a digger picked, the brush builds levels the longer it stays on a
 // spot (src/airbrush.js). Paints with fake touches on the headless game and checks: a quick pass stays at level 1, the
 // same pass held 3 s at its end builds up there (and not where it began), a still press on the sand makes a job with
-// levels, and a wheel level caps it. Prints one line a check; exit 1 if any fails. About 15 s.
+// levels, and the wheel's level is where a quick pass starts (row 35), with holding building on from it. Prints one line a check; exit 1 if any fails. About 15 s.
 //   node tools/aircheck.mjs
 import fs from 'node:fs'; import path from 'node:path'; import os from 'node:os'; import { pathToFileURL, fileURLToPath } from 'node:url';
 const GAME = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -67,8 +67,11 @@ clear();
 let F = null; for (const q of [{ x: 5, z: 6 }, { x: 9, z: -9 }, { x: -9, z: 9 }, { x: 10, z: 10 }, { x: 0, z: 10 }]) { const sc = scrOf(q); if (!I.machineAt(sc.x, sc.y)) { F = q; break; } }
 r = strokeAt([F], F, 2, 0);
 check(r && r.region.topLevel() >= 2 && !!(m.area || (m.orders && m.orders.length)), `a still press of 2 s on the sand paints a spot with levels and the digger takes it (${r ? lv(r.region) : 'no stroke'})`);
-I.setLevel(m, 'dig', 2); clear();
-r = strokeAt(B, B.at(-1), 4, 2000 / 12);
-check(r && r.region.topLevel() === 2, `the wheel's level caps it (wheel at 2, held 4 s: levels ${r && lv(r.region)})`);
+I.setLevel(m, 'dig', 3); clear();
+r = strokeAt(A, null, 0, 2000 / 12);
+check(r && r.region.count > 20 && levelAt(r.region, A[6].x, A[6].z) === 3 && r.region.topLevel() === 3 && Math.abs((r.region.stroke.deep || 0) - 0.6) < 0.02, `the wheel's level is where a quick pass starts (row 35: wheel at 3, quick pass: levels ${r && lv(r.region)}, ${r && r.region.stroke.deep} m deeper)`);
+clear();
+r = strokeAt(B, B.at(-1), 3, 2000 / 12);
+check(r && levelAt(r.region, B.at(-1).x, B.at(-1).z) === 5 && levelAt(r.region, B[0].x, B[0].z) === 3, `and holding builds on from there to the top (wheel at 3, held 3 s: ${r && levelAt(r.region, B.at(-1).x, B.at(-1).z)} where held, ${r && levelAt(r.region, B[0].x, B[0].z)} where it began)`);
 console.log(failed ? `${failed} failed` : 'all passed');
 fs.rmSync(RUN, { recursive: true, force: true }); process.exit(failed ? 1 : 0);

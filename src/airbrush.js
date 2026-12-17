@@ -3,10 +3,10 @@
 // at the brush's middle than at its rim, and each STEP seconds of soak is one more level there (region.js levels, the
 // same 1..LEVELS the mouse wheel and the depth gauge use): a deeper dig, a higher fill. The paint goes darker as each
 // level comes (paint.js draws levels darker; a level change bumps the region's version so it redraws). A quick pass
-// stays at level 1; holding the brush on a spot keeps building it up, to the cap (the wheel's level once a parent has
-// set one, else the top level). Lane U owns this; region.js (levels) and paint.js (drawing) are used as they are.
+// stays at the wheel's level (1 until a grown-up turns the wheel: row 35); holding the brush on a spot keeps building
+// it up from there, a level each STEP, to the top level. Lane U owns this; region.js (levels) and paint.js (drawing) are used as they are.
 //   const A = new Airbrush()
-//   A.start(reg, cap)            a new stroke region; cap: the highest level it may reach (1..LEVELS)
+//   A.start(reg, base, top)      a new stroke region; base: the level a quick pass gives (the wheel's), top: the highest
 //   A.soak(x, z, r, dt) -> bool  the brush sat at (x, z), radius r, for dt seconds; true when a cell went up a level
 //   A.dwelt                      the most soak any cell got (seconds): a still hold counts as a real stroke
 //   A.stop()                     the stroke ended
@@ -16,9 +16,9 @@ export const STEP = 0.7;          // seconds of soak at the brush's middle for e
 export const RIM = 0.25;          // how much the brush's rim soaks, against its middle
 
 export class Airbrush {
-  constructor() { this.reg = null; this.hold = null; this.cap = 1; this.dwelt = 0; }
-  start(reg, cap) {
-    this.reg = reg; this.cap = Math.max(1, cap | 0); this.dwelt = 0;
+  constructor() { this.reg = null; this.hold = null; this.base = 1; this.top = 5; this.dwelt = 0; }
+  start(reg, base = 1, top = 5) {
+    this.reg = reg; this.top = Math.max(1, top | 0); this.base = Math.max(1, Math.min(this.top, base | 0)); this.dwelt = 0;
     const N = reg ? reg.n * reg.n : 0;
     this.hold = N ? new Float32Array(N) : null;
   }
@@ -39,7 +39,7 @@ export class Airbrush {
         if (!reg.on[c] || (reg.bad && reg.bad[c])) continue;
         const h = (H[c] += dt * (RIM + (1 - RIM) * (1 - q)));
         if (h > this.dwelt) this.dwelt = h;
-        const L = Math.min(this.cap, 1 + Math.floor(h / STEP));
+        const L = Math.min(this.top, this.base + Math.floor(h / STEP));
         if (L > reg.level(c) && reg.setLevel(c, L)) up = true;
       }
     }

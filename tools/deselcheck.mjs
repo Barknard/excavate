@@ -23,7 +23,7 @@ await p.evaluate(() => { const X = window.excavate, m = X.fleet.find((q) => q.ki
 const xb = await p.evaluate(() => { const b = document.querySelector('.desel-x').getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; });
 await p.mouse.click(xb.x, xb.y); await new Promise((r) => setTimeout(r, 1500));
 s = await state(); const busy = await p.evaluate(() => { const m = window.excavate.fleet.find((q) => q.kind === 'excavator'); return { state: m.state, orders: (m.orders || []).length, target: !!m.target }; });
-check(s.sel === null && s.x === false && s.stop === false && s.sel2 === 0 && s.follow === null, `X press: nothing picked (${JSON.stringify(s)})`);
+check(s.sel === null && s.x === false && s.stop === false && s.sel2 === 0, `X press: nothing picked (${JSON.stringify(s)})`);
 console.log('     machine after X', JSON.stringify(busy), 'command gave', await p.evaluate(() => window.__ord));
 // a tap on empty sand now does nothing
 await p.mouse.click(512, 600); await new Promise((r) => setTimeout(r, 1500)); s = await state(); check(s.sel === null, `tap on sand with nothing picked: still nothing (${s.sel})`);
