@@ -6,6 +6,7 @@ import { feet, obstacleDiscs, overlapAt } from './contact.js';
 import { moverOf } from './ground.js';
 import { onFresh, freshCells } from './machines/pump.js';   // (row 48) concrete still setting
 
+const HOUSE_CLEAR = 0.4;   // as machine.js collides keeps off a swinging excavator's house circle
 const STEP = 0.7, SUB = 4, CELL = 0.45, NH = 32, MAX_EXP = 7000, TAKEN_EXP = 1500;
 const TAU = Math.PI * 2;
 const wrap = (a) => { a = (a + Math.PI) % TAU; return a < 0 ? a + Math.PI : a - Math.PI; };
@@ -124,7 +125,26 @@ export function* routeSearch(m, goal, opts = {}) {
     if (hw) n += (hard(x + sh * hl * 0.6 + ch * hw, z + ch * hl * 0.6 - sh * hw) ? 1 : 0) + (hard(x + sh * hl * 0.6 - ch * hw, z + ch * hl * 0.6 + sh * hw) ? 1 : 0);
     return n;
   };
-  const pen = (x, z, h) => (hard ? penObs(x, z, h) + penHard(x, z, h) * 3 : penObs(x, z, h));
+  // the circle an excavator's house sweeps as it turns (machine.js collides: a truck being loaded may come to its edge,
+  // others keep HOUSE_CLEAR off it while it swings): a route that noses into it can't be driven (cr_assist: a truck
+  // waiting with its nose on the circle planned forward into it again and again for over a minute)
+  const houses = [];
+  if (m.spec && m.spec.halfSize && typeof m.intoDisc === 'function') for (const o of m.fleet || []) {
+    if (o === m || o.kind !== 'excavator' || !o.root || typeof o.houseRadius !== 'function') continue;
+    const loads = typeof m.loadsAt === 'function' && m.loadsAt(o);
+    houses.push(o.root.position.x, o.root.position.z, o.houseRadius() + (loads || !(o.swinging && o.swinging()) ? 0 : HOUSE_CLEAR));
+  }
+  const penHouse = (x, z, h) => {
+    let s = 0;
+    for (let j = 0; j < houses.length; j += 3) {
+      if (Math.abs(x - houses[j]) > 9 || Math.abs(z - houses[j + 1]) > 9) continue;
+      const d = m.intoDisc(houses[j], houses[j + 1], houses[j + 2], x, z, h) - 0.01;
+      if (d > 0) s += d;
+    }
+    return s;
+  };
+  const pen0 = (x, z, h) => (hard ? penObs(x, z, h) + penHard(x, z, h) * 3 : penObs(x, z, h));
+  const pen = houses.length ? (x, z, h) => pen0(x, z, h) + penHouse(x, z, h) : pen0;
   const penObs = (x, z, h) => {
     let s = 0, nn = 0;
     for (let j = 0; j < obs.length; j += 3) {
