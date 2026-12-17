@@ -41,8 +41,9 @@ const UPPER_Y = 0.68;
 // the house's swing)
 const SWING_HANG = 0.95, SWING_RATE = 2.4;
 // row 92: how long after a tap wakes it with an order it starts to move (its start-up finishing on the way; the long
-// arm needs a little longer than the other machines' 0.35 s, kit.js WAKE_GO)
-const EX_WAKE_GO = 0.6;
+// arm needs a little longer than the other machines' 0.35 s, kit.js WAKE_GO); woken to make way for another machine it
+// moves off after 0.35 s (row 87: a log truck waiting on it ran out of day in cr_logs)
+const EX_WAKE_GO = 0.6, WAKE_GO_X = 0.35;
 const HOLD_TUCK = { r: 1.6, y: 2.4, th: -2.9 };
 const TRACK_X = 0.95, TRACK_R = 0.3, TRACK_A = 1.28;
 const CAPACITY = 46; // bucket volume in sand-cell units (a big, satisfying scoop)
@@ -937,7 +938,7 @@ export class Excavator {
         this.lights = Math.min(1, Math.max(0, (this.t - 0.4) * 3));
         // row 92: woken by an order it pulls away at once; the arm comes up to carry as it drives (to make way for
         // another machine it runs through the whole start-up, as the other machines do)
-        if (this.t > 1.9 || (this.t > EX_WAKE_GO && (this.orders.length || this.queued))) {
+        if (this.t > 1.9 || (this.t > EX_WAKE_GO && (this.orders.length || this.queued)) || (this.t > WAKE_GO_X && this.asideGoal)) {
           this.puffed = false; this.state = 'ready'; this.idle = 0;
           if (this.asideGoal) { this.drive = this.asideGoal; this.asideGoal = null; this.state = 'driving'; this.t = 0; }   // woken to make way
           else if (this.parkWanted) this.startPark();
@@ -1642,6 +1643,8 @@ export class Excavator {
     }
     return false;
   }
+  // row 87: its house may swing round now (digging or holding a load): machines driving past keep clear of it
+  swinging() { return this.state === 'digging' || this.state === 'holding'; }
   // where to swing to tip into hauler o, if its bed is in reach
   reachOf(o) {
     const bp = this.toLowerPolar(o.bedWorld());
@@ -1676,10 +1679,11 @@ export class Excavator {
     this.idle = 0; this.strain = 0;
     const tr = this.truckInReach();
     if (tr) { this.dump = tr; return false; }
-    // a truck still far off (out hauling) or full: a short wait only (14 s, as the foreman's HOLD_NONE), then the load
-    // goes beside and the digging goes on, so the painted patch keeps moving (U's play test: up to a minute held with a
-    // full bucket); one close by with room is waited for
-    if (D.waited > 120 || this.parkWanted || !this.truckComing() || (D.waited > 14 && this.teamTruckDist() > 14)) { D.wait = false; return false; }
+    // a truck still far off (out hauling) or full: a short wait only (14 s, as the foreman's HOLD_NONE; 24 s for one
+    // tipping just past 14 m, a few seconds' drive away, row 87), then the load goes beside and the digging goes on, so
+    // the painted patch keeps moving (U's play test: up to a minute held with a full bucket); one close by is waited for
+    const far = D.waited > 14 ? this.teamTruckDist() : 0;
+    if (D.waited > 120 || this.parkWanted || !this.truckComing() || (D.waited > 14 && far > 20) || (D.waited > 24 && far > 14)) { D.wait = false; return false; }
     return true;
   }
   // pour up to `want` of the load out of the bucket's lip as real grains (grains.js pourLoad): caught by the truck's

@@ -919,6 +919,9 @@ export class Machine {
     this.sleep();
   }
 
+  // row 87: a hauler coming to be loaded by digger o (its job's mate, or o's haul truck): it backs in to the loading spot
+  // at the edge of the swing (o swings round it), so the room kept from a digger it only drives past is not kept from o
+  loadsAt(o) { return !!((this.job && this.job.mate === o) || o.haulMate === this || o.helping === this || this.helping === o); }
   // footprint test against every other machine, the crane's footing and the big props (contact.js): a move may not
   // press deeper in; turning on the spot beside something and moves that ease off always may. Bodies never pass
   // through each other, so `ignore` (kept for callers) no longer lets one machine drive into another.
@@ -935,7 +938,7 @@ export class Machine {
       if (o === this || o.kind !== 'excavator' || !o.root || typeof o.houseRadius !== 'function') continue;
       const q = o.root.position;
       if (Math.abs(q.x - nx) > 7 || Math.abs(q.z - nz) > 7) continue;
-      const R = o.houseRadius() + HOUSE_CLEAR;
+      const R = o.houseRadius() + (this.loadsAt(o) || !o.swinging() ? 0 : HOUSE_CLEAR);
       const next = this.intoDisc(q.x, q.z, R, nx, nz, nh);
       if (next > 0.01 && next > this.intoDisc(q.x, q.z, R, p.x, p.z, this.heading || 0) + 1e-5) { this.blocker = o; return true; }
     }
