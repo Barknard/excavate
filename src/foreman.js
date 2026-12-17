@@ -689,7 +689,9 @@ export class Foreman {
       const D = C.dig, li = t.load < t.fillAt() ? this.leadIn(C, t) : null;
       // wedged nose or tail against its own digger short of its loading spot (it came round the wrong side of it): it
       // pulls straight away from the digger a few metres, then pulls in again
-      if (t.blocker === D && !this.inReach(D, t) && !(t.steps && t.steps.length)) {
+      // (not a truck that has been loading here: its bed beside the swing and a load in it, the digger's reach missing it
+      // for a moment as the next bucketful's spot moves (cr_assist dice 7: it drove off half full and was never called back))
+      if (t.blocker === D && !(t.atHelperWas === D && t.load > 0) && !this.inReach(D, t) && !(t.steps && t.steps.length)) {
         const p = D.root.position, ax = q.x - p.x, az = q.z - p.z, al = Math.hypot(ax, az) || 1;
         const ahead = Math.sin(t.heading || 0) * ax + Math.cos(t.heading || 0) * az < 0;   // the digger in front of it
         t.blocker = null; t.atHelper = null; t.idle = 0; t.state = 'driving';
