@@ -610,7 +610,10 @@ export function legsFor(m, s) {
   if (!s || s.k !== 'drive' || s.noRoute || s.leg || s.trip || s.legsDone || !m.root || !m.sand) return null;   // a trip: travel.js plans it
   const now = clock();
   while (spent.length && now - spent[0].t > BUDGET_WIN) spent.shift();
-  if (spent.reduce((a, q) => a + q.ms, 0) >= PLAN_BUDGET) return null;
+  // row 92: a child's own move (machine.js goTo: its target is the order, p.go) plans now, ahead of the budget; the
+  // crew's drives wait their turn behind it
+  const kid = !!(m.target && m.target.go && m.target.order);
+  if (!kid && spent.reduce((a, q) => a + q.ms, 0) >= PLAN_BUDGET) return null;
   s.legsDone = true;
   spent.push({ t: now, ms: 0 });
   const mark = spent[spent.length - 1];
