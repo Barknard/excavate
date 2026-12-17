@@ -292,6 +292,10 @@ export class Feller extends Machine {
     return root;
   }
 
+  // row 104: what its tool reaches and holds, for the router and job planner (machines/profile.js)
+  workProfile() {
+    return { standTree: STAND_TREE, standLog: STAND_LOG, standDeck: STAND_DECK, workRadius: WORK_R, truckLoad: LOAD_LOGS };
+  }
   rig() {
     this.upper = this.part('upper'); this.fboom = this.part('fboom'); this.fstick = this.part('fstick');
     this.fhang = this.part('fhang'); this.frot = this.part('frot'); this.ftilt = this.part('ftilt'); this.fsaw = this.part('fsaw');
