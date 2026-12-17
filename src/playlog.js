@@ -122,7 +122,8 @@ class PlayLog {
   error(kind, data) {
     this.errors++;
     this.add(kind, data);
-    this.store();   // an error may be the last thing before a crash
+    const t = performance.now();
+    if (!this.lastStore || t - this.lastStore > 2000) { this.lastStore = t; this.store(); }   // an error may be the last thing before a crash, but never write 300 KB every frame
   }
   // each machine's state this second: blocked = it has a job (driving or working) but hasn't moved for a second
   sampleMachines(dt) {

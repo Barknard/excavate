@@ -583,6 +583,9 @@ window.addEventListener('resize', layoutCamera);
 window.addEventListener('orientationchange', () => setTimeout(layoutCamera, 200));
 
 // ---------------- loop ----------------
+let glLost = false, frameErrs = 0;
+canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); glLost = true; });
+canvas.addEventListener('webglcontextrestored', () => { glLost = false; last = performance.now(); location.reload(); });
 const STEP = 1 / 60;
 let awakeClock = 0;
 let last = performance.now(), acc = 0, time = 0, quiet = 0, slowFrames = 0, frameAvg = 16;
@@ -590,6 +593,11 @@ function wakeRender() { quiet = 0; }
 
 function frame(now) {
   requestAnimationFrame(frame);
+  if (glLost) return;
+  try { frameBody(now); } catch (e) { if (++frameErrs < 5) console.error(e); }   // one bad frame must never white-screen the game
+}
+
+function frameBody(now) {
   let dt = Math.min(0.1, (now - last) / 1000);
   last = now;
   if (panel.isOpen && quiet > 30) { playlog.tick(dt, false); return; }

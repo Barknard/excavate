@@ -9,7 +9,7 @@ const KEY = 'excavate.v1';
 
 export class Store {
   constructor() {
-    this.data = { minutes: 10, volume: 0.55, view: 'close', brush: 'L', contours: true, weather: 'sunny', season: 'calendar', sand: null };
+    this.data = { minutes: 0, volume: 0.55, view: 'close', brush: 'L', contours: true, weather: 'sunny', season: 'calendar', sand: null };
     try {
       const raw = localStorage.getItem(KEY);
       if (raw) Object.assign(this.data, JSON.parse(raw));
@@ -51,7 +51,7 @@ export class ParentPanel {
       <h2>Grown-ups</h2>
       <p class="sub">Settings save on this device. Tap outside to go back to the sandbox. On a keyboard, [ and ] change the tool size, arrow keys look around.</p>
       <div class="row"><div class="lbl">Play time before sunset</div><div class="seg" data-k="minutes">
-        <button data-v="5">5 min</button><button data-v="10">10 min</button><button data-v="15">15 min</button></div></div>
+        <button data-v="0">Off</button><button data-v="5">5 min</button><button data-v="10">10 min</button><button data-v="15">15 min</button></div></div>
       <div class="row"><div class="lbl">View</div><div class="seg" data-k="view">
         <button data-v="close">Close up, follows the picked machine</button><button data-v="whole">Whole site on one screen</button></div></div>
       <div class="row"><div class="lbl">Elevation lines on the sand</div><div class="seg" data-k="contours">

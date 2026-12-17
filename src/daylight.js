@@ -42,7 +42,7 @@ export class Daylight {
     this.bg = new THREE.Color();
     this.tint = new THREE.Color(1, 1, 1);
     this.focus = new THREE.Vector3();
-    this.sessionLength = 600;
+    this.sessionLength = 0;   // 0 = no timer (the default); a grown-up can set one
     this.reset();
   }
 
@@ -62,7 +62,7 @@ export class Daylight {
   update(dt) {
     if (this.running && !this.over && !this.paused) this.elapsed += dt;   // paused while the phone is upright
     if (this.sunrise < 1) this.sunrise = Math.min(1, this.sunrise + dt / 4);
-    const left = this.sessionLength - this.elapsed;
+    const left = this.sessionLength > 0 ? this.sessionLength - this.elapsed : Infinity;
     let a, b, k;
     if (left > WARM) { a = KEYS.day; b = KEYS.day; k = 0; }
     else if (left > DUSK) { a = KEYS.day; b = KEYS.golden; k = 1 - (left - DUSK) / (WARM - DUSK); k = k * k * (3 - 2 * k); }
