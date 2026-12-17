@@ -36,6 +36,8 @@ const WORK_STALL = 4;
 const HOUSE_CLEAR = 0.4;
 // row 97: the most stabilizers or outriggers tip a machine back toward level (rad, about 13 degrees)
 const LEVEL_MAX = 0.22;
+// row 106: how much engine load the ground's drag adds (a wheeled machine in deep mud drags about 0.35: half again)
+const DRAG_LOAD = 1.5;
 
 export class Machine {
   constructor(opts, spec) {
@@ -1238,7 +1240,9 @@ export class Machine {
       default: // driving, working, parking
         this.feelTraction(dt);
         load = this.runSteps(dt);
-        if (Math.abs(this.v) > 0) load = Math.min(1, load + Math.max(0, this.climb) * 0.8 + this.slip * 0.3);   // the engine works harder uphill
+        // the engine works harder uphill, spinning, and dragging through mud or soupy sand (row 106: the drag the
+        // ground puts on its wheels or tracks, ride.js, so it lugs and puffs there too, strain.js)
+        if (Math.abs(this.v) > 0) load = Math.min(1, load + Math.max(0, this.climb) * 0.8 + this.slip * 0.3 + (this.heft ? this.heft.drag : 0) * DRAG_LOAD);
         break;
     }
     const running = this.state !== 'asleep' && this.state !== 'sleeping';

@@ -338,7 +338,7 @@ export class DumpTruck extends TruckBase {
       if (this.tilt < 0.3 && boost < 2) return;
       want = this.capacity * dt / 3.6 * boost * clamp((this.tilt - 0.25) / 0.5, 0.25, 1.3);
     } else {
-      want = slideStep(this.slide, dt, this.tilt, this.loadMat | 0, this.loadMoist || 0, this.load, this.capacity, this.spec.slide || SLIDE);
+      want = slideStep(this.slide, dt, Math.max(0, this.tilt - this.pitch), this.loadMat | 0, this.loadMoist || 0, this.load, this.capacity, this.spec.slide || SLIDE);
       if (!(want > 0)) return;
     }
     const G = this.particles.grains, h = this.heading, fx = Math.sin(h), fz = Math.cos(h);
@@ -387,7 +387,8 @@ export class DumpTruck extends TruckBase {
     this.quiet = false;
   }
   dropLoad() { /* the load stays in the bed */ }
-  animateMore(dt) { this.gateA = gateStep(this.gateS, Math.min(dt, 0.05), this.tilt, this.slide.rush || 0, (this.spec.slide || SLIDE).gate); this.applyBed(); this.sloshLoad(Math.min(dt, 0.05)); }
+  // (the gate hangs plumb, so it feels how far the truck stands nose up too: pitch is plus nose down)
+  animateMore(dt) { this.gateA = gateStep(this.gateS, Math.min(dt, 0.05), this.tilt, this.slide.rush || 0, (this.spec.slide || SLIDE).gate, -this.pitch); this.applyBed(); this.sloshLoad(Math.min(dt, 0.05)); }
 }
 
 // ------------------------------------------------------------------ four of them, each a different bed

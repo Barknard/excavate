@@ -10,9 +10,13 @@
 //   slideStep(S, dt, tilt, mat, moist, load, cap)
 //                                     S: the machine's own state ({} to start). Returns how much (volume) leaves this
 //                                     frame. S.rush is 0..1 while a slab is sliding (for the tailgate and the heap).
-//   gateStep(G, dt, tilt, rush)       a top-hinged gate: hangs plumb (its angle to the bed follows the tilt), kicked
-//                                     open further while a slab rushes out, swings and settles. G: its state ({} to
-//                                     start); returns its angle to the bed (radians, opening outward).
+//   gateStep(G, dt, tilt, rush, K, nose)
+//                                     a top-hinged gate: hangs plumb (its angle to the bed follows the bed's angle to
+//                                     level: the tilt, plus nose, how far the truck itself stands nose up on a slope),
+//                                     kicked open further while a slab rushes out, swings and settles. G: its state ({}
+//                                     to start); returns its angle to the bed (radians, opening outward).
+// (row 106: on a slope the load feels the bed's angle to level, not to the truck: slideStep takes tilt + nose too, so a
+// truck tipping with its tail downhill lets its load go sooner, and one tail uphill holds it longer)
 // Data: SLIDE below (one place; a truck may override parts in its spec.slide).
 import { GROUND } from '../materials.js';
 import { clamp } from './kit.js';
@@ -60,9 +64,9 @@ export function slideStep(S, dt, tilt, mat, moist, load, cap, K = SLIDE) {
   return 0;
 }
 
-export function gateStep(G, dt, tilt, rush, K = SLIDE.gate) {
+export function gateStep(G, dt, tilt, rush, K = SLIDE.gate, nose = 0) {
   if (tilt < 0.02 && !(G.a > 0.02)) { G.a = 0; G.v = 0; return 0; }   // down and latched
-  const w = 2 * Math.PI * K.freq, want = tilt + K.push * (rush || 0);
+  const w = 2 * Math.PI * K.freq, want = Math.max(0, tilt + nose) + K.push * (rush || 0);
   const n = Math.max(1, Math.ceil(dt / 0.01)), h = dt / n;
   G.a = G.a || 0; G.v = G.v || 0;
   for (let i = 0; i < n; i++) {
