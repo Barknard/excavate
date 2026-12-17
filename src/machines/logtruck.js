@@ -8,6 +8,7 @@ import { TRUCK_COMMON, TruckBase, truckChassis, truckWheels } from './truckbase.
 import { BK, CB, CH, DK, GR, GRN, GRND, OR, Ram, ST, Y, YD, box, cyl, lampMarker, tailMarkers, marker, pin, poseStep, propsOf, rbox, rod, solve2, sphere, torus, tube, wrapAngle, HEFT } from './kit.js';
 import { AX_X, AX_Y, _fq, _fq2 } from './flatbed.js';
 import { anyNear, liftFor } from '../hull.js';
+import { askAside } from '../contact.js';
 import { ringPoints, edgePoints, holdArm } from '../armclip.js';
 
 // ------------------------------------------------------------------ log truck
@@ -15,7 +16,10 @@ import { ringPoints, edgePoints, holdArm } from '../armclip.js';
 // logs or sticks: it parks beside each one, its grapple picks it up and lays it on the bunk (up to five). A tap away
 // from any wood (or its job ring's Dump) with a load on: it parks beside that spot and the grapple lays the load down
 // there in a neat little fan. Its own grapple does all the lifting (no tower crane needed).
-const LT = { COLZ: 0.62, COLY: 1.06, PIVY: 0.72, L1: 1.45, L2: 1.45, HANG: 0.46, BUNK_Y: 0.95, BUNK_Z: -0.85, SIDE: 2.05, NEAR: 3.0 };
+const LT = { COLZ: 0.62, COLY: 1.06, PIVY: 0.72, L1: 1.45, L2: 1.45, HANG: 0.46, BUNK_Y: 0.95, BUNK_Z: -0.85, SIDE: 2.05, NEAR: 3.0,
+  // a deck place the jaws miss by more than LAY_MISS: a machine within LAY_ASK of it is asked to move over (the crane
+  // waits up to LAY_WAIT s), then the truck parks beside it again; after LAY_TRIES goes the log is laid where it hangs
+  LAY_MISS: 0.7, LAY_ASK: 4.5, LAY_WAIT: 8, LAY_TRIES: 3 };
 const LT_SLOTS = [[-0.46, 0], [0, 0], [0.46, 0], [-0.23, 0.33], [0.23, 0.33]];
 const LT_BOLSTERS = [-0.3, -1.4];
 const LT_WOOD = ['log', 'stick', 'branch'];
@@ -290,6 +294,16 @@ export class LogTruck extends TruckBase {
     }
     return best;
   }
+  // the other machine standing nearest (x, z), within r
+  nearestTo(x, z, r) {
+    let best = null, bd = r;
+    for (const m of this.fleet || []) {
+      if (m === this || !m.root) continue;
+      const d = Math.hypot(m.root.position.x - x, m.root.position.z - z);
+      if (d < bd) { bd = d; best = m; }
+    }
+    return best;
+  }
   // drive beside the spot unless the crane already reaches it from here, then `then` (a step list maker)
   goBeside(x, z, y, then, tries = 0) {
     return { k: 'call', fn() {
@@ -365,11 +379,29 @@ export class LogTruck extends TruckBase {
       const tx = -rz, tz = rx, off = (i - (n - 1) / 2) * 0.46, back = (i % 2) * 0.28 - 0.14;
       return { x: x + tx * off + rx * back, z: z + tz * off + rz * back, yaw: Math.atan2(-rz, rx) };
     };
-    const lay = (i) => [
+    const lay = (i, tries = 0) => [
       poseStep(1.6, () => { const s = spot(i); return { ...this.polarOf(s.x, this.ground(s.x, s.z) + this.held.mid + 0.55, s.z), yaw: this.yawFor(s.yaw) }; }),
       poseStep(0.7, () => { const s = spot(i); return this.polarOf(s.x, this.ground(s.x, s.z) + this.held.mid + 0.04, s.z); }),
-      poseStep(0.4, () => ({ open: 1 })),
-      { k: 'call', fn() { this.letGo(slots && slots[i]); } },
+      { k: 'call', fn() {
+        // a deck place the jaws never got to (the crane held short of a machine parked by the pile, or it is out of
+        // reach from here): the log is not dropped beside the truck; it lifts, parks beside that place and lays it again
+        const S = slots && slots[i], h = this.held;
+        const miss = S && h && tries < LT.LAY_TRIES && Math.hypot(h.t.x - S.x, h.t.z - S.z) > LT.LAY_MISS;
+        // first: a machine standing by the place is radioed to move over, and the crane waits for it
+        const o = miss && !tries ? this.nearestTo(S.x, S.z, LT.LAY_ASK) : null;
+        if (o && askAside(this, o)) {
+          this.steps.unshift(poseStep(0.7, () => ({ y: this.pose.y + 0.7 })),
+            { k: 'wait', dur: LT.LAY_WAIT, until() { return !(typeof o.makingWay === 'function' && o.makingWay()); } }, ...lay(i, tries + 1));
+          return;
+        }
+        const b = miss ? this.standBy(S.x, S.z) : null;
+        if (b) {
+          this.steps.unshift(poseStep(0.7, () => ({ y: this.pose.y + 0.7 })), poseStep(0.6, () => this.rest()),
+            { k: 'drive', x: b[0], z: b[1], tol: 0.45, face: tries ? b[2] : undefined }, ...lay(i, tries + 1));
+          return;
+        }
+        this.steps.unshift(poseStep(0.4, () => ({ open: 1 })), { k: 'call', fn() { this.letGo(S); } });
+      } },
     ];
     if (holding && this.held) out.push(...lay(k++));
     const order = this.cargo.slice().sort((a, b) => b.slot - a.slot);
