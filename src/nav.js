@@ -2,7 +2,7 @@
 // picks the way a driver would: pull forward, back up on the right lock, three-point turn, reverse into a spot.
 // The moves copy Machine.moveBy exactly (forward: the rear axle follows the arc; backing: the centre does),
 // so a planned route replays on the sand the way it was planned.
-import { feet, obstacleDiscs } from './contact.js';
+import { feet, obstacleDiscs, overlapAt } from './contact.js';
 import { moverOf } from './ground.js';
 import { onFresh, freshCells } from './machines/pump.js';   // (row 48) concrete still setting
 
@@ -597,4 +597,35 @@ export function legsFor(m, s) {
   const all = legSteps(m, s.x, s.z, s, s.wide ? { wide: true } : undefined);
   mark.ms = clock() - now;
   return all.length > 1 ? all.slice(0, -1) : null;
+}
+
+// Row 91 (Eddie: "moves need to be in realistic to move spots, not like a random spot where another vehicle is or some
+// impassible location"): the nearest spot to a goal (x, z) where machine m can stand: on the playable ground, no tree
+// or rock under it, no steeper than it climbs (moverOf), and its body (heading h, else its own) clear of every other
+// machine by gap. Rings of points out to r metres, nearest first; null when nothing fits that close. For anyone handing
+// a machine a drive goal (the foreman's line, a child's tapped move in vehicles.js).
+//   snapGoal(m, x, z, { h, r = 4, gap = 0.3, from })  -> { x, z, moved } or null
+//   (from: where the machine comes from; among spots equally near the goal the one nearer to it wins)
+const _sg = {};
+export function snapGoal(m, x, z, opt = {}) {
+  const s = m.sand, G = s && s.ground, mv = moverOf(m), r = opt.r ?? 4, gap = opt.gap ?? 0.3;
+  const h = opt.h ?? m.heading ?? 0, from = opt.from;
+  const ok = (px, pz) => {
+    if (s && !s.inside(px, pz, Math.max(0.6, mv.halfW))) return false;
+    if (G && G.at) { G.at(px, pz, _sg); if (_sg.on === false || _sg.obstacle || _sg.slope > mv.maxSlope) return false; }
+    return !(m.fleet && overlapAt(m, px, pz, h, gap) > 0.05);
+  };
+  if (ok(x, z)) return { x, z, moved: false };
+  for (let R = 0.5; R <= r + 1e-6; R += 0.5) {
+    const n = Math.max(8, Math.round(R * 8)), a0 = from ? Math.atan2(from.x - x, from.z - z) : 0;
+    let best = null, bd = Infinity;
+    for (let k = 0; k < n; k++) {
+      const a = a0 + (k / n) * TAU, px = x + Math.sin(a) * R, pz = z + Math.cos(a) * R;
+      if (!ok(px, pz)) continue;
+      const d = from ? Math.hypot(px - from.x, pz - from.z) : k;
+      if (d < bd) { bd = d; best = { x: px, z: pz, moved: true }; }
+    }
+    if (best) return best;
+  }
+  return null;
 }

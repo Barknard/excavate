@@ -7,7 +7,7 @@ import { Ride, Heft, rut, wade } from '../ride.js';
 import { gridOf, solidsOf } from '../hull.js';
 import { Region, strokeOf, alongStroke } from '../region.js';
 import { DIGGERS, recruit, letGo, freshPart } from '../team.js';
-import { HEFT, MAX_TAPS, NAP_AFTER, SLEEP_AFTER, ZERO_END, _fg, clamp, clipLine, gatherContacts, gridInside, polyInfo, template, wrapAngle } from './kit.js';
+import { HEFT, MAX_TAPS, WAKE_GO, NAP_AFTER, SLEEP_AFTER, ZERO_END, _fg, clamp, clipLine, gatherContacts, gridInside, polyInfo, template, wrapAngle } from './kit.js';
 // row 67: the body's own grid for its underside (ride.js setUnder), one per kind. Made here and not through hullsOf, which
 // would fix the machine's hull before its model is finished (a log truck's crane then clashed with its own deck)
 const UNDER = new Map();
@@ -27,6 +27,11 @@ function underGrid(m) {
 // ======================================================================================================================
 export const _v = new THREE.Vector3(), _w = new THREE.Vector3();
 export let LIM = 30;
+// a work pass stopped by something this long in all, getting no nearer its end, is over (s)
+const WORK_STALL = 4;
+// row 87: room kept between a machine driving past and the circle an excavator's house sweeps
+const HOUSE_CLEAR = 0.4;
+
 export class Machine {
   constructor(opts, spec) {
     const { sand, audio, particles, terrain, home, fleet, dotTexture } = opts;
@@ -609,6 +614,14 @@ export class Machine {
         if (s.bestD === undefined || gd < s.bestD - 0.5) { s.bestD = gd; s.stall = 0; }
         else if ((s.stall = (s.stall || 0) + dt) > 25) s.done = true;
       }
+      if (s.work && !s.detour) {
+        // a work pass pressed against something that stays put (the crane, a parked machine), only jiggling there and
+        // never stopped long enough at a time to count as blocked: stopped by it for WORK_STALL s in all, no 0.3 m nearer
+        // its end meanwhile, and the pass is over (a bulldozer pressed on the crane's foot for the rest of the test)
+        const wd = Math.hypot(this.root.position.x - s.x, this.root.position.z - s.z);
+        if (s.wBest === undefined || wd < s.wBest - 0.3) { s.wBest = wd; s.wStall = 0; }
+        else if (this.blockT > 0 && (s.wStall = (s.wStall || 0) + dt) > WORK_STALL) s.done = true;
+      }
       const r = this.driveStep(dt, s);
       if (s.tool) load = Math.max(load, s.tool.call(this, dt, r, s) || 0.5);
       else load = r ? 0.6 : 0.35;
@@ -906,11 +919,38 @@ export class Machine {
     this.sleep();
   }
 
+  // row 87: a hauler coming to be loaded by digger o (its job's mate, or o's haul truck): it backs in to the loading spot
+  // at the edge of the swing (o swings round it), so the room kept from a digger it only drives past is not kept from o
+  loadsAt(o) { return !!((this.job && this.job.mate === o) || o.haulMate === this || o.helping === this || this.helping === o); }
   // footprint test against every other machine, the crane's footing and the big props (contact.js): a move may not
   // press deeper in; turning on the spot beside something and moves that ease off always may. Bodies never pass
   // through each other, so `ignore` (kept for callers) no longer lets one machine drive into another.
   collides(nx, nz, nh) {
-    return blocked(this, nx, nz, nh);
+    if (blocked(this, nx, nz, nh)) return true;
+    // row 87: nor into the circle an excavator's house sweeps as it turns (its counterweight's corners stand 2.1 m out,
+    // past the body circles contact.js gives it): a truck backing in to be loaded stops at the edge of the swing
+    // instead of nosing its corner in under the house ("the truck sits too close and is hit by the excavator"), with
+    // HOUSE_CLEAR to spare (its body and bed overhang its box a little, and the curled-in arm hangs 2.3 m out)
+    const F = this.fleet;
+    if (!F || !this.spec || !this.spec.halfSize) return false;
+    const p = this.root.position;
+    for (const o of F) {
+      if (o === this || o.kind !== 'excavator' || !o.root || typeof o.houseRadius !== 'function') continue;
+      const q = o.root.position;
+      if (Math.abs(q.x - nx) > 7 || Math.abs(q.z - nz) > 7) continue;
+      const R = o.houseRadius() + (this.loadsAt(o) || !o.swinging() ? 0 : HOUSE_CLEAR);
+      const next = this.intoDisc(q.x, q.z, R, nx, nz, nh);
+      if (next > 0.01 && next > this.intoDisc(q.x, q.z, R, p.x, p.z, this.heading || 0) + 1e-5) { this.blocker = o; return true; }
+    }
+    return false;
+  }
+  // how far a disc (cx, cz, r) reaches into this machine's box (spec.halfSize, boxOffset) if it stood at (x, z, h)
+  intoDisc(cx, cz, r, x, z, h) {
+    const hs = this.spec.halfSize, oz = (this.spec.boxOffset && this.spec.boxOffset.z) || 0;
+    const s = Math.sin(h), c = Math.cos(h), dx = cx - x, dz = cz - z;
+    const lx = dx * c - dz * s, lz = dx * s + dz * c - oz;
+    const ex = Math.max(0, Math.abs(lx) - hs.x), ez = Math.max(0, Math.abs(lz) - hs.z);
+    return r - Math.hypot(ex, ez);
   }
 
   // wheeled drives to a spot plan a route first (forward and reverse arcs, three-point turns), then drive it
@@ -1144,7 +1184,8 @@ export class Machine {
     this.dt = dt;
     this.t += dt;
     let load = 0;
-    switch (this.state) {
+    if (this.hand && this.hand.drives(this)) load = this.hand.step(this, dt);   // driven by hand with the arrow keys (handdrive.js, row 107): its own job waits
+    else switch (this.state) {
       case 'asleep':
         break;
       case 'waking':
@@ -1152,7 +1193,10 @@ export class Machine {
         if (this.t > 0.3 && !this.puffed) { this.puffed = true; this.puff(8, 0.32); }
         this.lights = Math.min(1, Math.max(0, (this.t - 0.4) * 3));
         load = 0.3;
-        if (this.t > 1.9) {
+        // row 92: woken by an order it pulls away at once, its start-up shake, puff and lamps finishing as it goes; woken
+        // with nothing to do, or to make way for another machine, it runs through the whole start-up (a truck that made
+        // way 1.5 s early dozed off where it still blocked the digger: p_exblock_truck)
+        if (this.t > 1.9 || (this.t > WAKE_GO && this.orders.length)) {
           this.state = 'ready'; this.idle = 0;
           if (this.steps[0] && this.steps[0].aside) { this.state = 'driving'; this.t = 0; }   // woken to make way
           else if (this.parkWanted) this.startPark();
@@ -1193,6 +1237,7 @@ export class Machine {
       this.voice.beepReverse(running && this.reversing && Math.abs(this.v) > 0);
     }
     if (!running) this.work = 0;
+    else if (this.state !== 'waking' && this.lights < 1) this.lights = Math.min(1, this.lights + dt * 3);   // (pulled away mid start-up)
 
     this.animate(dt, time);
 

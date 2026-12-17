@@ -34,7 +34,11 @@
 //   - brushing over cells that already have a dig (or fill, build) order on them adds the new stroke's levels past the
 //     first to theirs (againLevel, region.js level, paint.js; the crew plans those cells again, team.js freshPart).
 //   - two fingers: pinch to zoom, drag to look around. Mouse: wheel zooms, right or middle drag looks around,
-//     arrow keys or WASD look around, + and - zoom, [ and ] change the tool size, 1 to 4 pick a hand tool.
+//     WASD looks around, and so do the arrow keys with no machine picked; + and - zoom, [ and ] change the tool size,
+//     1 to 4 pick a hand tool.
+//   - arrow keys with a machine picked (row 107, handdrive.js): drive it by hand, up forward, down back, left and right
+//     steer (tracks turn on the spot). Its own job waits; putting it down, or a new order, lets it carry on. The camera
+//     follows it.
 //   - two fingers held in the top-left corner for 2 seconds: the grown-up panel
 //   - one finger tapping the top corners right, left, right, left (each tap within 1.5 s): a new day.
 //     The clock starts over, the sun comes back up and the sleepy moon goes away. Grown-ups only.
@@ -48,6 +52,7 @@ import { Airbrush, STEP as AIR_STEP } from './airbrush.js';
 import { assist } from './teamup.js';   // crew hook: right click / long press on another machine = assist (see assistPick)
 import { playlog } from './playlog.js';
 import { logOrder } from './orderlog.js';
+import { HandDrive, canHand } from './handdrive.js';   // row 107: the arrow keys drive the picked machine
 import { RoadLine, RoadGhost, ROAD } from './roadline.js';   // row 81: the road a finger draws   // (row 47) each order given here goes into the grown-up's order log
 
 // hand tool sizes (world units of radius). The default is L: a big shovel.
@@ -129,6 +134,7 @@ export class Input {
     this.workHint = null;       // under the mouse, can the picked machine work there (true / false; null: no hint)
     this.cursor = '';
     this.keys = new Set();
+    this.driver = new HandDrive();   // row 107: driving the picked machine with the arrow keys
     // the shovel's load
     this.carry = 0; this.carryMoist = 0; this.carryAt = null;
     // kind of ground on the shovel, and the kind the bucket pours (0 sand, 1 soil, 2 gravel, 3 clay, 6 rock); carryK:
@@ -267,6 +273,7 @@ export class Input {
 
   setSelection(s) {
     if (this.machine && s !== this.sel) this.marker.cancel();
+    if (this.driver.m && s !== this.driver.m) this.driver.release();   // (row 107) put down: its own job carries on
     if (s !== 'push') this.letGo();   // the hand puts down what it holds
     this.sel = s;
     this.workHint = null; this.craneHint = null; this.wheelAcc = 0;
@@ -293,6 +300,7 @@ export class Input {
   // the selected machine's order for a tap: a move, it just drives there (no digging, dumping or other job). Only a
   // painted patch gives it a job (areaOrder: the one lit on its job ring, or its own job without a ring).
   tapOrder(m, w) {
+    if (this.driver.m === m) this.driver.release();   // (row 107) a new order: no longer driven by hand
     const drop = this.dropLit(m), ok = drop ? this.jobs.tap(m, w) : m.goTo ? m.goTo(w) : m.command(w);
     if (ok && !drop) this.dropLater(m);   // a move: the patches it had waiting are forgotten
     if (ok) { this.audio.tock(); this.hooks.wake(); }   // (row 92) heard at once, with the target ring (marker.js) on the spot
@@ -315,6 +323,7 @@ export class Input {
     this.hooks.wake();
   }
   areaOrder(m, reg) {
+    if (this.driver.m === m) this.driver.release();   // (row 107)
     if (this.jobs) return this.jobs.area(m, reg);
     if (!m.workArea(reg)) return false;
     if (m.area !== reg) this.marker.paint.forget(reg);   // joined an area it is already working: that one shows it
@@ -1426,12 +1435,21 @@ export class Input {
         this.pourSand(p.cur, Math.PI * this.brushR * this.brushR * 0.35 * dt / this.dx2); busy = true;
       }
     }
-    // looking around with the keyboard
-    if (this.keys.size) {
-      const k = this.keys, sp = 600 * dt;
-      const x = (k.has('ArrowRight') || k.has('d') ? 1 : 0) - (k.has('ArrowLeft') || k.has('a') ? 1 : 0);
-      const y = (k.has('ArrowDown') || k.has('s') ? 1 : 0) - (k.has('ArrowUp') || k.has('w') ? 1 : 0);
+    // looking around with the keyboard (WASD; the arrows too with no machine picked), and (row 107) the arrows drive
+    // the picked machine by hand
+    {
+      const k = this.keys, sp = 600 * dt, m = this.machine;
+      const drive = canHand(m) && !this.asleep && !this.hooks.panelOpen();
+      const ax = (k.has('ArrowRight') ? 1 : 0) - (k.has('ArrowLeft') ? 1 : 0), ay = (k.has('ArrowDown') ? 1 : 0) - (k.has('ArrowUp') ? 1 : 0);
+      let x = (k.has('d') ? 1 : 0) - (k.has('a') ? 1 : 0), y = (k.has('s') ? 1 : 0) - (k.has('w') ? 1 : 0);
+      if (!drive) { x += ax; y += ay; x = Math.sign(x); y = Math.sign(y); }
       if (x || y) { this.hooks.panBy(-x * sp, -y * sp); busy = true; }
+      if (drive && (ax || ay) && this.driver.m !== m && this.driver.take(m)) {
+        this.audio.tock(); logOrder(m, 'driven by hand');
+        if (this.hooks.commanded) this.hooks.commanded(m);   // the camera follows it, and a scene it was building lets it go
+      }
+      if (this.driver.m && (!drive || this.driver.m !== m)) this.driver.release();
+      if (this.driver.m) { this.driver.set(-ay, -ax); if (this.driver.busy) { busy = true; this.hooks.wake(); } }
     }
     busy = this.updateWaits() || busy;
     busy = this.updateLater() || busy;
