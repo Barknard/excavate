@@ -136,9 +136,13 @@ class Bar {
   }
 }
 
+// row 104: how it drives (updateDrive reads these, and so does machines/profile.js): crawls at SPEED x its grip, turns
+// on the spot at TURN (rad/s, the going does not slow its turn), and drives straight on to the goal without easing in
+export const EX = { kind: 'excavator', label: 'Excavator', steer: 'track', speed: 1.6, turnRate: 1.4, ease: [99, 0], tol: 0.08, aim: 0.1, turnGrip: false, load: 0.35, stand: 3.3 };
 const EX_VISIT = 0.3;   // about how deep one scoop digs a spot (a deeper Dig digs it again: digAgain)
 
 export class Excavator {
+  static EX = EX;
   constructor({ sand, audio, particles, home, terrain }) {
     this.terrain = terrain || null;
     // shared machine API (see vehicles.js)
@@ -622,7 +626,7 @@ export class Excavator {
   heftPose() {
     const H = this.heft, p = this.pose, fr = Math.min(1, Math.max(0, this.load / CAPACITY));
     const k = Math.min(0.04, (0.004 + 0.028 * fr) * Math.min(1.7, Math.max(0.5, p.r / 2.7)));
-    H.carry(0.35 * fr);
+    H.carry(EX.load * fr);
     H.py = -0.01 * fr; H.pp = k * Math.cos(p.swing); H.pr = -k * Math.sin(p.swing);
     if (this.ride && H.changed(this.ride)) this.placeOnGround(0.5);
   }
@@ -880,7 +884,7 @@ export class Excavator {
     const pos = this.root.position;
     let dx = p.x - pos.x, dz = p.z - pos.z;
     const d = Math.hypot(dx, dz);
-    const want = 3.3;
+    const want = EX.stand;
     if (d > 2.2 && d < 4.5) { this.arriveDig(); return; }
     dx /= d || 1; dz /= d || 1;
     let mx = p.x - dx * want, mz = p.z - dz * want;
@@ -1120,7 +1124,7 @@ export class Excavator {
       if (want !== undefined) {
         const e = wrapAngle(want - this.heading);
         if (Math.abs(e) > 0.04) {
-          const st = Math.sign(e) * Math.min(Math.abs(e), dt * 1.4);
+          const st = Math.sign(e) * Math.min(Math.abs(e), dt * EX.turnRate);
           if (blocked(this, pos.x, pos.z, this.heading + st)) { this.blockT = (this.blockT || 0) + dt; return { moving: 0, arrived: false }; }
           this.blockT = 0;
           this.heading += st;
@@ -1137,7 +1141,7 @@ export class Excavator {
     if (Math.abs(wrapAngle(want - this.heading)) > Math.PI * 0.6) { want = wrapAngle(want + Math.PI); dir = -1; }
     const e = wrapAngle(want - this.heading);
     if (Math.abs(e) > 0.1) {
-      const st = Math.sign(e) * Math.min(Math.abs(e), dt * 1.4);
+      const st = Math.sign(e) * Math.min(Math.abs(e), dt * EX.turnRate);
       if (blocked(this, pos.x, pos.z, this.heading + st)) this.blockT = (this.blockT || 0) + dt;
       else {
         this.blockT = 0;
@@ -1148,7 +1152,7 @@ export class Excavator {
       }
     } else {
       this.feelTraction(dir, pv);
-      let v = Math.min(dist, dt * 1.6 * this.grip);
+      let v = Math.min(dist, dt * EX.speed * this.grip);
       // look ahead (slow for what is in the way, or wait for a machine with a better claim), then the move rule
       v *= traffic(this, v * dir, 0, dt);
       const nh = this.heading + e * Math.min(1, dt * 4);
@@ -1529,6 +1533,11 @@ export class Excavator {
   // row 87: how far the house reaches out from its swing (its counterweight's corners at the back): a truck parked to
   // be loaded stands its own half width and a gap beyond this, so the house swings past its side (Eddie: "the truck
   // sits too close and is hit by the excavator"). Measured once from the model (the arm left out: it lifts clear)
+  // row 104: what its tool reaches and holds, for the router and job planner (machines/profile.js)
+  workProfile() {
+    return { stand: EX.stand, reach: [2.2, 4.5], dumpReach: [2.2, 4.5], swing: Math.PI * 2, houseRadius: this.houseRadius(),
+      capacity: CAPACITY, visitDepth: EX_VISIT, scoopT: DIG_DUR.reduce((a, b) => a + b, 0) };
+  }
   houseRadius() {
     if (Excavator._houseR) return Excavator._houseR;
     const P = pointsOf(meshesOf(this.upper, new Set([this.boom])), this.upper, 0.2, false);

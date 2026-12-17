@@ -11,6 +11,7 @@ const WATER = {
   voice: { pitch: 0.95, gain: 0.45, kind: 'diesel' },
 };
 const NOZZLES = [-0.66, -0.22, 0.22, 0.66];
+const WT_LANE = 1.7;  // how far apart its passes over a painted area run (one lane of spray each)
 const WT_BAR = 2.7;   // how far behind the water truck's middle its spray bar waters
 export class WaterTruck extends TruckBase {
   static SPEC = WATER;
@@ -79,7 +80,8 @@ export class WaterTruck extends TruckBase {
       { k: 'anim', dur: 3.5, fn(k, dt, s) { return this.sprayTool(dt, 0, s); } },
     ];
   }
-  planArea(poly) { return this.planPasses(poly, 1.7, { ext0: 0.5, ext1: 0.5 }); }
+  workMore() { return { barBehind: WT_BAR, lane: WT_LANE }; }   // row 104 (machines/profile.js)
+  planArea(poly) { return this.planPasses(poly, WT_LANE, { ext0: 0.5, ext1: 0.5 }); }
 
   // is the spray bar's point (x, z) over where it was sent: the painted area for a pass, near the spot for one spot
   sprayHere(x, z) {

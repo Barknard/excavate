@@ -62,6 +62,12 @@ export function loadLat(dig, truck) {
 }
 
 export class TruckBase extends Machine {
+  // row 104: what its tool reaches and holds, for the router and job planner (machines/profile.js)
+  workProfile() {
+    // loaded beside an excavator: its middle loadLat(excavator, truck) out from the digger's (LOAD_GAP clear of the house)
+    return { bed: this.spec.bed || null, loadGap: LOAD_GAP, capacity: this.capacity, ...this.workMore() };
+  }
+  workMore() { return {}; }
   rig() {
     this.wFL = this.part('wFL'); this.wFR = this.part('wFR');
     this.spins = [this.part('wFLSpin'), this.part('wFRSpin'), this.part('wR1'), this.part('wR2')];

@@ -86,6 +86,10 @@ export class RoadRoller extends Machine {
     return root;
   }
 
+  // row 104: what its tool reaches and holds, for the router and job planner (machines/profile.js)
+  workProfile() {
+    return { drumWidth: 1.9 };   // (the drum's yoke, userData.contact xs: 0.95 each side)
+  }
   rig() { this.front = this.part('front'); this.drum = this.part('drum'); this.wR = this.part('wR'); }
 
   plan(o) {
