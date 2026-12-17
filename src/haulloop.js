@@ -6,8 +6,11 @@
 // on the side the loaded truck drives out toward, the way back on the other.
 // Nothing here knows which machines these are: the lane's width and the room to turn come from the hauler's own
 // profile (machines/profile.js, row 104), the spots from whoever asks (foreman.js for the excavator crews).
-//   haulRoad(m, from {x, z, h}, dump {x, z}) -> { pts, n } or null when the tip is too close for a road
-//   backRoad(m, from {x, z}, to {x, z}, n)  -> pts
+//   haulRoad(m, from {x, z, h}, dump {x, z}, avoid) -> { pts, n } or null when the tip is too close for a road, or the
+//                                                      road would pass through one of avoid's circles
+//   backRoad(m, from {x, z}, to {x, z}, n, avoid)   -> pts (none: the same)
+// avoid: [{ x, z, r }], what the lanes must keep clear of (the loader itself, where it will stand next): a road that
+// cannot is left to the hauler's own route planning, which goes round
 // Each point is somewhere the hauler can stand (nav.js snapGoal: on ground it can drive, clear of other machines); a
 // point with nowhere near to stand is left out and the route between its neighbours finds the way.
 import { profileOf } from './machines/profile.js';
@@ -31,7 +34,21 @@ function stand(m, x, z, h) {
 }
 
 // from where it was loaded (h: the way it faces, so the way it drives out) to just short of the tip
-export function haulRoad(m, from, dump) {
+// (the lane itself, from its first point to its last, keeps outside every circle of avoid; the drive onto it from beside
+// the loader, and off it to the line, are short and the hauler's own)
+function clear(pts, avoid) {
+  if (!avoid || !avoid.length || !pts.length) return true;
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[Math.max(0, i - 1)], q = pts[i], dx = q.x - p.x, dz = q.z - p.z, L2 = dx * dx + dz * dz;
+    for (const c of avoid) {
+      const u = L2 > 1e-6 ? Math.max(0, Math.min(1, ((c.x - p.x) * dx + (c.z - p.z) * dz) / L2)) : 0;
+      if (Math.hypot(c.x - p.x - dx * u, c.z - p.z - dz * u) < c.r) return false;
+    }
+  }
+  return true;
+}
+
+export function haulRoad(m, from, dump, avoid) {
   const L = laneOf(m), hw = L.w / 2;
   const fx = Math.sin(from.h), fz = Math.cos(from.h);
   const X = { x: from.x + fx * L.out, z: from.z + fz * L.out };
@@ -50,11 +67,12 @@ export function haulRoad(m, from, dump) {
     const s = run * i / k, p = stand(m, X.x + ax * s + nx * hw, X.z + az * s + nz * hw, Math.atan2(ax, az));
     if (p) pts.push(p);
   }
+  if (!clear(pts, avoid)) return null;
   return { pts, n: { x: nx, z: nz } };
 }
 
 // from the tip back to the line: the other lane (opposite the road out's side n)
-export function backRoad(m, from, to, n) {
+export function backRoad(m, from, to, n, avoid) {
   const L = laneOf(m), hw = L.w / 2;
   let bx = to.x - from.x, bz = to.z - from.z;
   const len = Math.hypot(bx, bz);
@@ -72,5 +90,5 @@ export function backRoad(m, from, to, n) {
     const s = 3 + (end - 3) * i / k, p = stand(m, from.x + bx * s + ox * hw, from.z + bz * s + oz * hw, Math.atan2(bx, bz));
     if (p) pts.push(p);
   }
-  return pts;
+  return clear(pts, avoid) ? pts : [];
 }

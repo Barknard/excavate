@@ -746,9 +746,10 @@ export class Foreman {
       if (L && L.stage === 'tip') return null;
       if (L || (t.hauling && t.hauling()) || t.incoming > 0.01 || !(t.atHelper === C.dig || this.inReach(C.dig, t)) || !t.dumpZone || !t.dumpZone.length) return null;
       const D = t.dumpZone[t.dumpNext % t.dumpZone.length];
-      const R = haulRoad(t, { x: q.x, z: q.z, h: t.heading || 0 }, D);
+      const R = haulRoad(t, { x: q.x, z: q.z, h: t.heading || 0 }, D, this.keepOff(C, t));
       if (!R || !R.pts.length) {
-        // the tip right there: it backs straight up to it (a load just under its mark goes as well)
+        // the tip right there, or no road out that keeps clear of the digger: it goes by its own route (a load just
+        // under its mark goes as well)
         if (t.load >= t.fillAt() || !t.haulNext || !t.job) return null;
         t.atHelper = C.dig; t.haulNext();
         if (t.state === 'ready' && t.nextOrder) t.nextOrder();
@@ -770,7 +771,7 @@ export class Foreman {
       let to = null;
       if (r === 'load' && typeof t.helperSpot === 'function') { const s = t.helperSpot(C.dig); if (s) to = s.pre ? { x: s.pre[0], z: s.pre[1] } : s; }
       else if (C.slots.length) { const k = Math.max(0, (C.line || []).indexOf(t)); to = C.slots[Math.min(k, C.slots.length - 1)]; }
-      const pts = to ? backRoad(t, q, to, L.n) : [];
+      const pts = to ? backRoad(t, q, to, L.n, this.keepOff(C, t)) : [];
       if (!pts.length) { t._loop = null; return null; }
       L.stage = 'back';
       t.state = 'driving'; t.idle = 0; t.atHelper = null;
@@ -779,6 +780,18 @@ export class Foreman {
     }
     if (L.stage === 'back' && !(t.steps && t.steps.length)) t._loop = null;
     return null;
+  }
+  // row 91: what the haul loop's lanes keep clear of: the digger where it stands and where it will stand next, its circle
+  // and the truck's (their profiles) and a metre
+  keepOff(C, t) {
+    const D = C.dig, p = D.root.position, T = D.target;
+    const r = (m) => (profileOf(m) && profileOf(m).size && profileOf(m).size.radius) || m.radius || 2;
+    const R = r(D) + r(t) + 1;
+    // (where it will stand next: its way there, short of the bite by its stand, as inPath)
+    const st = (profileOf(D) && profileOf(D).work.stand) || 3.3, dl = T ? Math.hypot(T.x - p.x, T.z - p.z) : 0;
+    const out = [{ x: p.x, z: p.z, r: R }];
+    if (dl > st + 1) out.push({ x: T.x - (T.x - p.x) / dl * st, z: T.z - (T.z - p.z) / dl * st, r: R });
+    return out;
   }
   // excavator.js asks before each scoop of a painted area: hold it? (never for a child's tap)
   holdDigger(d) {
