@@ -132,15 +132,20 @@ export function createFleet({ sand, audio, particles, terrain, fleet = [], dotTe
   if (!kinds) kinds = newMachinesWanted() ? [...SANDBOX_MACHINES, ...NEW_MACHINES] : SANDBOX_MACHINES;
   const H = sand.size / 2;
   const placed = [];
-  const fits = (S, x, z, heading, gap) => {
+  // (patches: also keep off the ground patches; only the move off a patch asks this, see below)
+  const fits = (S, x, z, heading, gap, patches, also = []) => {
     for (const [zo, r] of S.discs) {
       const cx = x + Math.sin(heading) * zo, cz = z + Math.cos(heading) * zo;
       if (Math.abs(cx) > H - r - 1.6 || Math.abs(cz) > H - r - 1.6) return false;
       if (Math.hypot(cx - around.x, cz - around.z) < 3 + gap + r) return false;
-      if (sand.sample(sand.w, cx, cz) > 0.02) return false;   // never start in the sea
-      if (sand.keepOff && sand.keepOff(cx, cz, r)) return false;   // row 109: nor on the gravel rise, in the clay hollow or the mud (sim.js)
+      // row 109: on a ground patch (the gravel, the clay hollow, the mud) the first pick takes no notice of the patch
+      // or of the mud's water, so it draws the same spots as plain sand would; the move off the patch keeps off it
+      const onPatch = sand.keepOff && sand.keepOff(cx, cz, r);
+      if (patches && onPatch) return false;
+      if (!onPatch && sand.sample(sand.w, cx, cz) > 0.02) return false;   // never start in the sea
     }
     for (const q of placed) if (discsOverlap(S.discs, heading, x, z, q.S.discs, q.heading, q.x, q.z, gap)) return false;
+    for (const q of also) if (discsOverlap(S.discs, heading, x, z, q.S.discs, q.heading, q.x, q.z, gap)) return false;
     for (const o of fleet) {
       if (!o.root) continue;
       const r = o.radius ?? 1.9;
@@ -148,7 +153,7 @@ export function createFleet({ sand, audio, particles, terrain, fleet = [], dotTe
     }
     return true;
   };
-  const out = [];
+  const out = [], moved = [];
   // the biggest machines find room first
   const order = kinds.slice().sort((A, B) => (B.SPEC.radius || 2) - (A.SPEC.radius || 2));
   for (const C of order) {
@@ -165,6 +170,24 @@ export function createFleet({ sand, audio, particles, terrain, fleet = [], dotTe
     }
     if (!spot) spot = { x: clamp(around.x + 10, -H + 4, H - 4), z: clamp(around.z + 10, -H + 4, H - 4), heading: Math.random() * Math.PI * 2 };
     placed.push({ S, x: spot.x, z: spot.z, heading: spot.heading });
+    // row 109: a machine that landed on a ground patch (the gravel, the clay hollow, the mud), or on a machine moved off
+    // one, moves to the nearest free plain ground, with dice of its own. Its first spot stays taken in `placed`, moved
+    // spots are kept apart in `moved` and Math.random is not drawn, so every other machine starts exactly where it would
+    // with no patches (the crew tests keep their layouts as the ground changes)
+    const onPatch = sand.keepOff && S.discs.some(([zo, r]) => sand.keepOff(spot.x + Math.sin(spot.heading) * zo, spot.z + Math.cos(spot.heading) * zo, r));
+    if (onPatch || moved.some((q) => discsOverlap(S.discs, spot.heading, spot.x, spot.z, q.S.discs, q.heading, q.x, q.z, 1.5))) {
+      let d = ((Math.round(spot.x * 97) ^ Math.round(spot.z * 131)) | 0) || 1;
+      const dice = () => { d ^= d << 13; d ^= d >>> 17; d ^= d << 5; return (d >>> 0) / 4294967296; };
+      let off = null;
+      for (const gap of [3, 1.5, 0.45]) {
+        for (let k = 0; k < 300 && !off; k++) {
+          const a = dice() * Math.PI * 2, rr = 2 + k * 0.06, x = spot.x + Math.sin(a) * rr, z = spot.z + Math.cos(a) * rr;
+          if (fits(S, x, z, spot.heading, gap, true, moved)) off = { x, z, heading: spot.heading };
+        }
+        if (off) break;
+      }
+      if (off) { spot = off; moved.push({ S, x: spot.x, z: spot.z, heading: spot.heading }); }
+    }
     const mch = new C({ sand, audio, particles, terrain, home: { x: spot.x, z: spot.z, heading: spot.heading }, fleet, dotTexture });
     out.push(mch);
   }
