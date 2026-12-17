@@ -18,6 +18,10 @@
 //   swap  got there 36 -> 36 of 36; frozen at most 8.0 -> 3.3 s; stuck 335 -> 253 s in all; overlapped 230 -> 64 s
 //   (the longest standstill, waiting a turn included, went 10.8 -> 20.8 s: one truck waiting for five to cross)
 // The gate (tools/check.mjs, seeds 1-4): --max-frozen 5 --min-arrived 0.9 --max-clash 450.
+// Since row 87 (contact.js: an excavator's raised arm is solid to taller machines) the wall has no machine with a
+// turning house and an arm, and a machine counts as stuck only until it gets there. With main after row 87 and the old
+// wall, gap fell to 17 of 24 (frozen 10.3 s) though nothing in the right of way changed: the parked excavator's arm
+// reached over the opening. With this wall (seeds 1-4): gap 23 of 24, frozen 3.5 s; swap 24 of 24, frozen 3.3 s.
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
@@ -51,8 +55,11 @@ if (argv[0] === '--one') {
   const at = (a, b) => ({ x: cx + uz * a + ux * b, z: cz - ux * a + uz * b });
   const wall = [], plan = [];
   if (SCENE === 'gap') {
-    // the wall: parked machines in a row across the middle, an opening about two machines wide in it
-    const posts = rest.filter((o) => o.kind !== 'crane').slice(0, 6);
+    // the wall: parked machines in a row across the middle, an opening about two machines wide in it. Not the crane, nor
+    // a machine with a house that turns and an arm (row 87 made a raised arm solid to tall machines): parked, its arm
+    // reached out over the opening at whatever swing it stood at, and the opening was no longer the width set here
+    const WALL_SKIP = new Set(['crane', 'excavator', 'feller', 'rockbreaker']);
+    const posts = rest.filter((o) => !WALL_SKIP.has(o.kind)).slice(0, 6);
     const GAP = +(process.env.GAP || 7);
     posts.forEach((o, i) => {
       const side = i % 2 ? 1 : -1, n = Math.floor(i / 2), w = (o.halfSize ? o.halfSize.z : 2);
@@ -99,6 +106,9 @@ if (argv[0] === '--one') {
     for (const P of plan) {
       const m = P.m, w = W.get(m), p = m.root.position, st = m.steps && m.steps[0];
       if (w.arrT < 0 && Math.hypot(p.x - P.g.x, p.z - P.g.z) < 3) w.arrT = t;
+      // got there (within 3 m, the scene's own measure): edging the last metre beside a machine that got there first
+      // is parking, not being stuck in the crowd, so it counts no more
+      if (w.arrT >= 0) continue;
       const driving = st && st.k === 'drive' && !st.hold;
       if (!driving || Math.hypot(p.x - w.x, p.z - w.z) > 0.35) { w.x = p.x; w.z = p.z; w.st = 0; w.fz = 0; continue; }
       // stuck for real: standing, and whatever it waits for (the machine given the space, the one ahead, the one in
