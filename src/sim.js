@@ -41,6 +41,16 @@ export const GROUND_LAYER = 0.004;  // this much of a new kind landed on a cell 
 // heaps slumped like dry ones and every mound looked the same.)
 const M_MIX = 0.03;
 const GROUND_SEED = 7;              // the starting patches are the same every fresh fill
+// The sandbox's patches of ground (paintGround), in metres from the box's middle (for its 64 m box; scaled with it).
+// Listed in order: a later patch lies over an earlier one.
+const GROUND_PATCHES = [
+  { x: 2, z: 9, r: 4, g: 0, u: 2, t: 0.45 },                     // sand with a gravel layer under it, 45 cm down
+  { x: -9, z: 7, r: 7, g: 0, u: 3, t: 0.35, wet: 0.15 },        // sand over clay, round the clay hollow
+  { x: -9, z: 7, r: 4.5, g: 3, lift: -0.9, wet: 0.5 },          // the clay hollow: damp clay all the way down
+  { x: 10, z: 3.5, r: 3.6, g: 1, wet: 0.35 },                   // a patch of damp soil
+  { x: -18, z: 1, r: 3.6, g: 1, lift: -0.45, wet: 0.9, spring: 0.85 },   // a soaked mud low spot toward the beach
+  { x: 11, z: -13, r: 4.5, g: 2, lift: 1.3 },                   // a dry gravel rise
+];
 const rad = (d) => Math.tan(d * Math.PI / 180);
 const G_TD = Float32Array.from(GROUND, (g) => rad(g.angDry));
 const G_TK = Float32Array.from(GROUND, (g) => rad(g.angDamp));
@@ -483,6 +493,7 @@ export class Sand {
     this.paintGround(!flat);
     this.pack.fill(PACK_MID);
     this.makeBeach(depth);   // a fresh sandbox and a reset both get the beach and its strip of sea
+    this.wetSpots();
     this.sed.fill(0);
     this.resetWaterState();
     this.moistBand.fill(0); this.moistTotal = 0;
@@ -491,19 +502,28 @@ export class Sand {
     this.fillN++;   // a fresh fill: the ground as laid (terrain.js: how deep a hole is, row 45)
   }
 
-  // The starting ground: sand over most of the middle, a big soil patch, a clay hollow and a gravel pile near the
-  // edges, with ragged soft borders. Always the same layout (its own seed). shape: also dig the hollow and heap the
-  // pile (a fresh first-day fill); without it only the kinds of ground are laid (a flat reset, or an old save).
+  // The starting ground (Eddie, Dec 17: "move them and make them deeper so we can experience digging in different
+  // conditions and materials"): sand over most of the box, and round the middle, where the machines dig, each kind in
+  // its own condition. Always the same layout (its own seed), ragged soft borders. In metres from the box's middle:
+  //   x, z, r      where and how big
+  //   g, u, t      the kind on top, the kind under it and how thick the top is (u === g: that kind all the way down)
+  //   lift         a hollow dug that deep (< 0) or a pile that high (> 0), on a fresh first-day fill only
+  //   wet          how damp it starts (share of the kind's most), and spring: a low spot fed from below that never
+  //                dries past that share (wetSpots, after the beach)
+  // A damp clay hollow ringed by sand over clay, a soaked mud low spot toward the beach, a dry gravel rise, a damp soil
+  // patch, and a gravel layer under the sand to strike by surprise. All are clear of the excavator's and the crane's homes
+  // (the rest of the fleet starts anywhere; keepOff says where not to), and
+  // the piles and hollows clear of the very middle. shape: also dig the hollows and heap the pile; without it only the
+  // kinds of ground (and their dampness) are laid (a flat reset, or an old save).
   paintGround(shape = false) {
-    const n = this.n, mat = this.mat, h = this.h;
-    mat.fill(0); this.sedMat.fill(0);
+    const n = this.n, mat = this.mat, h = this.h, m = this.m, dx = this.dx;
+    mat.fill(0); this.sedMat.fill(0); this.under.fill(0); this.top.fill(0); this.fresh.fill(0);
     let s = GROUND_SEED;
     const rnd = () => (s = (s * 16807) % 2147483647) / 2147483647;
     const hash = (i, j) => { let x = (Math.imul(i, 374761393) + Math.imul(j, 668265263)) | 0; x = Math.imul(x ^ (x >>> 13), 1274126177); return ((x ^ (x >>> 16)) >>> 0) / 4294967296; };
-    // [u, v, radius] as fractions of the box, the kind, and a shape: depth of a hollow (< 0) or height of a pile (> 0)
-    const patches = [[-0.3, 0.27, 0.16, 1, 0], [-0.33, -0.31, 0.07, 1, 0], [0.28, 0.24, 0.095, 3, -0.7], [0.27, -0.28, 0.085, 2, 1.1]];
-    for (const [u, v, rr, g, lift] of patches) {
-      const cx = (u + 0.5) * n - 0.5, cz = (v + 0.5) * n - 0.5, R = rr * n;
+    for (const P of GROUND_PATCHES) {
+      const { g, lift = 0 } = P, u = P.u ?? g;
+      const [cx, cz] = this.toCell(this.ox + P.x * this.size / 64, this.oz + P.z * this.size / 64), R = P.r * this.size / 64 / dx;
       const a1 = rnd() * 6.283, a2 = rnd() * 6.283, a3 = rnd() * 6.283;
       const ext = Math.ceil(R * 1.5);
       for (let j = Math.max(0, Math.floor(cz - ext)); j <= Math.min(n - 1, Math.ceil(cz + ext)); j++)
@@ -511,7 +531,10 @@ export class Sand {
           const di = i - cx, dj = j - cz, th = Math.atan2(dj, di), d0 = Math.sqrt(di * di + dj * dj);
           const edge = R * (1 + 0.16 * Math.sin(3 * th + a1) + 0.09 * Math.sin(5 * th + a2) + 0.05 * Math.sin(9 * th + a3));
           const k = j * n + i;
-          if (d0 / edge < 1 + (hash(i, j) - 0.5) * 0.18) mat[k] = g;
+          if (d0 / edge < 1 + (hash(i, j) - 0.5) * 0.18) {
+            mat[k] = g; this.under[k] = u; this.top[k] = u === g ? 0 : P.t;
+            if (P.wet) m[k] = P.wet * G_MMAX[g] * (0.85 + 0.3 * hash(j, i));
+          }
           if (shape && lift) {
             const d = d0 / R;
             if (lift < 0) { if (d < 1) { const t = 1 - d * d; h[k] = Math.max(0.05, h[k] + lift * t * t); } }
@@ -519,8 +542,32 @@ export class Sand {
           }
         }
     }
-    this.under.set(mat); this.top.fill(0); this.fresh.fill(0);
     this.dirty.fill(1);
+  }
+  // true where a machine shouldn't be parked at the start of a day: on the gravel rise, in the clay hollow or in the
+  // soaked low spot (GROUND_PATCHES with a lift or a spring), r metres round (x, z). For the fleet's starting spots.
+  keepOff(x, z, r = 0) {
+    for (const P of GROUND_PATCHES) {
+      if (!P.lift && !P.spring) continue;
+      if (Math.hypot(x - this.ox - P.x * this.size / 64, z - this.oz - P.z * this.size / 64) < P.r * this.size / 64 * 1.45 + r) return true;
+    }
+    return false;
+  }
+  // the low spots fed from below (GROUND_PATCHES spring) keep at least that share of their ground's most water: the
+  // beach's way (shore[] as the least the ground there dries to), so call it after makeBeach
+  wetSpots() {
+    const n = this.n, m = this.m, shore = this.shore, mat = this.mat;
+    for (const P of GROUND_PATCHES) {
+      if (!P.spring) continue;
+      const [cx, cz] = this.toCell(this.ox + P.x * this.size / 64, this.oz + P.z * this.size / 64), R = P.r * this.size / 64 / this.dx * 0.75;
+      for (let j = Math.max(0, Math.floor(cz - R)); j <= Math.min(n - 1, Math.ceil(cz + R)); j++)
+        for (let i = Math.max(0, Math.floor(cx - R)); i <= Math.min(n - 1, Math.ceil(cx + R)); i++) {
+          const k = j * n + i, d = Math.hypot(i - cx, j - cz) / R;
+          if (d >= 1 || shore[k]) continue;
+          const f = P.spring * (1 - 0.5 * d * d) * G_MMAX[mat[k]];
+          shore[k] = Math.max(1, Math.round(f * 254)); if (m[k] < f) m[k] = f;
+        }
+    }
   }
 
   // The beach (Eddie: "Add a small beach area to the sandbox. If dig a trench, can make lake and such!"): a cove of
