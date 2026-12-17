@@ -630,7 +630,7 @@ export class Foreman {
       const T = C.dig.target, q = t.root.position;
       // (row 91: unless the digger is moving on and it stands in its way: then it moves off, below)
       const moving = C.dig.state === 'driving' && T && this.inPath(C.dig, q.x, q.z) < this.passR(C.dig, t);
-      if (!moving && t.load < t.fillAt() && t.canReceive() && this.inReach(C.dig, t) && !(T && Math.hypot(T.x - q.x, T.z - q.z) < 2.6)) { t.atHelper = C.dig; t.idle = 0; return true; }
+      if (!moving && t.load < t.fillAt() && t.canReceive() && this.inReach(C.dig, t) && !(T && Math.hypot(T.x - q.x, T.z - q.z) < 2.6)) { t.atHelper = C.dig; t.atHelperWas = C.dig; t.idle = 0; return true; }
       // row 86 (Eddie: the dump truck follows its excavator to the dig site and pulls in beside it): while the digger is
       // still on its way to where it will dig, the truck goes no further than the lead-in point short of its loading spot
       // and waits there, engine on. It backs in once, when the digger has stopped and the spot is known for sure. (Before,
@@ -666,6 +666,10 @@ export class Foreman {
           return true;
         }
         t.atHelper = null; t.idle = 0;
+        // already loading beside it and only a short shuffle away from where it will dig next, out of its way: the truck
+        // waits where it stands and pulls in from there once the digger stops (going back round to the lead-in point
+        // cost a 7 m drive out and back, about 20 s, cr_assist)
+        if (t.atHelperWas === D && !(t.steps && t.steps.length) && Math.hypot(D.target.x - q.x, D.target.z - q.z) < 6 && Math.hypot(D.target.x - q.x, D.target.z - q.z) > 2.6) return true;
         if (Math.hypot(li.x - q.x, li.z - q.z) > 2.5 && !(t.steps[0] && t.steps[0].stage && Math.hypot(t.steps[0].x - li.x, t.steps[0].z - li.z) < 2)) {
           t.state = 'driving';
           t.steps = [{ k: 'drive', x: li.x, z: li.z, tol: 1, stage: true, face: li.h }];
