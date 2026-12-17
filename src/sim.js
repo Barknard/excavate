@@ -183,6 +183,10 @@ const SEASON_FLOW = season.now === 'spring' ? 1.3 : 1;   // row 55: the river ru
 // top (NaN: none); a cell is iced while its ground still stands there (ICE_KEEP: dug into or buried, its ice is gone).
 // Only a puddle freezes (ICE_MIN deep), not the film a shower leaves. Ice is hard and slick to drive on (groundFeel).
 const ICE_ON = season.now === 'winter', ICE_RATE = 0.006, ICE_MIN = 0.003, ICE_KEEP = 0.03, ICE_MAX = 0.15;
+// ...and it thaws when the sun is warm on it (thaw, set by weather.js: a sunny winter afternoon, any warmer season),
+// this much depth a paced second at full sun, back into water that runs off or soaks into the snow (a wet, darker
+// patch where it was). Looked at every ICE_EVERY frames.
+const ICE_THAW = 0.00025, ICE_EVERY = 10;
 export const ICE_FEEL = { firm: 0.95, grip: 0.42, wetGrip: 0.34 };
 // the preserve's live river (setRiver with live: see stepSprings): where its water comes into the window and where it
 // runs out. SPRING_R: how far round its middle the water comes in (no wider than its channel); OUT_RATE: how fast the
@@ -333,7 +337,7 @@ export class Sand {
     this.dryB = null; this.evapMul = 1; this.springMul = 1; this.rainOn = false; this.rainSim = false;
     // row 95: the ice (see ICE_ON): each cell's ice top (NaN: none), made at the first freeze; iceList the cells that
     // froze (rebuilt from ice[] after the window slides: iceStale), iceVer counts changes (waterfx.js redraws the sheet)
-    this.ice = null; this.iceB = null; this.iceList = []; this.iceStale = false; this.iceVer = 0;
+    this.ice = null; this.iceB = null; this.thaw = 0; this.iceList = []; this.iceStale = false; this.iceVer = 0;
     this.rainAt = new Int32Array(NB);
     this.rinc = null; this.rbW = new Float64Array(this.nb); this.rbN = new Int32Array(this.nb); this.rbM = new Float32Array(NB);
     this.rbF = new Uint8Array(this.nb);
@@ -667,6 +671,30 @@ export class Sand {
   }
 
   // ---------- edits (all conserve sand) ----------
+
+  // Row 95: the ice thaws (thaw 0..1, the sun's warmth on it: weather.js). Each iced cell gives back up to ICE_THAW * thaw
+  // * dt of its ice as water on it; a cell whose ice has all gone, or that was dug into or buried, is ice no more.
+  meltIce(dt) {
+    const ice = this.ice, base = this.iceB, h = this.h, w = this.w, L = this.iceCells(), n = this.n, B = BLOCK, nb = this.nb;
+    const most = ICE_THAW * this.thaw * dt;
+    let changed = false, gone = false;
+    for (let q = 0; q < L.length; q++) {
+      const k = L[q];
+      if (ice[k] !== ice[k]) continue;
+      if (!this.iced(k)) { ice[k] = NaN; gone = changed = true; continue; }
+      const th = h[k] - base[k];
+      const a = th < most ? (th > 0 ? th : 0) : most;
+      const b = (((k / n) | 0) / B | 0) * nb + ((k % n) / B | 0);
+      if (a > 0) {
+        h[k] -= a; w[k] += a; this.blockW[b] += a; this.frozen -= a;
+        this.wetBlock[b] = 1; this.wake[b] = W_WAKE; this.wdirty[b] = 1; this.dirty[b] = 1;
+      }
+      if (th - a <= 1e-4) { ice[k] = NaN; gone = true; } else ice[k] = h[k];
+      changed = true;
+    }
+    if (gone) this.iceStale = true;
+    if (changed) { this.iceVer++; this.waterOn = true; }
+  }
 
   // Remove sand above a cutting height inside a disc. Returns the volume taken
   // (in cell-height units: sum of height removed), never more than maxVol.
@@ -1126,6 +1154,7 @@ export class Sand {
     if (this.springs) this.stepSprings(dt * WATER_PACE);   // the preserve's live river (see setRiver)
     if (this.waterOn) this.stepWater(dt * WATER_PACE);
     if (this.frame % SEEP_EVERY === 0) this.seep(dt * WATER_PACE * SEEP_EVERY);
+    if (this.ice !== null && this.thaw > 0 && this.frame % ICE_EVERY === 0) this.meltIce(dt * WATER_PACE * ICE_EVERY);   // (row 95)
     this.stepMoisture(dt);
     this.lastMoved = this.settle();
   }
@@ -1789,7 +1818,7 @@ export class Sand {
         }
         // row 95: in winter a puddle on snow or ice freezes (not the river's or the lake's water), and stays as ice
         // (no thicker than ICE_MAX: water the river keeps spilling onto a bank freezes into a rim, not a wall)
-        if (ICE_ON && wk > ICE_MIN && shore[k] < 254 && (mat[k] === 4 || (this.ice !== null && this.iced(k)))) {
+        if (ICE_ON && this.thaw < 0.05 && wk > ICE_MIN && shore[k] < 254 && (mat[k] === 4 || (this.ice !== null && this.iced(k)))) {
           if (this.ice === null) { this.ice = new Float32Array(this.n * this.n).fill(NaN); this.iceB = new Float32Array(this.n * this.n); }
           const ice = this.ice, was = this.iced(k);
           if (!was) { if (ice[k] !== ice[k]) this.iceList.push(k); this.iceB[k] = h[k]; }

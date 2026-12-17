@@ -35,7 +35,7 @@ if (sea !== 'winter') for (let b = -R; b <= R; b++) for (let a = -R; a <= R; a++
 const near = (fn) => { let c = 0; for (let b = -R; b <= R; b++) for (let a = -R; a <= R; a++) if (fn(best + b * n + a)) c++; return c; };
 const iced = () => s.ice === null ? 0 : near((q) => s.iced(q));
 const wet = () => near((q) => s.w[q] > 0.003);
-const feel0 = { ...s.groundFeel(x, z) };
+const feel0 = { ...s.groundFeel(x, z) }, mPre = new Float32Array(s.m);
 // a bucket of water on it (about 12 cm deep over a 1 m circle)
 s.addWater(x, z, 1, 0.12 * Math.PI / (s.dx * s.dx));   // (addWater spreads vol as depth over the cells)
 run(1);
@@ -57,12 +57,30 @@ if (sea !== 'winter') {
   ok(fx.iceMesh.visible && fx.iceN >= n60, `the ice sheet draws (${fx.iceN} cells)`);
   run(60);
   ok(iced() >= n60, `a minute on the ice is still there (${iced()} cells)`);
+  { let t = 0, c = 0; for (let b = -R; b <= R; b++) for (let q0 = -R; q0 <= R; q0++) { const q = best + b * n + q0; if (s.iced(q)) { t += s.h[q] - s.iceB[q]; c++; } } console.log(`the sheet is ${(100 * t / Math.max(1, c)).toFixed(1)} cm thick on average`); }
   // dig the middle of it away: the ice there goes with the ground
   const h0 = s.h[best];
   const took = s.cutBelow(x, z, 0.5, h0 - 0.2, 10, null);
   run(2);
   ok(took > 0 && !s.iceAt(x, z), `dug ${took.toFixed(2)} out of the middle: no ice in the hole`);
   ok(iced() > 0 && iced() < n60, `the ice round the hole stays (${iced()} cells)`);
+  ok(s.thaw === 0, `in the morning it doesn't thaw (thaw ${s.thaw})`);
+  // the afternoon: the sun thaws it back into water that soaks into the snow, a darker patch where it was
+  X.daylight.elapsed = X.daylight.sessionLength * 0.6;
+  run(1);
+  ok(s.thaw > 0.5, `a sunny winter afternoon thaws it (thaw ${s.thaw.toFixed(2)}, sun ${X.weather.sun.toFixed(2)})`);
+  const n0 = iced(), f0 = s.frozen, drawn0 = fx.iceN, ring = [];
+  for (let b = -R; b <= R; b++) for (let a = -R; a <= R; a++) { const q = best + b * n + a; if (s.iced(q)) ring.push(q); } { let t = 0, c = 0; for (let b = -R; b <= R; b++) for (let a = -R; a <= R; a++) { const q = best + b * n + a; if (s.iced(q)) { t += s.h[q] - s.iceB[q]; c++; } } console.log(`ice ${(100 * t / Math.max(1, c)).toFixed(1)} cm thick on average`); }
+  run(30);
+  ok(s.frozen < f0 && iced() > 0, `it thaws slowly: after 30 s ${(f0 - s.frozen).toFixed(2)} melted, ${iced()} of ${n0} cells still iced`);
+  let gone = 0;
+  for (let t2 = 30; t2 < 240; t2 += 10) { run(10); if (iced() === 0) { gone = t2 + 10; break; } }
+  ok(gone > 0, gone ? `the ice had all gone ${gone} s into the afternoon` : 'the ice had all gone by 4 minutes into the afternoon');
+  ok(ring.every((q) => !s.iced(q)), 'no slick ice left');
+  let dm = 0; for (const q of ring) dm += s.m[q] - mPre[q] + (s.w[q] > 0.003 ? 1 : 0); dm /= ring.length;
+  ok(dm > 0.05, `a wet, darker patch where it was (moisture up ${dm.toFixed(2)} on average)`);
+  run(1);
+  ok(!fx.iceMesh.visible || fx.iceN < drawn0, `the ice sheet drawn goes with it (${drawn0} cells drawn, then ${fx.iceN})`);
 }
 console.log(bad.length ? `${bad.length} FAILED` : 'all row 95 checks passed');
 process.exit(bad.length ? 1 : 0);

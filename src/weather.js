@@ -381,6 +381,11 @@ export class Weather {
     const shown = this.updateClouds(dt);
     this.light();
     this.sand.evapMul = 0.3 + this.sun;   // thin films in running water dry with the sun and the air too (sim.js)
+    // row 95: the sun's warmth on the ice (sim.js meltIce): in winter only on a sunny afternoon (the second half of the
+    // day's play, before the golden hour), full in any warmer season
+    const D = this.daylight;
+    const pm = D && D.running && !D.over && D.elapsed > D.sessionLength * 0.5 && D.sessionLength - D.elapsed > 60;
+    this.sand.thaw = season.now !== 'winter' ? 1 : pm ? Math.min(1, Math.max(0, (this.sun - 0.45) / 0.35)) : 0;
     const show = this.real ? this.stepRain(dt, playing) : (this.sand.dryMul = 1 + DRY_SUN * this.sun, false);   // (no rain hooks: the old drying)
     // row 42 (damp.js, the world lane's): the same shower and drying on the preserve's far ground, so the sim window
     // never stands out as a damp, dark square after a shower. The rain is passed as the shower's level and as its
