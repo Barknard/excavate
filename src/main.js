@@ -206,7 +206,7 @@ function buildSelBox(m) {
   for (const o of [outer, inner]) { o.frustumCulled = false; selBox.add(o); }
   selBox.visible = true;
 }
-const stopSign = new StopSign({ camera, canvas, onStop(m) {
+const stopSign = new StopSign({ camera, canvas, onDone() { audio.tock(); select(null); }, onStop(m) {
   builder.release(m, false);   // a machine building a scene stops building it (the build goes on without it)
   m.stopNow();
   if (input.machine === m) marker.cancel();
@@ -226,7 +226,7 @@ function updateSelBox(dt) {
   // the stop sign sits just above the top of the box
   const hs = m.halfSize || { x: 1.3, y: 2.2, z: 2.2 };
   _top.set(o.x, hs.y + 0.5, o.z).applyMatrix4(selLocal);
-  stopSign.update(m, _top, !input.asleep && !panel.isOpen && m.isAwake());
+  stopSign.update(m, _top, !input.asleep && !panel.isOpen && m.isAwake(), !input.asleep && !panel.isOpen);   // (row 93) the X shows while waking too
   // the job ring (jobring.js) round the box, beside the stop sign; not in the whole-site view, where it would crowd
   jobRing.update(m, selBox.matrix, { x: hs.x + 0.22, y: hs.y + 0.22, z: hs.z + 0.22 }, !input.asleep && !panel.isOpen && cam.view !== 'whole');
   // a gentle glow for a moment after picking, then steady (no flashing)
@@ -409,6 +409,17 @@ function updateCamera(dt) {
 
 // ---------------- what the finger does: a hand tool or a machine ----------------
 function select(s) {
+  // (row 93) null puts down the picked machine or tool: nothing picked, the machine's running orders carry on
+  if (s === null) {
+    if (input.sel === null) return;
+    input.setSelection(null);
+    for (const m of fleet) m.selected = false;
+    buildSelBox(null);   // the camera stays with it (cam.follow) until someone looks around by hand: no jump
+    stopSign.update(null); jobRing.update(null);   // hide the sign, X and ring now, not on the next drawn frame
+    toolbar.show(null, input.brushR);
+    wakeRender();
+    return;
+  }
   if (typeof s !== 'string' && !fleet.includes(s)) return;
   input.setSelection(s);
   for (const m of fleet) m.selected = m === s;
@@ -420,6 +431,7 @@ function select(s) {
     extras.onSelect(s);
   }
   toolbar.show(s, input.brushR);
+  if (typeof s !== 'string') updateSelBox(0);   // (rows 92, 93) the box, stop sign and X show at once, not on the next drawn frame
   wakeRender();
 }
 function commanded(m) { builder.release(m, true); cam.follow = m; wakeRender(); }   // the child's order wins over building a scene

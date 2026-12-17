@@ -14,6 +14,12 @@
 // loose: [dry, dampest, soaked] for freshly dumped or poured stuff, the real angle of repose of a heap: dry sand
 // about 34, damp sand about 44, soaked sand loses its grip and slumps flatter. A cell between loose and packed
 // (pack[]) holds an angle in between, so a dumped load slumps into a cone instead of standing as a tall dome.
+// Row 98 (material-flow-research.md): phi: [dry, damp, soaked] friction angle, the slope a long face of it holds;
+// hc: [dry, damp, soaked] cohesion as a height (m), the straight wall undisturbed ground stands (clay a metre and more,
+// damp sand a sandcastle's, dry sand and gravel none); jit, jitW: how much the angle varies over the ground's lumps
+// (smallest share, and the spread above it): dry sand smooth, clay blocky. Row 100: sink: [dry, damp, soaked] how far
+// a loaded tyre sinks (m) into undisturbed ground (Bekker's tests: dry sand some, damp sand firm, soaked sand and wet
+// clay deep); rolled ground less, fresh dug ground more (feelOf's sink).
 // Water soaking in (Eddie: "water penetration should vary based on compaction and material type"), per paced second
 // and slower where the ground is packed (PACK_SOAK): soak: how fast dry loose ground drinks a puddle (less and less as
 // it gets wet); hold: how much water (depth) it drinks before it is soaked through; drain: what still seeps on down
@@ -37,28 +43,28 @@ import { season } from './season.js';
 export const GROUND = [
   { name: 'sand', firm: 0.35, grip: 0.7, wetFirm: 0.22, wetGrip: 0.5,
     firmK: [0.35, 0.6, 0.22], gripK: [0.7, 0.82, 0.5], mMax: 1, wetName: 'soupy', packWet: [0.35, 1.6, 0.2],
-    angDry: 38, angDamp: 68, mPeak: 0.55, angSoaked: 68, angSlurry: 14, loose: [34, 44, 30],
+    angDry: 36, angDamp: 80, mPeak: 0.55, angSoaked: 34, angSlurry: 14, loose: [33, 46, 26], phi: [33, 42, 28], hc: [0, 0.35, 0], jit: 0.88, jitW: 0.22, sink: [0.08, 0.025, 0.16],
     soak: 0.012, hold: 0.05, drain: 0.003, dryRate: 1, erode: 1, grain: 1,
     vc: 1, settle: 1, psi: 0.3, mStage: 0.25,
     coh: 2, chunk: 0.42, roll: 0, seep: 1, slump: 0.006, lump: 0.4,
     col: ['#efd59c', '#c29c62', '#a17c4a'], gcol: ['#e3c487', '#b48f58', '#94703f'] },
   { name: 'soil', firm: 0.55, grip: 0.85, wetFirm: 0.22, wetGrip: 0.38,
     firmK: [0.55, 0.55, 0.22], gripK: [0.85, 0.75, 0.38], mMax: 1, wetName: 'mud', packWet: [0.6, 1.4, 0.3],
-    angDry: 40, angDamp: 62, mPeak: 0.5, angSoaked: 55, angSlurry: 18, loose: [37, 45, 30],
+    angDry: 50, angDamp: 74, mPeak: 0.5, angSoaked: 34, angSlurry: 18, loose: [36, 46, 27], phi: [35, 40, 22], hc: [0.12, 0.55, 0.04], jit: 0.78, jitW: 0.4, sink: [0.04, 0.05, 0.2],
     soak: 0.005, hold: 0.06, drain: 0.0008, dryRate: 0.55, erode: 0.75, grain: 1.05,
     vc: 1.6, settle: 0.3, psi: 0.6, mStage: 0.45,
     coh: 6, chunk: 0.5, roll: 0, seep: 0.3, slump: 0.025, lump: 1,
     col: ['#9a7150', '#76543a', '#5c412c'], gcol: ['#8c6546', '#6b4b33', '#533a27'] },
   { name: 'gravel', firm: 0.85, grip: 0.8, wetFirm: 0.8, wetGrip: 0.75,
     firmK: [0.85, 0.85, 0.8], gripK: [0.8, 0.8, 0.75], mMax: 1, wetName: 'soaked', packWet: [1, 1, 0.8],
-    angDry: 39, angDamp: 40, mPeak: 0.5, angSoaked: 40, angSlurry: 35, loose: [37, 39, 37],
+    angDry: 41, angDamp: 42, mPeak: 0.5, angSoaked: 41, angSlurry: 36, loose: [39, 40, 39], phi: [39, 40, 38], hc: [0, 0.02, 0], jit: 0.85, jitW: 0.3, sink: [0.02, 0.02, 0.03],
     soak: 0.04, hold: 0.025, drain: 0.045, dryRate: 3, erode: 0.12, grain: 1.35,
     vc: 3, settle: 1.5, psi: 0.1, mStage: 0.1,
-    coh: 1.2, chunk: 0.42, roll: 0.38, seep: 3, slump: 0.003, lump: 0.5,
+    coh: 1.2, chunk: 0.42, roll: 0.5, seep: 3, slump: 0.003, lump: 0.5,
     col: ['#b3aea4', '#94908a', '#7d7a75'], gcol: ['#a7a298', '#8a867f', '#75716b'] },
   { name: 'clay', firm: 0.6, grip: 0.9, wetFirm: 0.32, wetGrip: 0.18,
     firmK: [0.6, 0.55, 0.32], gripK: [0.9, 0.55, 0.18], mMax: 0.72, wetName: 'slick', packWet: [0.5, 1.2, 0.2],
-    angDry: 44, angDamp: 77, mPeak: 0.5, angSoaked: 52, angSlurry: 30, loose: [40, 50, 28],
+    angDry: 72, angDamp: 86, mPeak: 0.5, angSoaked: 40, angSlurry: 30, loose: [44, 58, 22], phi: [38, 36, 22], hc: [1.4, 2.6, 0.7], jit: 0.78, jitW: 0.4, sink: [0.01, 0.03, 0.3],
     soak: 0.0004, hold: 0.04, drain: 0, dryRate: 0.22, erode: 0.3, grain: 1.1,
     vc: 3, settle: 0.04, psi: 0.85, mStage: 0.6,
     coh: 20, chunk: 0.85, roll: 0, seep: 0.02, slump: 0.04, lump: 1.25,
@@ -68,35 +74,35 @@ export const GROUND = [
   // broken loose they lie like coarse rubble.
   { name: 'snow', firm: 0.45, grip: 0.55, wetFirm: 0.3, wetGrip: 0.38,
     firmK: [0.45, 0.42, 0.3], gripK: [0.55, 0.5, 0.38], mMax: 1, wetName: 'slush', packWet: [0.8, 1.2, 0.4],
-    angDry: 40, angDamp: 58, mPeak: 0.5, angSoaked: 45, angSlurry: 18, loose: [36, 44, 32],
+    angDry: 40, angDamp: 70, mPeak: 0.5, angSoaked: 32, angSlurry: 18, loose: [35, 48, 28], phi: [34, 36, 26], hc: [0.03, 0.6, 0.04], jit: 0.8, jitW: 0.35, sink: [0.14, 0.1, 0.2],
     soak: 0.01, hold: 0.06, drain: 0.003, dryRate: 0.3, erode: 0.6, grain: 0.95,
     vc: 1.3, settle: 0.8, psi: 0.4, mStage: 0.35,
     coh: 12, chunk: 0.7, roll: 0, seep: 0.3, slump: 0.03, lump: 1.1,
     col: ['#f3f7fb', '#e2eaf2', '#cfdbe8'], gcol: ['#eef3f8', '#dbe4ee', '#c6d3e2'] },
   { name: 'mud', firm: 0.3, grip: 0.5, wetFirm: 0.16, wetGrip: 0.3,
     firmK: [0.3, 0.27, 0.16], gripK: [0.5, 0.45, 0.3], mMax: 1, wetName: 'mud', packWet: [0.5, 0.6, 0.2],
-    angDry: 38, angDamp: 44, mPeak: 0.4, angSoaked: 32, angSlurry: 14, loose: [33, 38, 28],
+    angDry: 42, angDamp: 40, mPeak: 0.4, angSoaked: 26, angSlurry: 14, loose: [33, 36, 24], phi: [32, 28, 16], hc: [0.25, 0.12, 0.02], jit: 0.75, jitW: 0.4, sink: [0.22, 0.28, 0.35],
     soak: 0.002, hold: 0.05, drain: 0, dryRate: 0.12, erode: 0.9, grain: 1,
     vc: 1.2, settle: 0.12, psi: 0.7, mStage: 0.55,
     coh: 3, chunk: 0.5, roll: 0, seep: 0.05, slump: 0.03, lump: 0.7,
     col: ['#8a6d4f', '#6b5038', '#563e2a'], gcol: ['#7f6347', '#624833', '#4e3826'] },
   { name: 'rock', firm: 1, grip: 0.85, wetFirm: 1, wetGrip: 0.65,
     firmK: [1, 1, 1], gripK: [0.85, 0.8, 0.65], mMax: 1, wetName: 'soaked', packWet: [1, 1, 1],
-    angDry: 50, angDamp: 52, mPeak: 0.5, angSoaked: 50, angSlurry: 40, loose: [40, 42, 40],
+    angDry: 50, angDamp: 52, mPeak: 0.5, angSoaked: 50, angSlurry: 40, loose: [40, 42, 40], phi: [40, 40, 40], hc: [0.15, 0.15, 0.15], jit: 0.7, jitW: 0.55, sink: [0, 0, 0],
     soak: 0.003, hold: 0.01, drain: 0.003, dryRate: 3, erode: 0.004, grain: 1.6,
     vc: 20, settle: 10, psi: 0.2, mStage: 0.05,
     coh: 4, chunk: 0.5, roll: 0.3, seep: 0, slump: 0, lump: 0.7,
     col: ['#a29d94', '#8e8980', '#7c7870'], gcol: ['#99948a', '#86817a', '#76716a'] },
   { name: 'red rock', firm: 1, grip: 0.85, wetFirm: 1, wetGrip: 0.65,
     firmK: [1, 1, 1], gripK: [0.85, 0.8, 0.65], mMax: 1, wetName: 'soaked', packWet: [1, 1, 1],
-    angDry: 50, angDamp: 52, mPeak: 0.5, angSoaked: 50, angSlurry: 40, loose: [40, 42, 40],
+    angDry: 50, angDamp: 52, mPeak: 0.5, angSoaked: 50, angSlurry: 40, loose: [40, 42, 40], phi: [40, 40, 40], hc: [0.15, 0.15, 0.15], jit: 0.7, jitW: 0.55, sink: [0, 0, 0],
     soak: 0.003, hold: 0.01, drain: 0.003, dryRate: 3, erode: 0.004, grain: 1.5,
     vc: 20, settle: 10, psi: 0.2, mStage: 0.05,
     coh: 4, chunk: 0.5, roll: 0.3, seep: 0, slump: 0, lump: 0.7,
     col: ['#c8724a', '#b0603b', '#99512f'], gcol: ['#bd6a43', '#a65a37', '#8f4c2d'] },
   { name: 'grass', firm: 0.6, grip: 0.9, wetFirm: 0.38, wetGrip: 0.5,
     firmK: [0.6, 0.6, 0.38], gripK: [0.9, 0.8, 0.5], mMax: 1, wetName: 'soaked', packWet: [0.6, 1.2, 0.4],
-    angDry: 40, angDamp: 62, mPeak: 0.5, angSoaked: 55, angSlurry: 18, loose: [37, 45, 30],
+    angDry: 50, angDamp: 74, mPeak: 0.5, angSoaked: 36, angSlurry: 18, loose: [36, 46, 27], phi: [33, 40, 22], hc: [0.2, 0.65, 0.06], jit: 0.78, jitW: 0.4, sink: [0.02, 0.035, 0.14],
     soak: 0.006, hold: 0.06, drain: 0.001, dryRate: 0.5, erode: 0.4, grain: 1.05,
     vc: 2, settle: 0.5, psi: 0.6, mStage: 0.45,
     coh: 6, chunk: 0.5, roll: 0, seep: 0.3, slump: 0.02, lump: 1,
@@ -106,7 +112,7 @@ export const GROUND = [
   // rain stands on it and runs off) and nothing washes it away. Charcoal, darker wet; loose mix a little warmer.
   { name: 'asphalt', firm: 1, grip: 0.95, wetFirm: 1, wetGrip: 0.8,
     firmK: [1, 1, 1], gripK: [0.95, 0.9, 0.8], mMax: 0.1, wetName: 'soaked', packWet: [1, 1, 1],
-    angDry: 70, angDamp: 70, mPeak: 0.5, angSoaked: 70, angSlurry: 60, loose: [38, 40, 38],
+    angDry: 70, angDamp: 70, mPeak: 0.5, angSoaked: 70, angSlurry: 60, loose: [38, 40, 38], phi: [38, 38, 38], hc: [0.04, 0.04, 0.04], jit: 0.8, jitW: 0.3, sink: [0, 0, 0],
     soak: 0.00005, hold: 0.004, drain: 0, dryRate: 4, erode: 0.01, grain: 1.2,
     vc: 8, settle: 1.2, psi: 0, mStage: 0.05,
     coh: 8, chunk: 0.6, roll: 0.05, seep: 0.01, slump: 0.004, lump: 0.6,
@@ -136,7 +142,7 @@ if (season.now === 'autumn') {
 
 // every field a kind must have (check.mjs)
 export const MATERIAL_FIELDS = ['name', 'firm', 'grip', 'wetFirm', 'wetGrip', 'firmK', 'gripK', 'mMax', 'wetName', 'packWet', 'angDry', 'angDamp', 'mPeak', 'angSoaked', 'angSlurry',
-  'loose', 'soak', 'hold', 'drain', 'dryRate', 'erode', 'vc', 'settle', 'psi', 'mStage', 'grain', 'coh', 'chunk', 'roll', 'seep', 'slump', 'lump', 'col', 'gcol'];
+  'loose', 'phi', 'hc', 'jit', 'jitW', 'sink', 'soak', 'hold', 'drain', 'dryRate', 'erode', 'vc', 'settle', 'psi', 'mStage', 'grain', 'coh', 'chunk', 'roll', 'seep', 'slump', 'lump', 'col', 'gcol'];
 
 // How ground of kind g feels to a wheel or a track, for the machines (sim.js groundFeel, ride.js) and route planning
 // (ground.js): out.firm (how little it gives under a load) and out.grip (how well a wheel or track holds), 0..1, and
@@ -151,7 +157,13 @@ export function feelOf(g, wet, pack, out) {
   const F = G.firmK, R = G.gripK;
   if (u <= p) { const t = u / p; out.firm = F[0] + (F[1] - F[0]) * t; out.grip = R[0] + (R[1] - R[0]) * t; }
   else { const t = (u - p) / (1 - p); out.firm = F[1] + (F[2] - F[1]) * t; out.grip = R[1] + (R[2] - R[1]) * t; }
-  if (pack !== undefined) out.firm = Math.min(1, Math.max(0, out.firm + 0.25 * (pack - 128) / 255));
+  // row 100: how far a loaded tyre sinks (m), dry, damp, soaked; rolled ground gives less, fresh dug ground more
+  const S = G.sink;
+  out.sink = u <= p ? S[0] + (S[1] - S[0]) * u / p : S[1] + (S[2] - S[1]) * (u - p) / (1 - p);
+  if (pack !== undefined) {
+    out.firm = Math.min(1, Math.max(0, out.firm + 0.25 * (pack - 128) / 255));
+    out.sink *= 1.6 - 1.2 * pack / 255;
+  }
   out.state = g === 5 ? 'mud' : u >= 0.8 ? G.wetName : u > 0.3 ? 'damp' : 'dry';
   return out;
 }

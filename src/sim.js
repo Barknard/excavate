@@ -29,9 +29,10 @@ export const BLOCK = 16;
 const DOUBLE_FIELDS = ['ox', 'oz', 'bound', 'roughOff', 'seaLevel', 'seaIn', 'seaOut', 'maxD', 'maxU', 'poured', 'soaked', 'dried', 'lost', 'waterTotal', 'moistTotal', 'lastMoved', 'sedOut', 'seeped', 'dryMul'];
 
 // The kinds of ground and all their numbers live in materials.js (the one material table).
-import { GROUND, feelOf, packEase } from './materials.js';
+import { GROUND, KIND, feelOf, packEase } from './materials.js';
 import { GroundQuery } from './ground.js';
 import { season } from './season.js';
+const KIND_ASPHALT = KIND.asphalt;
 export { GROUND };
 export const GROUND_LAYER = 0.004;  // this much of a new kind landed on a cell (all at once or bit by bit) covers it
 const GROUND_SEED = 7;              // the starting patches are the same every fresh fill
@@ -43,9 +44,45 @@ const G_TL = Float32Array.from(GROUND, (g) => rad(g.angSlurry));
 const G_LD = Float32Array.from(GROUND, (g) => rad(g.loose[0]));
 const G_LK = Float32Array.from(GROUND, (g) => rad(g.loose[1]));
 const G_LS = Float32Array.from(GROUND, (g) => rad(g.loose[2]));
-const G_MP = Float32Array.from(GROUND, (g) => g.mPeak);
-const G_IMP = Float32Array.from(GROUND, (g) => 1 / g.mPeak);
-const G_IMQ = Float32Array.from(GROUND, (g) => 1 / (1 - g.mPeak));
+// (row 98: moisture is read against each kind's own limit mMax, so clay at its limit is fully soaked; mPeak is the
+// dampest point as a share of that limit)
+const G_MP = Float32Array.from(GROUND, (g) => g.mPeak * g.mMax);
+const G_IMP = Float32Array.from(GROUND, (g) => 1 / (g.mPeak * g.mMax));
+const G_IMQ = Float32Array.from(GROUND, (g) => 1 / (g.mMax * (1 - g.mPeak)));
+// Row 98, how each kind holds a tall face (material-flow-research.md): friction (phi, tan) and cohesion (hc, the
+// straight wall undisturbed ground of it holds, in metres), each dry, at its dampest and soaked. A face steeper than
+// its friction is looked at over a longer run (FAR cells, 0.5 m): it may drop at most tan(phi) x run + hc there. Dry
+// sand and gravel have no cohesion, so a cut pours to their friction angle; damp sand holds a short straight wall and
+// gives part way on a tall one; clay holds straight walls the whole depth of the sandbox and, soaked past its limit,
+// sags. Loose (freshly dumped) ground has HC_LOOSE of its kind's cohesion, rolled ground up to 1.7x.
+const G_FD = Float32Array.from(GROUND, (g) => rad(g.phi[0]));
+const G_FK = Float32Array.from(GROUND, (g) => rad(g.phi[1]));
+const G_FS = Float32Array.from(GROUND, (g) => rad(g.phi[2]));
+const G_HD = Float32Array.from(GROUND, (g) => g.hc[0]);
+const G_HK = Float32Array.from(GROUND, (g) => g.hc[1]);
+const G_HS = Float32Array.from(GROUND, (g) => g.hc[2]);
+const HC_LOOSE = 0.12, HC_PACK = 1.76; // cohesion x (HC_LOOSE + HC_PACK x pack share, up to half): loose 0.12, undisturbed or rolled 1
+// the cohesion height (m) of ground g at moisture mm, under water wk, pack share fp: what a straight wall of it holds
+// the friction slope (tan phi) of ground kind g at raw moisture mm, the same as the long-run check uses (MPM reads it)
+export function frictionTan(g, mm) {
+  const mP = G_MP[g];
+  if (mm < mP) return G_FD[g] + (G_FK[g] - G_FD[g]) * mm * G_IMP[g];
+  const v = (mm - mP) * G_IMQ[g]; return G_FK[g] + (G_FS[g] - G_FK[g]) * (v > 1 ? 1 : v);
+}
+// the cohesion height (m) that ground kind g holds at raw moisture mm, as undisturbed ground (MPM reads it)
+export function cohesionAt(g, mm) { return cohH(g, mm, 0, 0.5); }
+function cohH(g, mm, wk, fp) {
+  let hc;
+  if (wk > 0.03) hc = G_HS[g];   // under water: no water bridges left, only what clay keeps (its soaked cohesion)
+  else { const mP = G_MP[g]; if (mm < mP) hc = G_HD[g] + (G_HK[g] - G_HD[g]) * mm * G_IMP[g]; else { const v = (mm - mP) * G_IMQ[g]; hc = G_HK[g] + (G_HS[g] - G_HK[g]) * (v > 1 ? 1 : v); } }
+  return hc * (HC_LOOSE + HC_PACK * (fp < 0.5 ? fp : 0.5));   // (rolled or clodded ground holds no more than undisturbed)
+}
+const HC_IBACK = 1 / 0.25, HC_LONE = 0.12;   // a lump this far (m) above all its neighbours keeps HC_LONE of its cohesion
+const HC_BLOCK = 0.2;                  // a face of ground holding at least this much cohesion fails as a block (slump)
+const FAR = 4;                         // cells in the long run (0.5 m in the sandbox)
+const FNI = [1, -1, 0, 0, 1, -1, 1, -1], FNJ = [0, 0, 1, -1, 1, 1, -1, -1];   // (settle's neighbour order)
+const FL = [1, 1, 1, 1, Math.SQRT2, Math.SQRT2, Math.SQRT2, Math.SQRT2], FIL = FL.map((l) => 1 / l);
+const FAR_TRIG = 1.2;                 // only a face this much steeper than its friction gets the long look
 const G_SOAK = Float32Array.from(GROUND, (g) => g.soak);
 const G_MMAX = Float32Array.from(GROUND, (g) => g.mMax);   // row 71: the most water a kind takes in (clay stops short)
 const G_HOLD = Float32Array.from(GROUND, (g) => g.hold);
@@ -84,7 +121,10 @@ const G_ROLL  = GROUND.map((g) => g.roll);
 const G_SEEP  = GROUND.map((g) => g.seep);
 const G_SLUMP = GROUND.map((g) => g.slump);   // chance a big slide takes a chunk of the flank with it
 const G_LUMP  = GROUND.map((g) => g.lump);
-const JIT_MIN = 0.65, JIT_SPAN = 0.6;   // resting angles vary 0.65x to 1.25x over the ground's patches and lumps
+// resting angles vary over the ground's patches and lumps, by kind (row 98, jit: [lowest, spread]): dry sand pours
+// into smooth cones (0.88x to 1.1x), gravel stands knobbly, clay and broken rock blocky
+const G_JMIN = Float32Array.from(GROUND, (g) => g.jit);
+const G_JSP = Float32Array.from(GROUND, (g) => g.jitW / 255);
 
 // resting slope (tan) of ground g at moisture m under water depth w
 // How soft each patch of ground is, fixed to the world (so it moves with the preserve's window): a smooth, lumpy
@@ -178,6 +218,16 @@ const RIVER_RATE = 0.075;  // the preserve's river, lake and pond refill a trenc
 const RIVER_Q = 0.9, RIVER_UMAX = 1.8, RIVER_REACH = 3.4, RIVER_FADE = 5, RIVER_BIN = 0.5;
 const POOL_MAX = 1.0;      // the highest the river backs up above its level
 const SEASON_FLOW = season.now === 'spring' ? 1.3 : 1;   // row 55: the river runs a little higher in spring (snowmelt)
+// Row 95 (Eddie: "if water is poured on snow, it makes ice"): in winter, water standing on snow (or on ice) freezes, this
+// much depth a paced second, into a sheet of ice that stays where it froze. ice[] holds the height of each cell's ice
+// top (NaN: none); a cell is iced while its ground still stands there (ICE_KEEP: dug into or buried, its ice is gone).
+// Only a puddle freezes (ICE_MIN deep), not the film a shower leaves. Ice is hard and slick to drive on (groundFeel).
+const ICE_ON = season.now === 'winter', ICE_RATE = 0.006, ICE_MIN = 0.003, ICE_KEEP = 0.03, ICE_MAX = 0.15;
+// ...and it thaws when the sun is warm on it (thaw, set by weather.js: a sunny winter afternoon, any warmer season),
+// this much depth a paced second at full sun, back into water that runs off or soaks into the snow (a wet, darker
+// patch where it was). Looked at every ICE_EVERY frames.
+const ICE_THAW = 0.00025, ICE_EVERY = 10, ICE_WARM = 0.6;
+export const ICE_FEEL = { firm: 0.95, grip: 0.42, wetGrip: 0.34 };
 // the preserve's live river (setRiver with live: see stepSprings): where its water comes into the window and where it
 // runs out. SPRING_R: how far round its middle the water comes in (no wider than its channel); OUT_RATE: how fast the
 // water above the river's own level drains away where it runs out (depth per paced second: freely)
@@ -218,7 +268,9 @@ const RAIN_DROP = 0.003, RUN_K = 30, RUN_HOPS = 8, RILL_D = 0.006, M_SHOW = 4;
 export const BED = 2.6;
 
 const TAN_DRY = Math.tan(38 * Math.PI / 180);   // dry sand: the steep end of real sand (30 to 40 degrees), so heaps stand tall
-const TAN_LOOSE = Math.tan(28 * Math.PI / 180) * JIT_MIN; // the loosest any kind of ground stands with no water on it (loose soaked clay)
+// the loosest any kind of ground stands with no water on it (soaked clay and mud), and the gentlest face that gets the
+// long look (row 98): a cell whose drop to every neighbour is under this can't slide
+const TAN_LOOSE = GROUND.reduce((a, g, i) => Math.min(a, Math.min(rad(g.loose[0]), rad(g.loose[2]), rad(g.angSoaked)) * g.jit, G_FS[i] * FAR_TRIG, G_FD[i] * FAR_TRIG), 9);
 const TAN_DAMP = Math.tan(68 * Math.PI / 180);  // damp sand, sandcastle walls
 const TAN_SLURRY = Math.tan(14 * Math.PI / 180); // sand under standing water
 
@@ -300,7 +352,7 @@ export class Sand {
     this.moistBand = new Float64Array(this.nb);
     this.maxD = 0; this.maxU = 0;
     this.pourFrame = -1e9;
-    this.poured = 0; this.soaked = 0; this.dried = 0; this.lost = 0; // water bookkeeping (for tests)
+    this.poured = 0; this.soaked = 0; this.dried = 0; this.lost = 0; this.frozen = 0; // water bookkeeping (for tests)
     this.awake = new Uint8Array(this.nb * this.nb);   // blocks that still need settling
     this.dirty = new Uint8Array(this.nb * this.nb);   // blocks whose shape or colour changed (for the renderer)
     this.waterOn = false;
@@ -314,7 +366,8 @@ export class Sand {
     this.pours = [];                       // x, z, r of water poured since the renderer last looked
     this.slides = new Float32Array(4 * 32); // x, z, dirx, dirz of sand that just slid down a steep slope
     this.slideN = 0;
-    this.slumpQ = new Float32Array(4 * 3); this.slumpN = 0;
+    this.slumpQ = new Float32Array(4 * 3); this.slumpN = 0; this.slumpR = new Float32Array(3);
+    this.farQ = 0; this.farHc = 0;   // row 98: the way down and the cohesion of the last face farFail found failing
     this.sedOut = 0;                       // ground the live river has carried out over the window's edge (bookkeeping, for tests)
     this.seeped = 0;                       // water that has soaked through walls so far (for tests)   // slumps found by settle, done after its sweep
     this.ground = new GroundQuery(this);    // row 70: the terrain query for route planning (ground.js)
@@ -325,6 +378,9 @@ export class Sand {
     // the window now, when rainBand last did each block's resting water (so soakResting leaves it alone meanwhile),
     // and its scratch. All inert until weather.js sets them.
     this.dryB = null; this.evapMul = 1; this.springMul = 1; this.rainOn = false; this.rainSim = false;
+    // row 95: the ice (see ICE_ON): each cell's ice top (NaN: none), made at the first freeze; iceList the cells that
+    // froze (rebuilt from ice[] after the window slides: iceStale), iceVer counts changes (waterfx.js redraws the sheet)
+    this.ice = null; this.iceB = null; this.thaw = 0; this.iceList = []; this.iceStale = false; this.iceVer = 0;
     this.rainAt = new Int32Array(NB);
     this.rinc = null; this.rbW = new Float64Array(this.nb); this.rbN = new Int32Array(this.nb); this.rbM = new Float32Array(NB);
     this.rbF = new Uint8Array(this.nb);
@@ -538,8 +594,29 @@ export class Sand {
     const k = this.cellAt(x, z);
     let wet = k < 0 ? 0 : this.m[k];
     if (k >= 0 && this.w[k] > 0.02) wet = 1;
+    // row 95: ice is hard and slick (a little slicker still with water on it)
+    if (k >= 0 && this.ice !== null && this.iced(k)) {
+      out.firm = ICE_FEEL.firm; out.grip = this.w[k] > 0.005 ? ICE_FEEL.wetGrip : ICE_FEEL.grip; out.state = 'icy';
+      return out;
+    }
     // (materials.js feelOf: packed ground is a little firmer, freshly dug ground a little softer)
     return feelOf(k < 0 ? 0 : this.mat[k], wet, k < 0 ? undefined : this.pack[k], out);
+  }
+
+  // Row 95: is cell k covered in ice (its ground still at the ice's top)?
+  iced(k) { const t = this.ice[k]; return t - this.h[k] < ICE_KEEP && this.h[k] - t < ICE_KEEP; }
+  // ...and at world (x, z) (machines' sound, anything that wants to know)
+  iceAt(x, z) { if (this.ice === null) return false; const k = this.cellAt(x, z); return k >= 0 && this.iced(k); }
+  // the iced cells now (a list of cell indices; for drawing the sheet): after a slide of the window, found again
+  iceCells() {
+    if (this.ice === null) return this.iceList;
+    if (this.iceStale) {
+      const ice = this.ice, L = this.iceList;
+      L.length = 0;
+      for (let k = 0, N = ice.length; k < N; k++) if (ice[k] === ice[k]) L.push(k);
+      this.iceStale = false;
+    }
+    return this.iceList;
   }
 
   // the nearest cell to world (x, z), or -1 outside the box
@@ -637,6 +714,30 @@ export class Sand {
   }
 
   // ---------- edits (all conserve sand) ----------
+
+  // Row 95: the ice thaws (thaw 0..1, the sun's warmth on it: weather.js). Each iced cell gives back up to ICE_THAW * thaw
+  // * dt of its ice as water on it; a cell whose ice has all gone, or that was dug into or buried, is ice no more.
+  meltIce(dt) {
+    const ice = this.ice, base = this.iceB, h = this.h, w = this.w, L = this.iceCells(), n = this.n, B = BLOCK, nb = this.nb;
+    const most = ICE_THAW * this.thaw * dt;
+    let changed = false, gone = false;
+    for (let q = 0; q < L.length; q++) {
+      const k = L[q];
+      if (ice[k] !== ice[k]) continue;
+      if (!this.iced(k)) { ice[k] = NaN; gone = changed = true; continue; }
+      const th = h[k] - base[k];
+      const a = th < most ? (th > 0 ? th : 0) : most;
+      const b = (((k / n) | 0) / B | 0) * nb + ((k % n) / B | 0);
+      if (a > 0) {
+        h[k] -= a; w[k] += a; this.blockW[b] += a; this.frozen -= a;
+        this.wetBlock[b] = 1; this.wake[b] = W_WAKE; this.wdirty[b] = 1; this.dirty[b] = 1;
+      }
+      if (th - a <= 1e-4) { ice[k] = NaN; gone = true; } else ice[k] = h[k];
+      changed = true;
+    }
+    if (gone) this.iceStale = true;
+    if (changed) { this.iceVer++; this.waterOn = true; }
+  }
 
   // Remove sand above a cutting height inside a disc. Returns the volume taken
   // (in cell-height units: sum of height removed), never more than maxVol.
@@ -999,6 +1100,84 @@ export class Sand {
   }
 
   // a wheel rolling along packs the ground under it toward `to` (0..1), by `rate` of the way each call
+  // Row 81 (road layers; C's road job calls these): settle what has been poured on a strip into one even course of
+  // kind g, `thick` deep. strip: { pts: [{ x, z }, ...] (the road's middle line), w: its width }. The strip's own
+  // ground is spread level across the road and smooth along it (bins of about half a metre, each kept to its own
+  // volume, then eased with their neighbours), so no sand is made or lost; the top `thick` of it becomes kind g, dry
+  // for asphalt, and it is spread, not yet rolled (pack 150 or more). Returns how many cells it laid.
+  layCourse(strip, g, thick) {
+    const pts = strip && strip.pts, n = this.n, dx = this.dx, h = this.h;
+    if (!pts || pts.length < 2 || !(strip.w > 0) || !(thick > 0)) return 0;
+    const half = strip.w / 2, rock = this.rock;
+    // arc length at each point, and the bounds of the strip in cells
+    const L = [0];
+    for (let q = 1; q < pts.length; q++) L.push(L[q - 1] + Math.hypot(pts[q].x - pts[q - 1].x, pts[q].z - pts[q - 1].z));
+    let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9;
+    for (const p of pts) { x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x); z0 = Math.min(z0, p.z); z1 = Math.max(z1, p.z); }
+    const [ia, ja] = this.toCell(x0 - half, z0 - half), [ib, jb] = this.toCell(x1 + half, z1 + half);
+    const i0 = Math.max(1, Math.floor(ia)), j0 = Math.max(1, Math.floor(ja)), i1 = Math.min(n - 2, Math.ceil(ib)), j1 = Math.min(n - 2, Math.ceil(jb));
+    const BIN = 0.5, NBIN = Math.max(1, Math.ceil(L[L.length - 1] / BIN) + 1);
+    const sum = new Float64Array(NBIN), cnt = new Float64Array(NBIN), ks = [], tb = [];
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const x = this.ox - this.size / 2 + (i + 0.5) * dx, z = this.oz - this.size / 2 + (j + 0.5) * dx;
+      // the nearest point on the middle line
+      let best = 1e9, bt = 0;
+      for (let q = 1; q < pts.length; q++) {
+        const ax = pts[q - 1].x, az = pts[q - 1].z, ux = pts[q].x - ax, uz = pts[q].z - az, l2 = ux * ux + uz * uz;
+        const t = l2 > 0 ? Math.max(0, Math.min(1, ((x - ax) * ux + (z - az) * uz) / l2)) : 0;
+        const d = Math.hypot(x - ax - ux * t, z - az - uz * t);
+        if (d < best) { best = d; bt = L[q - 1] + t * Math.sqrt(l2); }
+      }
+      if (best > half) continue;
+      const k = j * n + i, b = Math.min(NBIN - 1, Math.floor(bt / BIN));
+      ks.push(k); tb.push(bt / BIN); sum[b] += h[k]; cnt[b]++;
+    }
+    if (!ks.length) return 0;
+    // each bin's level, eased along the road (and filled where a bin caught no cells)
+    const lev = new Float64Array(NBIN);
+    for (let b = 0; b < NBIN; b++) lev[b] = cnt[b] ? sum[b] / cnt[b] : NaN;
+    for (let b = 0; b < NBIN; b++) if (Number.isNaN(lev[b])) { let a = b - 1; while (a >= 0 && Number.isNaN(lev[a])) a--; let c = b + 1; while (c < NBIN && Number.isNaN(lev[c])) c++; lev[b] = a >= 0 && c < NBIN ? (lev[a] + lev[c]) / 2 : a >= 0 ? lev[a] : lev[c]; }
+    const sm = new Float64Array(NBIN);
+    for (let b = 0; b < NBIN; b++) sm[b] = (lev[Math.max(0, b - 1)] + 2 * lev[b] + lev[Math.min(NBIN - 1, b + 1)]) / 4;
+    let before = 0, after = 0;
+    const tgt = new Float64Array(ks.length);
+    for (let q = 0; q < ks.length; q++) {
+      const f = tb[q] - 0.5, b = Math.max(0, Math.min(NBIN - 1, Math.floor(f))), c = Math.min(NBIN - 1, b + 1), u = Math.max(0, Math.min(1, f - b));
+      tgt[q] = sm[b] + (sm[c] - sm[b]) * u; before += h[ks[q]]; after += tgt[q];
+    }
+    const fix = (before - after) / ks.length;   // (what the easing moved, given back evenly: no sand made or lost)
+    for (let q = 0; q < ks.length; q++) {
+      const k = ks[q];
+      let y = tgt[q] + fix;
+      if (rock !== null && y < rock[k]) y = rock[k];
+      h[k] = y;
+      if (this.mat[k] !== g) { this.under[k] = this.mat[k]; this.mat[k] = g; }
+      this.top[k] = this.under[k] === g ? 0 : Math.max(GROUND_LAYER, thick); this.fresh[k] = 0;
+      if (g === KIND_ASPHALT) this.m[k] = 0;
+      if (this.pack[k] < 150) this.pack[k] = 150;
+    }
+    this.wakeCells(i0, j0, i1, j1); this.markDirtyCells(i0 - 1, j0 - 1, i1 + 1, j1 + 1);
+    return ks.length;
+  }
+
+  // Row 81: a roller's drum over (x, z), radius r: packs the ground toward fully rolled (pack 255) and irons out small
+  // bumps under it (each cell eased toward the drum's mean, which keeps the sand). Call it as the roller goes.
+  roll(x, z, r, rate = 0.5) {
+    const n = this.n, h = this.h, [ci, cj] = this.toCell(x, z);
+    const rc = Math.max(1, r / this.dx), rc2 = rc * rc;
+    const i0 = Math.max(0, Math.floor(ci - rc)), i1 = Math.min(n - 1, Math.ceil(ci + rc));
+    const j0 = Math.max(0, Math.floor(cj - rc)), j1 = Math.min(n - 1, Math.ceil(cj + rc));
+    let s = 0, c = 0;
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) if ((i - ci) ** 2 + (j - cj) ** 2 <= rc2) { s += h[j * n + i]; c++; }
+    if (!c) return;
+    const mean = s / c, e = Math.min(1, rate);
+    let moved = 0;
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) if ((i - ci) ** 2 + (j - cj) ** 2 <= rc2) { const k = j * n + i, d = (mean - h[k]) * e; if (this.rock === null || h[k] + d >= this.rock[k]) { h[k] += d; moved += d; } }
+    if (Math.abs(moved) > 1e-9) { const k = Math.round(cj) * n + Math.round(ci); h[k] -= moved; }   // (bedrock kept a cell from moving: square the sand)
+    this.packAt(x, z, r, 1, rate);
+    this.wakeCells(i0, j0, i1, j1);
+  }
+
   packAt(x, z, r, to = 0.6, rate = 0.3) {
     const n = this.n, pk = this.pack, tgt = Math.min(255, to * 255);
     const [ci, cj] = this.toCell(x, z);
@@ -1096,6 +1275,7 @@ export class Sand {
     if (this.springs) this.stepSprings(dt * WATER_PACE);   // the preserve's live river (see setRiver)
     if (this.waterOn) this.stepWater(dt * WATER_PACE);
     if (this.frame % SEEP_EVERY === 0) this.seep(dt * WATER_PACE * SEEP_EVERY);
+    if (this.ice !== null && this.thaw > 0 && this.frame % ICE_EVERY === 0) this.meltIce(dt * WATER_PACE * ICE_EVERY);   // (row 95)
     this.stepMoisture(dt);
     this.lastMoved = this.settle();
   }
@@ -1150,7 +1330,7 @@ export class Sand {
           }
           // the preserve's rock: a cell with no loose ground on its rock cannot slide
           if (rock !== null && hk - rock[k] < slack) continue;
-          let maxEx = 0, sumEx = 0, qMax = 0;
+          let maxEx = 0, sumEx = 0, qMax = 0, farE = 0;
           // the sliding cell's kind of ground sets the resting angle (the same curve as restingTanG, inlined)
           // and how packed it is: loose heaps stand at their angle of repose, packed ground holds steeper faces
           const g = mat[k], fp = pack[k] * (1 / 255), tL = G_TL[g], mP = G_MP[g], iP = G_IMP[g], iQ = G_IMQ[g];
@@ -1159,7 +1339,21 @@ export class Sand {
           // rest stays at rest instead of creeping.
           // The unevenness follows the ground's soft and firm patches (rough, fixed to the world), plus a pinch per
           // cell, so a heap gets spurs, gullies and lobes down its flanks instead of a smooth cone.
-          const jit = JIT_MIN + (rough[k] * 0.45 + grit[k] * 0.55) * (JIT_SPAN / 255);
+          const jit = G_JMIN[g] + (rough[k] * 0.45 + grit[k] * 0.55) * G_JSP[g];
+          // row 98: cohesion holds a short straight step on top of the resting angle (clay's scoop walls, a sandcastle)
+          // A lone lump or column standing above every neighbour has nothing behind it, so it keeps only a little of
+          // that (a slender column of damp sand or clay topples: a sandcastle's height grows only with its base)
+          let hcL = cohH(g, m[k], w[k], fp);
+          if (hcL > 0) {
+            let hi = -1e9;
+            for (let q = 0; q < 8; q++) {
+              const i2 = i + NI[q], j2 = j + NJ[q];
+              if (i2 < 0 || j2 < 0 || i2 >= n || j2 >= n) continue;
+              const c = h[j2 * n + i2]; if (c > hi) hi = c;
+            }
+            const back = hi - hk;
+            if (back < 0) { const f = 1 + back * HC_IBACK; hcL *= f > HC_LONE ? f : HC_LONE; }
+          }
           const tD = (G_LD[g] + (G_TD[g] - G_LD[g]) * fp) * jit, tK = (G_LK[g] + (G_TK[g] - G_LK[g]) * fp) * jit, tS = (G_LS[g] + (G_TS[g] - G_LS[g]) * fp) * jit;
           // a second quick test, exact: the gentlest angle this cell could rest at against any neighbour (the resting
           // angle over the range of their mixed wetness, or the slurry angle if water stands by) can't be beaten by its
@@ -1180,29 +1374,53 @@ export class Sand {
             let tMin = fa < fb ? fa : fb;
             if (a < mP && b > mP && tK < tMin) tMin = tK;
             if (wa && tL < tMin) tMin = tL;
-            if (hk - lo - tMin * dx < (w[k] > 0.03 ? slack : slack * G_COH[g])) continue;
+            if (hk - lo - tMin * dx - hcL < (w[k] > 0.03 ? slack : slack * G_COH[g])) {
+              farE = this.farFail(k, i, j, g, hcL);
+              if (farE <= 0) continue;
+            }
           }
           for (let q = 0; q < 8; q++) {
             const i2 = i + NI[q], j2 = j + NJ[q];
             ex[q] = 0;
-            if (i2 < 0 || j2 < 0 || i2 >= n || j2 >= n) continue;
+            if (farE > 0 || i2 < 0 || j2 < 0 || i2 >= n || j2 >= n) continue;
             const k2 = j2 * n + i2;
             const mm = (m[k] + m[k2]) * 0.5, ww = w[k] > w[k2] ? w[k] : w[k2];
             let tanA = mm < mP ? tD + (tK - tD) * mm * iP : tK + (tS - tK) * (mm - mP) * iQ;
             if (ww > 0.03) { const f = 1 - (ww - 0.03) / 0.06; tanA = f > 0 ? tL + (tanA - tL) * f : tL; }
-            const e = hk - h[k2] - tanA * ND[q];
+            const e = hk - h[k2] - tanA * ND[q] - hcL;
             if (e > 0) { exr[q] = e; ex[q] = e * e; sumEx += e * e; if (e > maxEx) { maxEx = e; qMax = q; } }   // squared: most goes down the steepest way, in tongues
           }
           // a small dead band (static friction): a slope a hair steeper than its resting angle stays put.
           // Without it, piles creep forever as damp sand slowly dries, and the game never rests.
           // Sticky kinds (clay, snow, soil) hold on past their angle and then let go in a lump; under water nothing sticks.
           const wet = w[k] > 0.03;
-          if (maxEx < (wet ? slack : slack * G_COH[g])) continue;
+          if (farE <= 0 && maxEx < (wet ? slack : slack * G_COH[g])) {
+            farE = this.farFail(k, i, j, g, hcL);
+            if (farE <= 0) continue;
+          }
+          let farQ = -1;
+          if (farE > 0) {
+            // row 98, a tall face past what its friction and cohesion hold: cohesive ground (clay, damp soil, packing
+            // snow) lets go as a block off the top that falls into the hole (slump); the rest pours from the top, one
+            // cell's worth at a time down the steepest way
+            const q = this.farQ, i2 = i + NI[q], j2 = j + NJ[q];
+            if (!wet && this.farHc >= HC_BLOCK && fp >= 0.4 && this.slumpN < 3) {   // (dug walls, not fresh dumps)
+              const o = this.slumpN++ * 4;
+              this.slumpQ[o] = i; this.slumpQ[o + 1] = j; this.slumpQ[o + 2] = NI[q] * dx / ND[q]; this.slumpQ[o + 3] = NJ[q] * dx / ND[q];
+              this.slumpR[this.slumpN - 1] = Math.min(0.5, 0.18 + farE * 0.6);
+              moved += 1e-3;
+              continue;
+            }
+            for (let q2 = 0; q2 < 8; q2++) ex[q2] = 0;
+            const room = (hk - h[j2 * n + i2]) * 0.45;
+            ex[q] = 1; exr[q] = farE < room ? farE : room; sumEx = 1; maxEx = exr[q]; qMax = q; farQ = q;
+            if (maxEx <= 0) continue;
+          }
           // A slide is a little avalanche, not a smooth flow: how much goes varies each time, and often it all runs
           // one way (chosen by steepness), so a heap's flanks get tongues, scars and lobes instead of a perfect cone.
           // Only a cell past its angle moves, so a heap that has come to rest still stays at rest.
           let amount = Math.min(rock !== null ? hk - rock[k] : hk, wet ? maxEx * 0.42 : Math.min(maxEx * 0.95, maxEx * G_CHUNK[g] * (0.6 + Math.random() * 0.7)));
-          if (!wet && Math.random() < 0.55) {
+          if (farQ < 0 && !wet && Math.random() < 0.55) {
             let r = Math.random() * sumEx, pick = qMax;
             for (let q = 0; q < 8; q++) { if (ex[q] <= 0) continue; r -= ex[q]; if (r <= 0) { pick = q; break; } }
             const lim = exr[pick] * 0.7;
@@ -1265,7 +1483,7 @@ export class Sand {
       if (moved > 2e-4) wakeNext.push(bi, bj, mi0, mi1, mj0, mj1);
       else this.awake[b] = 0;
     }
-    for (let q = 0; q < this.slumpN; q++) this.slump(this.slumpQ[q * 4], this.slumpQ[q * 4 + 1], this.slumpQ[q * 4 + 2], this.slumpQ[q * 4 + 3]);
+    for (let q = 0; q < this.slumpN; q++) { this.slump(this.slumpQ[q * 4], this.slumpQ[q * 4 + 1], this.slumpQ[q * 4 + 2], this.slumpQ[q * 4 + 3], this.slumpR[q]); this.slumpR[q] = 0; }
     this.slumpN = 0;
     // a block that slid stays awake, and so do the neighbours its slides came near: a slide changes cells up to two
     // away (gravel's bounce) and a cell's slope looks one further, so a neighbour more than three cells from every
@@ -1361,9 +1579,54 @@ export class Sand {
     }
   }
 
-  slump(i, j, ux, uz) {
+  // Row 98: a tall face past its cohesion (see settle). Cell k (i, j) of kind g, cohesion hc (cohH, m): is its face, along the
+  // steepest way down and up to FAR cells out, taller than tan(phi) x run + hc holds? Returns by how much (0: it
+  // holds) and leaves the way down in this.farQ and the cohesion in this.farHc. Looked at only for a face steeper
+  // than the kind's friction (FAR_TRIG), so a heap at rest costs nothing here.
+  farFail(k, i, j, g, hc) {
+    const n = this.n, h = this.h, w = this.w, dx = this.dx, hk = h[k];
+    const mm = this.m[k], mP = G_MP[g];
+    const u = mm < mP ? mm * G_IMP[g] : (mm - mP) * G_IMQ[g];
+    let tF;
+    if (mm < mP) tF = G_FD[g] + (G_FK[g] - G_FD[g]) * u;
+    else { const v = u > 1 ? 1 : u; tF = G_FK[g] + (G_FS[g] - G_FK[g]) * v; }
+    if (w[k] > 0.03) tF = G_FS[g];
+    // the steepest way down, by slope
+    let best = 0, bq = -1;
+    for (let q = 0; q < 8; q++) {
+      const i2 = i + FNI[q], j2 = j + FNJ[q];
+      if (i2 < 0 || j2 < 0 || i2 >= n || j2 >= n) continue;
+      const sl = (hk - h[j2 * n + i2]) * FIL[q];
+      if (sl > best) { best = sl; bq = q; }
+    }
+    if (bq < 0 || best < tF * dx * FAR_TRIG) return 0;
+    const di = FNI[bq], dj = FNJ[bq], L = dx * FL[bq];
+    // what stands behind the face: a wall of the ground itself holds its full cohesion, a column or clod only a few
+    // cells across much less (its height grows only as its width to the 2/3, Pakpour et al.; squared share here)
+    if (hc > 0) {
+      let back = 0;
+      for (let t = 1; t <= FAR; t++) {
+        const it = i - di * t, jt = j - dj * t;
+        if (it < 0 || jt < 0 || it >= n || jt >= n || h[jt * n + it] < hk - 0.05 - 0.5 * L * t) break;
+        back = t;
+      }
+      const f = (back + 1) / (FAR + 1);
+      hc *= f * f;
+    }
+    let e = 0;
+    for (let t = 1; t <= FAR; t++) {
+      const it = i + di * t, jt = j + dj * t;
+      if (it < 0 || jt < 0 || it >= n || jt >= n) break;
+      const et = hk - h[jt * n + it] - tF * L * t - hc;
+      if (et > e) e = et;
+    }
+    this.farQ = bq; this.farHc = hc;
+    return e;
+  }
+
+  slump(i, j, ux, uz, size = 0) {
     const [x, z] = this.toWorld(i, j);
-    const R = 0.22 + Math.random() * 0.25;
+    const R = size > 0 ? size : 0.22 + Math.random() * 0.25;
     const cx = x - ux * R * 0.6, cz = z - uz * R * 0.6;
     if (!this.inside(cx, cz) || !this.inside(x + ux * R * 2, z + uz * R * 2)) return;
     const mo = { v: 0 };
@@ -1721,7 +1984,8 @@ export class Sand {
     let eW = false, eE = false, eS = false, eN = false;   // ground taken near the block's sides (see the wake at the end)
     const pushMark = this.pushN > 0 ? this.riverMark : null;
     const fedMark = this.bedFed ? this.riverMark : null, seep = BED_SEEP * dt;   // (row 96: see feedRiver)
-    let seeped = 0;
+    let seeped = 0, iceGrew = false;
+    const iceA = ICE_RATE * dt * (1 - ICE_WARM * this.thaw);   // (row 95: freezing goes on on a warm afternoon, slower)
     const bi = b % nb, bj = (b / nb) | 0;
     const iS = bi * B, iE = Math.min(n, iS + B), jS = bj * B, jE = Math.min(n, jS + B);
     if (!wetB[b]) {
@@ -1755,6 +2019,21 @@ export class Sand {
           if (sed[k] > 0) { h[k] += sed[k]; this.cover(k, sedMat[k], sed[k]); sed[k] = 0; eroded = 1; }
           if (vx[k] !== 0 || vz[k] !== 0) { vx[k] = 0; vz[k] = 0; moving = 1; }
           continue;
+        }
+        // row 95: in winter a puddle on snow or ice freezes (not the river's or the lake's water), and stays as ice
+        // (no thicker than ICE_MAX: water the river keeps spilling onto a bank freezes into a rim, not a wall)
+        // (the sandbox stands in a snowy yard in winter, far null: a puddle anywhere in the box freezes; in the preserve
+        // only on its snow. A warm afternoon slows the freezing (iceA) and thaws ice with no water on it: meltIce)
+        if (ICE_ON && wk > ICE_MIN && shore[k] < 254 && (mat[k] === 4 || this.far === null || (this.ice !== null && this.iced(k)))) {
+          if (this.ice === null) { this.ice = new Float32Array(this.n * this.n).fill(NaN); this.iceB = new Float32Array(this.n * this.n); }
+          const ice = this.ice, was = this.iced(k);
+          if (!was) { if (ice[k] !== ice[k]) this.iceList.push(k); this.iceB[k] = h[k]; }
+          const room = ICE_MAX - (h[k] - this.iceB[k]);
+          if (room > 0) {
+            let a = wk - ICE_MIN < iceA ? wk - ICE_MIN : iceA; if (a > room) a = room;
+            wk -= a; h[k] += a; this.frozen += a;
+            ice[k] = h[k]; iceGrew = true;
+          } else if (!was) { ice[k] = h[k]; iceGrew = true; }
         }
         // soak: dry ground drinks the puddle and darkens, fast at first and slower as it fills (gravel and sand
         // fast, soil slower, clay hardly at all, so water pools on clay); packed ground drinks slower than loose.
@@ -1857,7 +2136,8 @@ export class Sand {
     // water still soaking in fast enough to watch (a puddle on loose sand, anything on gravel): keep the block going
     // until it has gone. A slow soak (clay, packed ground, a pool on soaked sand) lets it rest, puddle and all. The
     // sea topping up keeps it going while it refills. (Per frame: this pass covers four.)
-    bKeep[b] = (wet && ((!this.rainOn && soakSum > W_SOAK_KEEP * 4 * wet) || seeped > 0) ? W_ACT * 2 : 0) + topped * 0.25;
+    bKeep[b] = (wet && ((!this.rainOn && soakSum > W_SOAK_KEEP * 4 * wet) || seeped > 0 || iceGrew) ? W_ACT * 2 : 0) + topped * 0.25;
+    if (iceGrew) { this.dirty[b] = 1; this.iceVer++; }
     this.blockW[b] = bw;
     if (!wet && wetB[b]) this.clearEdges(b); // just ran dry: no stale flow left on its edges
     wetB[b] = wet > 0 ? 1 : 0;
@@ -2435,6 +2715,7 @@ export class Sand {
     this.wake.fill(0); this.prevR.fill(0); this.inR.fill(0); this.act.fill(0);
     this.blockW.fill(0); this.wetBlock.fill(0);
     this.pushN = 0;   // which river water is backed up is looked at again (stepRiver)
+    if (this.ice !== null) { this.ice.fill(NaN); this.iceList.length = 0; this.iceStale = false; this.iceVer++; }   // (row 95: no ice)
     let t = 0;
     for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
       const v = w[j * n + i];
