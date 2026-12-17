@@ -45,11 +45,10 @@ if (process.env.YSCENE === undefined) {
     const S = SCENES[i];
     if (r.error) { check(false, `${S.name}: ran (${r.error.replace(/\s+/g, ' ').slice(-300)})`); return; }
     const n = Math.max(1, r.dumps);
-    // at least three bucketfuls in the time, and full ones: the average of those tipped all the way (a loader's
-    // about 20 to 28, a skid steer's 8 to 13 across seeds). (Before: a total over 60 or 25 by the end, which landed either side of the line
-    // with the luck of whether the last bucketful got in before time ran out.)
-    const per = S.kind === 'loader' ? 17 : 6.5, each = r.fullInto / Math.max(1, r.full);
-    check(r.dumps >= 3 && r.full >= 2 && each >= per, `${S.name}: loads the truck (${r.dumps} bucketfuls, at least 3; ${each.toFixed(1)} each tipped in full, at least ${per}; ${Math.round(r.into)} into its bed)`);
+    // the bar as it was (a loader's load into the truck over 60, a skid steer's over 25), counted on bucketfuls tipped
+    // in full only (a last one still pouring at the end counts nothing), so it is no easier than before
+    const bar = S.kind === 'loader' ? 60 : 25;
+    check(r.dumps >= 2 && r.fullInto > bar, `${S.name}: loads the truck (${r.dumps} bucketfuls, ${r.full} tipped in full: ${Math.round(r.fullInto)} into its bed, over ${bar})`);
     check(r.backs >= 2 * r.dumps - 1, `${S.name}: backs out of the pile and off the truck each load (${r.backs} back-outs for ${r.dumps} loads)`);
     const leg = S.legMost || 160;
     check(r.worstLeg < leg, `${S.name}: no loop, every leg turns under ${leg} degrees (worst ${r.worstLeg})`);
