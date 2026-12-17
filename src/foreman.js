@@ -56,6 +56,10 @@ import { dropFor, sandSpots, showAuto, hideAuto, pileAxes } from './teamup.js'; 
 import { logOrder } from './orderlog.js';   // (row 47) the grown-up's order log
 import { overlapAt, hit } from './contact.js';
 import { moverOf } from './ground.js';
+import { profileOf, driveTime } from './machines/profile.js';   // (row 104) each machine's measured size, drive and reach
+import { loadLat } from './machines/truckbase.js';   // (row 87) how far out a truck stands to be loaded
+import { snapGoal } from './nav.js';   // (row 91) a goal moved to the nearest spot the machine can stand on
+import { haulRoad, backRoad } from './haulloop.js';   // (row 91) the haul loop's road out to the tip and way back
 import { playlog } from './playlog.js';
 import { onFresh } from './machines/pump.js';   // (row 48) concrete still setting
 
@@ -73,6 +77,8 @@ const WAIT_MAX = 8;                // seconds a machine waits at the swing zone'
 const LOAD_T = 22;                 // seconds to load a dump truck (three excavator scoops)
 const TRUCK_V = 1.8;               // a dump truck's usual speed on site, units per second
 const MAX_TRUCKS = 3;
+const BACK_IN_T = 8;               // row 91: seconds a truck takes over its drive in to swing round and back in
+const JITTER = 0.6;                // ... and each truck waits up to this far off its place in line, its own way
 const KEEP_T = 1.5;               // seconds between the foreman's looks for machines standing about in the crew's way
 const STOCK_T = 4;        // how often the depot's piles are looked at (row 62)
 const SHORT_HAUL = 10;   // a pile closer than this to the digger: no extra truck for a wait (they only jam the rim)
@@ -88,7 +94,16 @@ const DRY = 0.22, WET = 0.5;       // mean moisture under DRY: the water truck w
 const CLASS = { pre: 0, dig: 1, bring: 1, fill: 1, push: 1, grade: 1, pour: 1, spoil: 1, water: 2, wet: 2, spring: 2, roll: 3, props: 4, trees: 4 };
 // the picture on a card for each step of a plan (sitecards.js ACTS)
 const ACT = { spread: 'push', wet: 'wet', roll: 'roll', grade: 'grade', plow: 'plow', fell: 'fell', break: 'break', dig: 'dig', logs: 'logs' };
+// a truck's own small offset from its place in line (the same each time for that truck)
+const jitterOf = (t) => {
+  if (t._fmJit) return t._fmJit;
+  let h = 2166136261;
+  for (const ch of String(t.label || t.kind) + (t.id ?? '')) h = Math.imul(h ^ ch.charCodeAt(0), 16777619);
+  const a = ((h >>> 0) % 1000) / 1000 * Math.PI * 2, r = JITTER * (0.4 + 0.6 * (((h >>> 10) % 1000) / 1000));
+  return (t._fmJit = { x: Math.cos(a) * r, z: Math.sin(a) * r });
+};
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const wrapA = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 const asleep = (m) => m.state === 'asleep' || m.state === 'sleeping';
 const tracked = (m) => m.kind === 'excavator' || !!(m.spec && (m.spec.steer === 'track'));
 
@@ -368,10 +383,27 @@ export class Foreman {
     // in and that truck is made its haulMate; the others wait their turn in the line (a truck beside it that it never
     // loads, while its haulMate stands in the line, held its bucket up for minutes)
     const oneMate = d.kind === 'backhoe';
-    if (C.actives.length < (oneMate ? 1 : 2) && (!arriving || C.arriveT > 5)) {
+    // row 91 (Eddie: "get in a line to receive payload, and then go dump it ... maybe one at a time instead of all at
+    // once"): the line is kept in the order the trucks came back to it, and they come in one at a time: the next truck
+    // is called only once the one being loaded stands in place, in reach, and has no longer left to fill than the next
+    // one takes to drive over and back in (its profile's drive time, row 104), so it is in place as the first one
+    // leaves and the bucket never waits; and not while a full truck is still pulling out close by
+    this.lineTick(C);
+    const first = C.actives[0];
+    if (first && this.inReach(d, first)) {
+      // how fast the digger fills a bed here (sand a second, while a truck stands in reach), smoothed
+      const L = first.load || 0, was = C.rateAt && C.rateAt.t === first ? C.rateAt.load : L;
+      if (L > was) C.rate = C.rate ? C.rate * 0.9 + 0.1 * ((L - was) / TICK) : (L - was) / TICK;
+      C.rateAt = { t: first, load: L };
+    }
+    const nextOk = !first || (!oneMate && first.state === 'ready' && this.inReach(d, first) && this.fillLeft(C, first) <= this.pullIn(C, d, C.line[0]));
+    const leaving = C.trucks.some((t) => t.v && Math.abs(t.v) > 0.05 && this.role(C, t) === 'haul' && Math.hypot(t.root.position.x - p.x, t.root.position.z - p.z) < 9);
+    C.leaveT = leaving ? (C.leaveT || 0) + TICK : 0;
+    if (C.actives.length < (oneMate ? 1 : 2) && nextOk && (!leaving || C.leaveT > 6) && (!arriving || C.arriveT > 5)) {
+      // (the nearest truck in the line: the front of the line waits nearest, so that is the first one back)
       let best = null, bd = Infinity;
-      for (const t of C.trucks) {
-        if (this.role(C, t) !== 'queue' || t.parked || asleep(t) || t.load >= t.fillAt() * 0.95 || this.now < (t._fmBench || 0)) continue;
+      for (const t of C.line) {
+        if (t.parked || asleep(t) || t.load >= t.fillAt() * 0.95 || this.now < (t._fmBench || 0)) continue;
         const q = t.root.position, dd = Math.hypot(q.x - p.x, q.z - p.z);
         if (dd < bd) { bd = dd; best = t; }
       }
@@ -388,7 +420,7 @@ export class Foreman {
         C.actives.push(best);
         // a truck on its way to the line: let it come straight in (its drive to the line is dropped)
         if (best.steps && best.steps[0] && best.steps[0].queue) { best.steps.length = 0; best.drive = null; best.v = 0; best.state = 'ready'; best.helpT = 0; }
-        best._fmCalled = false;
+        best._fmCalled = false; best._fmCallT = this.now;
       }
     }
     if (oneMate && C.actives[0] && d.haulMate !== C.actives[0]) d.haulMate = C.actives[0];
@@ -405,6 +437,8 @@ export class Foreman {
       const q = A.root.position, w = A._fmStuck || (A._fmStuck = { x: q.x, z: q.z, t: 0, tries: 0 });
       if (this.inReach(d, A)) {
         w.tries = 0; w.t = 0;
+        // how long the call to in place took (row 91: the next truck is called that long before it is wanted)
+        if (A._fmCallT != null) { const took = Math.min(60, this.now - A._fmCallT); C.pullT = C.pullT ? C.pullT * 0.7 + took * 0.3 : took; A._fmCallT = null; }
         // row 86: backing in, bed already under the arm and the last metre to go: it stops there, as a driver does when
         // the operator waves. (Before, the last few centimetres to the planned spot went back and forth two or three
         // times while the digger had moved on a little since the plan.)
@@ -452,8 +486,36 @@ export class Foreman {
     return clamp(Math.ceil(cycle / load), 1, MAX_TRUCKS);
   }
   role(C, t) {
-    if (t.tilt > 0.02 || (t.hauling && t.hauling()) || t.load >= t.fillAt()) return 'haul';
+    if (t.tilt > 0.02 || (t.hauling && t.hauling()) || this.full(t)) return 'haul';
+    // (row 91: on the road out to the tip, or about to back up to it, with sand in the bed)
+    const L = t._loop;
+    if (L && L.crew === C && (L.stage === 'haul' || L.stage === 'tip') && t.load > t.capacity * 0.1) return 'haul';
     return C.actives.includes(t) ? 'load' : 'queue';
+  }
+  // full enough to go (row 91: a bed a scoop's dribble short of its mark goes too; one that stayed a hair under it waited
+  // beside the digger for good, the digger unable to top it up)
+  full(t) { return t.load >= t.fillAt() - Math.max(2, t.capacity * 0.03); }
+  // seconds left to fill truck t at the digger's rate here (row 91; at first a rate from LOAD_T)
+  fillLeft(C, t) {
+    const need = Math.max(0, t.fillAt() - (t.load || 0)), rate = Math.max(C.rate || t.fillAt() / LOAD_T, t.fillAt() / (LOAD_T * 4));
+    return need / rate;
+  }
+  // seconds for truck t to come from where it waits to its loading spot and back in (its profile, row 104)
+  pullIn(C, d, t) {
+    if (!t) return 0;
+    if (C.pullT) return C.pullT;
+    const P = profileOf(t), q = t.root.position, side = C.side || { x: 1, z: 0 }, S = this.loadSpot(d, side, t);
+    if (!P) return Math.hypot(S.x - q.x, S.z - q.z) / TRUCK_V + BACK_IN_T;
+    return driveTime(P, [[q.x, q.z], [S.x, S.z]], { heading: t.heading || 0 }) + BACK_IN_T;
+  }
+  // the line (row 91): the crew's trucks waiting their turn, in the order they came back to it
+  lineTick(C) {
+    const L = (C.line || []).filter((t) => C.trucks.includes(t) && this.role(C, t) === 'queue');
+    const q = C.trucks.filter((t) => !L.includes(t) && this.role(C, t) === 'queue');
+    // (several at once, as at the start: the nearest first)
+    const p = C.dig.root.position;
+    q.sort((a, b) => Math.hypot(a.root.position.x - p.x, a.root.position.z - p.z) - Math.hypot(b.root.position.x - p.x, b.root.position.z - p.z));
+    C.line = L.concat(q);
   }
   crewOf(t) {
     const j = t.job;
@@ -515,7 +577,11 @@ export class Foreman {
         const x = E.x + sx * side * R + dx * a, z = E.z + sz * side * R + dz * a;
         if (Math.abs(x) > lim || Math.abs(z) > lim || !s.inside(x, z, 2)) continue;
         if (Math.hypot(x - E.x, z - E.z) < SWING_R + 2.2) continue;
+        if (truck && !this.groundOk(truck, x, z)) continue;   // row 91: never a place in line it cannot stand on
         let sc = -Math.abs(a) * 0.5 - r * 0.6 - (side < 0 ? 2.5 : 0);
+        // (row 91: on the far side from the way the loaded trucks drive out, off the road out)
+        const ef = C.exitF || { x: -dx, z: -dz };
+        sc -= 1.0 * a * (dx * ef.x + dz * ef.z);
         if (truck) sc += 4 * this.goes(truck, x, z);
         for (const ar of avoid) if (ar.contains(x, z, 1.5)) { sc -= 8; break; }
         for (const q of C.slots) if (Math.hypot(q.x - x, q.z - z) < SLOT_GAP - 0.5) sc -= 10;
@@ -541,42 +607,178 @@ export class Foreman {
     }
     if (!C) return false;
     const r = this.role(C, t);
+    // row 91, the haul loop (haulloop.js): loaded, it takes the road out to the tip; tipped, the way back to the line
+    const lp = this.loopTick(C, t, r);
+    if (lp !== null) return lp;
+    // a load just under its mark that the digger can't top up: it goes to tip all the same (readyTick only sends a
+    // truck at its mark)
+    if (r === 'haul' && t.load < t.fillAt() && !(t.tilt > 0.02) && !(t.hauling && t.hauling()) && !(t.incoming > 0.01) && t.haulNext && t.job) {
+      t.haulNext();
+      if (t.state === 'ready' && t.nextOrder) t.nextOrder();
+      return true;
+    }
     if (r === 'load') {
       // already beside the digger with its bed in reach: it stays put (the bucket swings to it; a truck shuffling round
       // to a new spot each time the digger turns to a new bite only wastes time), unless it stands on the next bite
       const T = C.dig.target, q = t.root.position;
-      if (t.load < t.fillAt() && t.canReceive() && this.inReach(C.dig, t) && !(T && Math.hypot(T.x - q.x, T.z - q.z) < 2.6)) { t.atHelper = C.dig; t.idle = 0; return true; }
+      // (row 91: unless the digger is moving on and it stands in its way: then it moves off, below)
+      const moving = C.dig.state === 'driving' && T && this.inPath(C.dig, q.x, q.z) < this.passR(C.dig, t);
+      if (!moving && t.load < t.fillAt() && t.canReceive() && this.inReach(C.dig, t) && !(T && Math.hypot(T.x - q.x, T.z - q.z) < 2.6)) { t.atHelper = C.dig; t.idle = 0; return true; }
       // row 86 (Eddie: the dump truck follows its excavator to the dig site and pulls in beside it): while the digger is
       // still on its way to where it will dig, the truck goes no further than the lead-in point short of its loading spot
       // and waits there, engine on. It backs in once, when the digger has stopped and the spot is known for sure. (Before,
       // it went for a spot guessed from where the digger was heading, got there first, went round again each second (each
       // go a failed try; after five the digger was told to dig where the truck stood), then shuffled when the digger
       // stopped somewhere else.) tools/parkcheck.mjs FOLLOW=1 measures it.
-      const D = C.dig;
-      if (D.state === 'driving' && D.target && t.load < t.fillAt() && typeof t.helperSpot === 'function' && !(t.steps[0] && (t.steps[0].rear || t.steps[0].stage === false))) {
-        const s = t.helperSpot(D), pre = s && s.pre;
-        if (pre) {
+      const D = C.dig, li = t.load < t.fillAt() ? this.leadIn(C, t) : null;
+      // wedged nose or tail against its own digger short of its loading spot (it came round the wrong side of it): it
+      // pulls straight away from the digger a few metres, then pulls in again
+      if (t.blocker === D && !this.inReach(D, t) && !(t.steps && t.steps.length)) {
+        const p = D.root.position, ax = q.x - p.x, az = q.z - p.z, al = Math.hypot(ax, az) || 1;
+        const ahead = Math.sin(t.heading || 0) * ax + Math.cos(t.heading || 0) * az < 0;   // the digger in front of it
+        t.blocker = null; t.atHelper = null; t.idle = 0; t.state = 'driving';
+        t.steps = [{ k: 'drive', x: q.x + ax / al * 4, z: q.z + az / al * 4, rev: ahead, tol: 0.8, maxT: 8 }];
+        return true;
+      }
+      if (D.state === 'driving' && D.target && !(t.steps[0] && (t.steps[0].rear || t.steps[0].stage === false))) {
+        // the digger moving on to its next stand (row 91): a truck half full or more goes and tips now rather than
+        // wait for it, and no truck waits where the digger has to pass
+        if (t.load >= t.fillAt() * 0.5 && t.haulNext && t.job && !(t.hauling && t.hauling()) && !(t.incoming > 0.01)) {
+          t.haulNext();
+          if (t.state === 'ready' && t.nextOrder) t.nextOrder();
+          return true;
+        }
+        const clr = this.passR(D, t);
+        if (!li || this.inPath(D, li.x, li.z) < clr) {
           t.atHelper = null; t.idle = 0;
-          if (Math.hypot(pre[0] - q.x, pre[1] - q.z) > 2.5 && !(t.steps[0] && t.steps[0].stage && Math.hypot(t.steps[0].x - pre[0], t.steps[0].z - pre[1]) < 2)) {
+          if (this.inPath(D, q.x, q.z) < clr && C.slots.length && !(t.steps[0] && t.steps[0].stage)) {
+            const S = C.slots[0], G = snapGoal(t, S.x, S.z, { r: 2.5, from: q }) || S;
             t.state = 'driving';
-            // facing on toward the dig, so the back-in is one swing past the spot and one reverse into it
-            t.steps = [{ k: 'drive', x: pre[0], z: pre[1], tol: 1, stage: true, face: Math.atan2(s.x - pre[0], s.z - pre[1]) }];
+            t.steps = [{ k: 'drive', x: G.x, z: G.z, tol: 1, stage: true }];
           }
           return true;
         }
+        t.atHelper = null; t.idle = 0;
+        if (Math.hypot(li.x - q.x, li.z - q.z) > 2.5 && !(t.steps[0] && t.steps[0].stage && Math.hypot(t.steps[0].x - li.x, t.steps[0].z - li.z) < 2)) {
+          t.state = 'driving';
+          t.steps = [{ k: 'drive', x: li.x, z: li.z, tol: 1, stage: true, face: li.h }];
+        }
+        return true;
       }
       return false;
     }
     if (r !== 'queue' || !C.slots.length) return false;
     t.idle = 0; t.atHelper = null;
-    let k = 0;
-    for (const o of C.trucks) if (o !== t && this.role(C, o) === 'queue' && C.trucks.indexOf(o) < C.trucks.indexOf(t)) k++;
-    const S = C.slots[Math.min(k, C.slots.length - 1)], q = t.root.position;
+    // its place: by when it came back to the line (row 91), each truck a little off the slot its own way (the same
+    // pattern each cycle, but no two trucks the same: drivers park where they park)
+    const k = Math.max(0, (C.line || []).indexOf(t));
+    const S0 = C.slots[Math.min(k, C.slots.length - 1)], q = t.root.position, j = jitterOf(t);
+    const S = { x: S0.x + j.x, z: S0.z + j.z };
     if (Math.hypot(S.x - q.x, S.z - q.z) > 1.8) {
+      // the place snapped to the nearest spot it can stand on, clear of every other machine (nav.js snapGoal); none near
+      // enough: it waits where it is for now
+      // (row 91, the haul loop: it waits facing the way loaded trucks drive out, the same way round as the loop)
+      const hS = this.exitH(C);
+      const G = snapGoal(t, S.x, S.z, { h: hS, r: 2.5, from: q });
+      if (G) { S.x = G.x; S.z = G.z; }
+      if (Math.hypot(S.x - q.x, S.z - q.z) <= 1.8) return true;
       t.state = 'driving';
       t.steps = [{ k: 'drive', x: S.x, z: S.z, tol: 0.9, queue: true }];
     }
     return true;
+  }
+  // row 91: the way loaded trucks drive out from beside the digger (as they did, else straight back from its bite)
+  exitH(C) {
+    if (C.exitF) return Math.atan2(C.exitF.x, C.exitF.z);
+    const d = C.dig, p = d.root.position, T = d.target;
+    if (T && Math.hypot(T.x - p.x, T.z - p.z) > 0.5) return Math.atan2(p.x - T.x, p.z - T.z);
+    return (d.heading || 0) + Math.PI;
+  }
+  // row 91: how far a point is from the digger's way to its next stand (its middle now to where it will stand to dig)
+  inPath(D, x, z) {
+    const p = D.root.position, T = D.target;
+    if (!T) return Math.hypot(x - p.x, z - p.z);
+    let dx = T.x - p.x, dz = T.z - p.z;
+    const dl = Math.hypot(dx, dz) || 1, st = (profileOf(D) && profileOf(D).work.stand) || 3.3;
+    const ex = dl > st ? T.x - dx / dl * st : p.x, ez = dl > st ? T.z - dz / dl * st : p.z;
+    dx = ex - p.x; dz = ez - p.z;
+    const L2 = dx * dx + dz * dz, u = L2 > 1e-6 ? clamp(((x - p.x) * dx + (z - p.z) * dz) / L2, 0, 1) : 0;
+    return Math.hypot(x - (p.x + dx * u), z - (p.z + dz * u));
+  }
+  // ... and how far off that way a truck keeps: the two machines' circles and a little room (their profiles, row 104)
+  passR(D, t) {
+    const r = (m) => (profileOf(m) && profileOf(m).size && profileOf(m).size.radius) || m.radius || 2;
+    return r(D) + r(t) * 0.6 + 0.4;
+  }
+  // where truck t waits while its digger moves on: the lead-in point short of its loading spot (helperSpot's pre),
+  // facing the spot (or null: no such spot). (Row 91 tried a point out past the spot, lined up for one straight reverse:
+  // in tight sites the drive out there and round cost more loads than the clean back-in saved; tools/loopcheck.mjs)
+  leadIn(C, t) {
+    if (typeof t.helperSpot !== 'function') return null;
+    const s = t.helperSpot(C.dig);
+    if (!s || !s.pre) return null;
+    return { x: s.pre[0], z: s.pre[1], h: Math.atan2(s.x - s.pre[0], s.z - s.pre[1]), pre: true };
+  }
+  // Row 91 (Eddie: "for load and sdump. it should be an infinate circuit that is made for the drivers"): each crew
+  // truck goes round the same loop. Loaded beside the digger, it drives out forward and down the road out (haulloop.js
+  // haulRoad, its own lane) to just short of the tip; there it backs up to the tip by itself (dumptruck.js plan) and
+  // tips; then the way back, in the other lane, to its place in line (or straight to the lead-in point when it is
+  // already called). null: nothing for the loop to do, the rest of holdTruck decides.
+  loopTick(C, t, r) {
+    let L = t._loop;
+    if (L && L.crew !== C) L = t._loop = null;
+    const q = t.root.position;
+    if (r === 'haul') {
+      if (L && L.stage === 'haul') {
+        if (t.steps && t.steps.length) return true;
+        // at the road's end: another truck still backing up to the tip, tipping or pulling away from it close by waits
+        // its turn here, engine on (a short while at most)
+        const D = L.D, other = D && C.trucks.some((o) => o !== t && o._loop && o._loop.crew === C && o._loop.stage === 'tip'
+          && Math.hypot(o.root.position.x - D.x, o.root.position.z - D.z) < 9);
+        if (other && (L.waitT = (L.waitT || 0) + 1) <= 12) { t.idle = 0; return true; }
+        // then the truck's own back-up to the tip (a load that settled a little under full still goes)
+        L.stage = 'tip'; t.atHelper = null;
+        if (t.load >= t.fillAt() || !t.haulNext || !t.job) return null;
+        t.haulNext();
+        if (t.state === 'ready' && t.nextOrder) t.nextOrder();
+        return true;
+      }
+      if (L && L.stage === 'tip') return null;
+      if (L || (t.hauling && t.hauling()) || t.incoming > 0.01 || !(t.atHelper === C.dig || this.inReach(C.dig, t)) || !t.dumpZone || !t.dumpZone.length) return null;
+      const D = t.dumpZone[t.dumpNext % t.dumpZone.length];
+      const R = haulRoad(t, { x: q.x, z: q.z, h: t.heading || 0 }, D);
+      if (!R || !R.pts.length) {
+        // the tip right there: it backs straight up to it (a load just under its mark goes as well)
+        if (t.load >= t.fillAt() || !t.haulNext || !t.job) return null;
+        t.atHelper = C.dig; t.haulNext();
+        if (t.state === 'ready' && t.nextOrder) t.nextOrder();
+        return true;
+      }
+      // (which way the loaded trucks face, so the line waits on the other side, out of the road's way: placeQueue)
+      const fx = Math.sin(t.heading || 0), fz = Math.cos(t.heading || 0);
+      C.exitF = C.exitF ? { x: C.exitF.x * 0.7 + fx * 0.3, z: C.exitF.z * 0.7 + fz * 0.3 } : { x: fx, z: fz };
+      t._loop = { stage: 'haul', n: R.n, crew: C, D: { x: D.x, z: D.z } };
+      t.atHelper = null; t.helpTries = 0; t.idle = 0;
+      t.state = 'driving';
+      t.steps = R.pts.map((p) => ({ k: 'drive', x: p.x, z: p.z, tol: 1.2, loop: 'haul' }));
+      this.stats.loops = (this.stats.loops || 0) + 1;
+      return true;
+    }
+    if (!L) return null;
+    if (L.stage === 'tip') {
+      if (t.load > t.capacity * 0.1 || t.tilt > 0.02 || (t.hauling && t.hauling())) return null;
+      let to = null;
+      if (r === 'load' && typeof t.helperSpot === 'function') { const s = t.helperSpot(C.dig); if (s) to = s.pre ? { x: s.pre[0], z: s.pre[1] } : s; }
+      else if (C.slots.length) { const k = Math.max(0, (C.line || []).indexOf(t)); to = C.slots[Math.min(k, C.slots.length - 1)]; }
+      const pts = to ? backRoad(t, q, to, L.n) : [];
+      if (!pts.length) { t._loop = null; return null; }
+      L.stage = 'back';
+      t.state = 'driving'; t.idle = 0; t.atHelper = null;
+      t.steps = pts.map((p) => ({ k: 'drive', x: p.x, z: p.z, tol: 1.2, loop: 'back' }));
+      return true;
+    }
+    if (L.stage === 'back' && !(t.steps && t.steps.length)) t._loop = null;
+    return null;
   }
   // excavator.js asks before each scoop of a painted area: hold it? (never for a child's tap)
   holdDigger(d) {
@@ -620,28 +822,40 @@ export class Foreman {
     return t.bedNear ? t.bedNear(d) : false;
   }
   // where a truck stands to be loaded on this side of the digger (the same place dumptruck helperSpot drives to)
-  loadSpot(d, side) {
+  loadSpot(d, side, t = null) {
     const e = d.root.position, back = d.kind === 'backhoe', tgt = d.target;
     let dx, dz;
     if (tgt) { dx = tgt.x - e.x; dz = tgt.z - e.z; } else { dx = Math.sin(d.heading || 0) * (back ? -1 : 1); dz = Math.cos(d.heading || 0) * (back ? -1 : 1); }
     const dl = Math.hypot(dx, dz) || 1; dx /= dl; dz /= dl;
-    const st = back ? 4.2 : 3.2;
+    // (row 91: from the machines' own profiles, row 104: where the excavator stands off its bite, and how far beside its
+    // swing a truck stands to be loaded, the same numbers the truck's helperSpot uses)
+    const st = back ? 4.2 : (profileOf(d) && profileOf(d).work.stand) || 3.3;
     const e2 = tgt && dl > st + 2 ? { x: tgt.x - dx * st, z: tgt.z - dz * st } : e;
     const E = back ? { x: e2.x + dx * 1.62, z: e2.z + dz * 1.62 } : e2;
-    const lat = back ? 3.0 : 3.2;
+    const lat = back ? 3.0 : loadLat(d, t);
     return { x: E.x + side.x * lat, z: E.z + side.z * lat, h: Math.atan2(dx, dz) };
   }
   // is the loading spot on this side open for truck t: on the sand, and nothing that stays put (the crane, a rock or a
   // tree, a machine standing about, the digger itself) where its body would stand, whichever way it comes in
   spotOpen(d, t, side) {
-    const q = this.loadSpot(d, side), s = this.sand;
-    if (!s.inside(q.x, q.z, 1.5)) return false;
+    const q = this.loadSpot(d, side, t), s = this.sand;
+    if (!s.inside(q.x, q.z, 1.5) || !this.groundOk(t, q.x, q.z)) return false;
     for (const h of [q.h, q.h + Math.PI]) {
       if (overlapAt(t, q.x, q.z, h, 0.25) <= 0.05) return true;
       const o = hit.who;
       if (o && !o.prop && o.kind === 'dumptruck' && o !== t && o.v && Math.abs(o.v) > 1e-4) return true;   // a truck only passing
     }
     return false;
+  }
+  // row 91: ground machine m can stand on at (x, z): on the playable ground, no tree or rock there, and no steeper than
+  // it climbs (ground.js moverOf, Lane V's limits). A goal anywhere else is a spot it can never get to.
+  groundOk(m, x, z) {
+    const s = this.sand, G = s.ground;
+    if (!s.inside(x, z, 1)) return false;
+    if (!G || !G.at) return true;
+    const g = G.at(x, z, this._gq || (this._gq = {}));
+    if (g.on === false || g.obstacle) return false;
+    return !(g.slope > moverOf(m).maxSlope);
   }
   busy(m) { return !!m && !m.parked && (!!m.target || (m.orders && m.orders.length > 0) || (m.steps && m.steps.length > 0)); }
 
