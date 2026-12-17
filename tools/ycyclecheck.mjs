@@ -9,7 +9,7 @@
 // leg of at least a metre), no leg turns the machine round more than 160 degrees, the machine turns less than 5.6 rad a
 // load (loader, now 3.3 to 5.1) or 5.4 (skid steer, before 10.5), and a skid steer turns 25 degrees or more a back-out
 // (the Y) and spins on the spot less than 120 degrees a load (before: 550; the 45 degree scene has its own limits). Prints one line a check; exit 1 if any
-// fails or the game fails to boot. About 20 s.
+// fails or the game fails to boot. Each scene works its own flat patch of plain sand (the same every seed). About 20 s.
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
@@ -45,7 +45,10 @@ if (process.env.YSCENE === undefined) {
     const S = SCENES[i];
     if (r.error) { check(false, `${S.name}: ran (${r.error.replace(/\s+/g, ' ').slice(-300)})`); return; }
     const n = Math.max(1, r.dumps);
-    check(r.dumps >= 2 && r.into > (S.kind === 'loader' ? 60 : 25), `${S.name}: loads the truck (${r.dumps} bucketfuls, ${Math.round(r.into)} into its bed)`);
+    // the bar as it was (a loader's load into the truck over 60, a skid steer's over 25), counted on bucketfuls tipped
+    // in full only (a last one still pouring at the end counts nothing), so it is no easier than before
+    const bar = S.kind === 'loader' ? 60 : 25;
+    check(r.dumps >= 2 && r.fullInto > bar, `${S.name}: loads the truck (${r.dumps} bucketfuls, ${r.full} tipped in full: ${Math.round(r.fullInto)} into its bed, over ${bar})`);
     check(r.backs >= 2 * r.dumps - 1, `${S.name}: backs out of the pile and off the truck each load (${r.backs} back-outs for ${r.dumps} loads)`);
     const leg = S.legMost || 160;
     check(r.worstLeg < leg, `${S.name}: no loop, every leg turns under ${leg} degrees (worst ${r.worstLeg})`);
@@ -98,6 +101,21 @@ export class WebGLRenderer { constructor() { this.shadowMap = {}; this.pr = 1; }
     toy.x = -29 + (k % 6) * 0.9; toy.z = 29 - Math.floor(k / 6) * 0.9; toy.y = X.sand.heightAt(toy.x, toy.z); k++;
     X.extras.placeToy(toy);
   }
+  // the scene's own ground: flat, plain sand, the same moisture every seed, so where the world puts its soil, clay and
+  // gravel patches (row 109 brings them toward the middle) and its dunes cannot change what a bucketful holds
+  {
+    const Sd = X.sand, n = Sd.n, hs = [];
+    const cells = [];
+    for (let z = -15; z <= 9; z += Sd.dx / 2) for (let x = -15; x <= 7; x += Sd.dx / 2) { const k = Sd.cellAt(x, z); if (k >= 0) cells.push(k); }
+    const ks = [...new Set(cells)];
+    for (const k of ks) hs.push(Sd.h[k]);
+    hs.sort((a, b) => a - b);
+    const level = hs[hs.length >> 1];
+    for (const k of ks) {
+      Sd.h[k] = level; Sd.mat[k] = 0; Sd.under[k] = 0; Sd.top[k] = 0; Sd.fresh[k] = 0; Sd.m[k] = 0.1; Sd.w[k] = 0; Sd.sed[k] = 0; Sd.pack[k] = 128;
+    }
+    if (Sd.markDirtyCells) Sd.markDirtyCells(0, 0, n - 1, n - 1);
+  }
   m.root.position.set(0, 0, -6); m.heading = 0; m.placeOnGround(1);
   const p = m.root.position;
   // a strip painted straight ahead (the way the stroke goes), the truck beside and a little behind the loader
@@ -114,7 +132,7 @@ export class WebGLRenderer { constructor() { this.shadowMap = {}; this.pr = 1; }
   const wrapA = (a) => { while (a > Math.PI) a -= 2 * Math.PI; while (a < -Math.PI) a += 2 * Math.PI; return a; };
   // legs: runs of one gear; a leg's turn is the heading change summed (signed) over it, its spin the turning done while
   // hardly moving (on the spot)
-  let gear = 0, leg = { len: 0, turn: 0 }, worstLeg = 0, backs = 0, turn = 0, spin = 0, dumps = 0, was = false, nan = false;
+  let gear = 0, leg = { len: 0, turn: 0 }, worstLeg = 0, backs = 0, turn = 0, spin = 0, dumps = 0, was = false, nan = false, full = 0, fullInto = 0;
   let lx = p.x, lz = p.z, lh = m.heading;
   let backTurn = 0;
   const endLeg = () => { worstLeg = Math.max(worstLeg, Math.abs(leg.turn)); if (gear < 0 && leg.len >= 1.0) { backs++; backTurn += Math.abs(leg.turn); } leg = { len: 0, turn: 0 }; };
@@ -130,9 +148,10 @@ export class WebGLRenderer { constructor() { this.shadowMap = {}; this.pr = 1; }
     if (process.env.TRACE && Math.round(t / 1000 * 60) % 30 === 0) console.log('t', (t / 1000).toFixed(1), p.x.toFixed(1), p.z.toFixed(1), Math.round(m.heading * 57.3), (m.steps || []).slice(0, 3).map((q) => q.k + (q.rev ? 'R' : '') + (q.face !== undefined ? 'F' : '') + (q.x != null ? '(' + q.x.toFixed(1) + ',' + q.z.toFixed(1) + ')' : '')).join(' '), 'load', Math.round(m.load), 'T', T.root.position.x.toFixed(1), T.root.position.z.toFixed(1), Math.round(T.heading * 57.3), T.state);
     const dk = !!m.dockWith && m.load < m.capacity * 0.5;
     if (dk && !was) dumps++;
+    if (!dk && was) { full++; fullInto = into; }   // a bucketful all tipped (the last one may still be pouring at the end)
     was = dk;
   });
   endLeg();
-  console.log('YRESULT ' + JSON.stringify({ dumps, into, backs, worstLeg: Math.round(worstLeg * 57.3), backTurn: Math.round(backTurn * 57.3 / Math.max(1, backs)), turn: +turn.toFixed(2), spin: Math.round(spin * 57.3), nan, truck: [+T.root.position.x.toFixed(1), +T.root.position.z.toFixed(1)] }));
+  console.log('YRESULT ' + JSON.stringify({ dumps, into, full, fullInto, backs, worstLeg: Math.round(worstLeg * 57.3), backTurn: Math.round(backTurn * 57.3 / Math.max(1, backs)), turn: +turn.toFixed(2), spin: Math.round(spin * 57.3), nan, truck: [+T.root.position.x.toFixed(1), +T.root.position.z.toFixed(1)] }));
 } finally { fs.rmSync(RUN, { recursive: true, force: true }); }
 process.exit(0);

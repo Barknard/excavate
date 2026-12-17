@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import * as FD from '../fleetdetail.js';
 import { Machine } from './machine.js';
 import { laneStep, sweepLanes } from '../lanework.js';
+import { KIND } from '../materials.js';
 import { BK, CB, CH, DK, LR, ST, TAU, Y, YD, axle, box, clamp, cyl, lamp, lampMarker, tailLamps, marker, mats, pin, rails, rbox, stack, torus, wrapAngle, HEFT } from './kit.js';
 
 // ======================================================================================================================
@@ -17,9 +18,22 @@ const ROLLER = {
   dust: [[0.72, -1.3], [-0.72, -1.3]],
   hits: [[0, 1.0, -0.8], [0, 1.6, -0.3], [0, 0.6, 0.95]],
 };
+// Row 103: the drum vibrates while it rolls a strip, as a vibratory roller's does (and stops when it stands, so it never
+// shakes a hole in one spot). amp: how far the drum shivers (m); reach: how far beside and ahead of the drum the shaking
+// carries (m); every: how often it looks round for loose ground (s); tan: a slope of loose ground that steep (about 30
+// degrees, where dry sand rests at 38) gives way and slides down; size: how big a slide (m); hop: loose grains dancing
+// at the drum's ends (one every this many s)
+const VIB = { amp: 0.012, reach: [1.15, 2.0], every: 0.3, tan: 0.58, size: 0.2, hop: 0.08 };
+// the kinds of ground a shaking drum makes slide (loose grains; clay, mud, rock, turf, snow and road hold)
+const VIB_LOOSE = new Set([KIND.sand, KIND.soil, KIND.gravel]);
+// (the shiver and the dancing grains are only for show: they draw on their own dice, so shaking never changes what else
+// happens in the game; where to look for a slide uses them too, so a slide lands the same way each run)
+let dice = 2654435769;
+const ownDice = () => { dice ^= dice << 13; dice ^= dice >>> 17; dice ^= dice << 5; return (dice >>> 0) / 4294967296; };
+
 export class RoadRoller extends Machine {
   static SPEC = ROLLER;
-  constructor(o) { super(o, ROLLER); this.rollAcc = 0; }
+  constructor(o) { super(o, ROLLER); this.rollAcc = 0; this.vib = 0; this.vibOn = 0; this.vibT = 0; this.hopT = 0; }
 
   static buildTemplate() {
     const root = new THREE.Group();
@@ -127,6 +141,7 @@ export class RoadRoller extends Machine {
   rollTool(dt, v) {
     const av = Math.abs(v);
     if (av <= 1e-4) return 0.5;
+    if (av > 0.004) { this.vibOn = 0.25; this.shakeNear(dt); }   // row 103: rolling, the drum vibrates
     const h = this.heading, fx = Math.sin(h), fz = Math.cos(h);
     const C = this.local(0, 0.95);
     // rolling back over the strip it just rolled: where the band under the drum is already flat there is nothing to
@@ -140,6 +155,31 @@ export class RoadRoller extends Machine {
     }
     this.work = 0.6;
     return 0.65;
+  }
+
+  // Row 103: the vibrating drum shakes the ground round it. Every VIB.every s it feels one spot beside or ahead of the
+  // drum (VIB.reach); loose ground standing steeper there than shaken grains can hold (VIB.tan) slides down a little
+  // (sim.js slump), so a heap or a bank next to the strip slumps as the roller goes by
+  shakeNear(dt) {
+    if ((this.vibT -= dt) > 0 || !this.sand) return;
+    this.vibT = VIB.every;
+    const S = this.sand, h = this.heading, fx = Math.sin(h), fz = Math.cos(h);
+    const C = this.local(0, 0.95), r = VIB.reach[0] + (VIB.reach[1] - VIB.reach[0]) * ownDice();
+    // a spot round the drum: either side of it or ahead of it, wherever the drum is going
+    const a = (ownDice() - 0.5) * Math.PI * 1.6 + (ownDice() < 0.5 ? Math.PI / 2 : -Math.PI / 2);
+    const lx = Math.sin(a) * r, lz = Math.abs(Math.cos(a)) * r * (this.v < 0 ? -0.6 : 0.6);
+    const x = C.x + fz * lx + fx * lz, z = C.z - fx * lx + fz * lz, e = 0.15;
+    if (!S.inside(x, z, 0.6) || !VIB_LOOSE.has(S.materialAt(x, z))) return;
+    const st = S.groundFeel(x, z, this._vf || (this._vf = {})).state;
+    if (st !== 'dry' && st !== 'damp') return;
+    const gx = (S.heightAt(x + e, z) - S.heightAt(x - e, z)) / (2 * e), gz = (S.heightAt(x, z + e) - S.heightAt(x, z - e)) / (2 * e);
+    const g = Math.hypot(gx, gz);
+    if (g < VIB.tan) return;
+    const [ci, cj] = S.toCell(x, z);
+    const R = Math.random;
+    Math.random = ownDice;
+    try { S.slump(Math.round(ci), Math.round(cj), -gx / g, -gz / g, VIB.size); } finally { Math.random = R; }
+    this.slumps = (this.slumps || 0) + 1;
   }
 
   // is the ground under the drum's band (0.95 either side of its middle, x, z) within 4 mm of level?
@@ -160,6 +200,24 @@ export class RoadRoller extends Machine {
     this.front.rotation.y = this.steerVis;
     this.drum.rotation.x = this.travel / 0.55;
     this.wR.rotation.x = this.travel / 0.5;
+    // row 103: the drum shivers on its mounts while it vibrates, winding up and down over about a quarter second,
+    // and loose grains dance at its ends
+    this.vibOn -= dt;
+    const want = this.vibOn > 0 && this.state === 'working' ? 1 : 0;
+    this.vib += (want - this.vib) * Math.min(1, dt * 5);
+    if (this.vib < 0.01) { if (this.vib > 0) { this.vib = 0; this.drum.position.set(0, 0.55, 0.8); } return; }
+    const A = VIB.amp * this.vib;
+    this.drum.position.set((ownDice() - 0.5) * A * 0.5, 0.55 + (ownDice() - 0.5) * A * 2, 0.8 + (ownDice() - 0.5) * A);
+    if ((this.hopT -= dt) <= 0 && this.particles && this.sand) {
+      this.hopT = VIB.hop / this.vib;
+      const sx = ownDice() < 0.5 ? -1 : 1, P = this.local(sx * (1.0 + ownDice() * 0.3), 0.95 + (ownDice() - 0.5) * 0.9);
+      if (this.sand.inside(P.x, P.z) && VIB_LOOSE.has(this.sand.materialAt(P.x, P.z))) {
+        const pt = this.particles, c = pt.fineColour(P, -1, false), y = this.ground(P.x, P.z) + 0.02;
+        const R = Math.random;
+        Math.random = ownDice;
+        try { pt.spawn(1, P.x, y, P.z, (ownDice() - 0.5) * 0.4, 0.6 + ownDice() * 0.6, (ownDice() - 0.5) * 0.4, 0.06 + ownDice() * 0.04, 0.5, c, 0, 1, 0); } finally { Math.random = R; }
+      }
+    }
   }
 }
 
