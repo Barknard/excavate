@@ -9,6 +9,7 @@ import { Region, strokeOf, alongStroke } from '../region.js';
 import { DIGGERS, recruit, letGo, freshPart } from '../team.js';
 import { strainStep } from './strain.js';
 import { easeTargets, plantedHeight, plantStep } from './plant.js';
+import { shiftPose } from './shift.js';
 import { HEFT, MAX_TAPS, NAP_AFTER, SLEEP_AFTER, ZERO_END, _fg, clamp, clipLine, gatherContacts, gridInside, polyInfo, template, wrapAngle } from './kit.js';
 // row 67: the body's own grid for its underside (ride.js setUnder), one per kind. Made here and not through hullsOf, which
 // would fix the machine's hull before its model is finished (a log truck's crane then clashed with its own deck)
@@ -1233,44 +1234,55 @@ export class Machine {
   // weight sits tilts it: a full dump bed squats the tail, a full bucket raised high dips the loader's nose, the backhoe
   // leans toward its swung-out hoe (its legs take most of that).
   heftPose(dt) {
-    const H = this.heft;
-    let fr = this.capacity > 0 ? clamp(this.load / this.capacity, 0, 1) : 0, py = 0, pp = 0, pr = 0;
-    switch (this.kind) {
+    const H = this.heft, S = this.heftSpec.shift;
+    let fr = this.capacity > 0 ? clamp(this.load / this.capacity, 0, 1) : 0, l = S ? S.at || 0 : 0, sd = 0;
+    if (S) switch (this.kind) {
       case 'dumptruck': case 'mixer': {
         // the bed or drum sits over the rear wheels; tipping the bed slides the load further back
         // (row 86: a full dump bed sinks it 10 cm on its springs, the tail more than the nose; the wheels stay on the
         // ground, feelGround, so the body is seen to come down over them)
-        const t = this.kind === 'dumptruck' ? clamp(this.tilt || 0, 0, 1) : 0, sq = this.kind === 'dumptruck' ? 0.1 : 0.05;
-        py = -sq * fr; pp = -(0.03 + 0.025 * t) * fr;
+        if (this.kind === 'dumptruck') l *= 1 + (S.back || 0) * clamp(this.tilt || 0, 0, 1);
         break;
       }
       case 'watertruck': {
         // the tank empties as it sprays and fills back up while it waits
         H.fill = clamp(H.fill + (this.state === 'working' ? -dt / 45 : this.state === 'ready' ? dt / 20 : 0), 0.2, 1);
-        fr = H.fill; py = -0.04 * fr; pp = -0.018 * fr;
+        fr = H.fill;
         break;
       }
       case 'flatbed': case 'logtruck': {
         // rocks and logs on the deck (or the log truck's bunk) weigh the tail down a little
-        fr = clamp(this.cargoW || 0, 0, 1); py = -0.04 * fr; pp = -0.022 * fr;
+        fr = clamp(this.cargoW || 0, 0, 1);
         break;
       }
       case 'loader': case 'skidsteer': {
+        // the bucket out front, carried further ahead as it rises
         const L = this.spec.L, up = clamp(((this.armA ?? L.C[0]) - L.G[0]) / (L.H[0] - L.G[0]), 0, 1.2);
-        const s = this.kind === 'loader' ? 1 : 0.8;
-        pp = s * (0.008 + 0.04 * fr) * (0.35 + 0.65 * up); py = -0.02 * fr * s;
+        l += S.raise * up;
         break;
       }
       case 'backhoe': {
+        // the hoe swung out behind (its legs, once down, take most of it)
         const p = this.pose;
-        if (!p) break;
-        const a = Math.PI + p.swing, k = (0.006 + 0.03 * fr) * clamp(p.r / 2.4, 0.3, 1.3) * (1 - 0.8 * (this.stab || 0));
-        pp = k * Math.cos(a); pr = -k * Math.sin(a);
+        if (!p) { l = 0; break; }
+        const a = Math.PI + p.swing, R = clamp(p.r / S.reach, 0.3, 1.3) * (1 - S.legs * (this.stab || 0));
+        l = R * Math.cos(a); sd = R * Math.sin(a);
+        break;
+      }
+      case 'rockbreaker': {
+        // the heavy hammer, swung round and reached out past where it rests (tucked in, the counterweight balances it)
+        const p = this.pose, R = p ? clamp((p.r - this.rest().r) / S.reach, 0, 1.2) : 0;
+        l = R * Math.cos(p ? p.swing : 0); sd = R * Math.sin(p ? p.swing : 0);
+        break;
+      }
+      case 'bulldozer': {
+        // the heap rolling in front of the blade, as high as it stands against it
+        fr = clamp((this.berm || 0) / (this.bermFull || 1), 0, 1);
         break;
       }
     }
+    shiftPose(H, S, fr, l, sd);
     H.carry((this.heftSpec.load || 0) * fr);
-    H.py = py; H.pp = pp; H.pr = pr;
   }
 
   puff(n, size) { this.particles.exhaust(this.exhaustTip.getWorldPosition(_w), n, size); }

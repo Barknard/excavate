@@ -29,7 +29,7 @@ const DOZER = {
 };
 export class Bulldozer extends Machine {
   static SPEC = DOZER;
-  constructor(o) { super(o, DOZER); this.bladeT = 1; this.berm = 0; this.trackOffset = [0, 0]; }
+  constructor(o) { super(o, DOZER); this.bladeT = 1; this.berm = 0; this.bermFull = DZ_HMAX; this.trackOffset = [0, 0]; }
 
   static buildTemplate() {
     const root = new THREE.Group();
