@@ -14,6 +14,8 @@
 import { clamp } from './kit.js';
 
 export const STRAIN_BASE = { from: 0.45, full: 0.5, puff: [4, 0.28] };
+let dice = 2463534242;
+const ownDice = () => { dice ^= dice << 13; dice ^= dice >>> 17; dice ^= dice << 5; return (dice >>> 0) / 4294967296; };
 const RISE = 0.12, FALL = 0.05, CHUFF = 0.6, REARM = 0.3, GAP = 1.6;   // as audio.js machineVoice.setLoad, so they agree
 
 // how hard machine m works this frame, 0..1, from the step's engine load (Machine.update) and what it carries
@@ -52,7 +54,11 @@ export function strainPuff(m, v, heard, dt) {
   if (!heard && !seen) return false;
   st.armed = false; st.t = st.c + GAP;
   const S = (m.spec && m.spec.strain && m.spec.strain.puff) || STRAIN_BASE.puff;
-  m.puff(S[0], S[1]);
+  // (a puff is only for show: it draws its smoke on its own dice, so puffing never changes what else happens in the
+  // game; with the shared dice a puff moved the skid steer's later turns, tools/ycyclecheck.mjs)
+  const R = Math.random;
+  Math.random = ownDice;
+  try { m.puff(S[0], S[1]); } finally { Math.random = R; }
   m.puffs = (m.puffs || 0) + 1;
   return true;
 }
