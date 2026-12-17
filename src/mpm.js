@@ -27,7 +27,7 @@
 
 import * as THREE from 'three';
 import { toonGradient } from './toon.js';
-import { GROUND, frictionTan } from './sim.js';
+import { GROUND, frictionTan, cohesionAt } from './sim.js';
 
 export const MPM = typeof location !== 'undefined' && /[?&]grains=mpm\b/.test(location.search || '');
 
@@ -42,6 +42,11 @@ const GRAV = 10.5;
 const RHO = 1;                         // density (mass = RHO * PVOL)
 const E = 150, NU = 0.3;              // stiffness (per unit density): the speed of sound sqrt(E) x the substep stays near a quarter of DX; a 1 m heap squeezes about 7%
 const MU = E / (2 * (1 + NU)), LA = E * NU / ((1 + NU) * (1 - 2 * NU));
+// row 67: cohesion. Damp sand and clay hold together a little when pulled: a point may stretch (Hencky trace) up to
+// cs before it falls loose, and the yield cone's tip moves out by as much. A cut wall of height hc (sim.js cohesion
+// height) stands on a tension of about rho g hc / 4, so cs = COH x hc with COH = g / (4 K), K the bulk stiffness;
+// clods in flight are loose ground, so they keep CLOD of the undisturbed cohesion
+const KB = LA + 2 * MU / 3, CLOD = 0.5, COH = GRAV / (4 * KB) * CLOD;
 const SUB = 4;                         // substeps a frame (at 60 fps)
 const MELT = 0.35, STILL_V = 0.35;     // a point slower than STILL_V for MELT seconds goes back into the ground
 const MAXAGE = 6;                      // the longest a point stays a point
@@ -68,7 +73,7 @@ export class Mpm {
     this.x = new Float32Array(N * 3); this.x0 = new Float32Array(N * 3); this.v = new Float32Array(N * 3);
     this.C = new Float32Array(N * 9); this.F = new Float32Array(N * 9); this.T = new Float32Array(N * 6);
     this.vol = new Float32Array(N); this.moist = new Float32Array(N); this.mat = new Int8Array(N);
-    this.still = new Float32Array(N); this.age = new Float32Array(N); this.al = new Float32Array(N);
+    this.still = new Float32Array(N); this.age = new Float32Array(N); this.al = new Float32Array(N); this.cs = new Float32Array(N);
     this.rc = new Int16Array(N).fill(-1); this.recv = [];
     this.tint = new Float32Array(N); this.rot = new Float32Array(N * 4);
     // the grids (see clusters): tiles, clusters, a pool of nodes for all the clusters' dense grids, and their ground
@@ -121,7 +126,7 @@ export class Mpm {
     const k = Math.max(1, Math.round(vol / PV));
     const m = mat >= 0 ? mat : s.inside(x, z) ? s.materialAt(x, z) : 0;
     // (row 98: each kind's own friction, damp and soaked, from materials.js phi, as the height field uses)
-    const al = alphaOf(GROUND[m] ? frictionTan(m, moist) : 0.75);
+    const al = alphaOf(GROUND[m] ? frictionTan(m, moist) : 0.75), cs = GROUND[m] ? COH * cohesionAt(m, moist) : 0;
     let ri = -1;
     if (to) { ri = this.recv.indexOf(to); if (ri < 0) { ri = this.recv.length; this.recv.push(to); } }
     for (let q = 0; q < k; q++) {
@@ -135,7 +140,7 @@ export class Mpm {
       this.v[i3] = vx + (Math.random() - 0.5) * jit; this.v[i3 + 1] = vy + (Math.random() - 0.5) * jit; this.v[i3 + 2] = vz + (Math.random() - 0.5) * jit;
       this.C.fill(0, i9, i9 + 9); this.F.fill(0, i9, i9 + 9); this.F[i9] = this.F[i9 + 4] = this.F[i9 + 8] = 1;
       this.T.fill(0, i * 6, i * 6 + 6);
-      this.vol[i] = a; this.moist[i] = moist; this.mat[i] = m; this.al[i] = al;
+      this.vol[i] = a; this.moist[i] = moist; this.mat[i] = m; this.al[i] = al; this.cs[i] = cs;
       this.still[i] = 0; this.age[i] = 0; this.rc[i] = ri; this.tint[i] = Math.random(); this.dn[i] = 0;
       const u = Math.random() * 6.283, w = Math.random() * 2 - 1, r = Math.sqrt(1 - w * w), h = Math.random() * 3.14;
       this.rot[i * 4] = r * Math.cos(u) * Math.sin(h); this.rot[i * 4 + 1] = w * Math.sin(h); this.rot[i * 4 + 2] = r * Math.sin(u) * Math.sin(h); this.rot[i * 4 + 3] = Math.cos(h);
@@ -277,7 +282,7 @@ export class Mpm {
     this.x.copyWithin(i3, l3, l3 + 3); this.v.copyWithin(i3, l3, l3 + 3);
     this.C.copyWithin(i9, l9, l9 + 9); this.F.copyWithin(i9, l9, l9 + 9); this.T.copyWithin(i * 6, l * 6, l * 6 + 6);
     this.rot.copyWithin(i * 4, l * 4, l * 4 + 4);
-    this.vol[i] = this.vol[l]; this.moist[i] = this.moist[l]; this.mat[i] = this.mat[l]; this.al[i] = this.al[l];
+    this.vol[i] = this.vol[l]; this.moist[i] = this.moist[l]; this.mat[i] = this.mat[l]; this.al[i] = this.al[l]; this.cs[i] = this.cs[l];
     this.still[i] = this.still[l]; this.age[i] = this.age[l]; this.rc[i] = this.rc[l]; this.tint[i] = this.tint[l]; this.dn[i] = this.dn[l];
   }
 
@@ -542,10 +547,12 @@ export class Mpm {
     const n00 = c00 * f00 + c01 * f10 + c02 * f20, n01 = c00 * f01 + c01 * f11 + c02 * f21, n02 = c00 * f02 + c01 * f12 + c02 * f22;
     const n10 = c10 * f00 + c11 * f10 + c12 * f20, n11 = c10 * f01 + c11 * f11 + c12 * f21, n12 = c10 * f02 + c11 * f12 + c12 * f22;
     const n20 = c20 * f00 + c21 * f10 + c22 * f20, n21 = c20 * f01 + c21 * f11 + c22 * f21, n22 = c20 * f02 + c21 * f12 + c22 * f22;
-    // pulled apart (det F >= 1, so the Hencky trace is >= 0): sand has no glue, so no stress and no stretch is kept.
-    // F = I stands in for F's rotation: the material is isotropic, so the next stress doesn't depend on it.
+    // pulled apart past what its cohesion holds (det F >= e^cs, so the Hencky trace is >= cs): dry sand has no glue
+    // (cs 0), so no stress and no stretch is kept. F = I stands in for F's rotation: the material is isotropic, so the
+    // next stress doesn't depend on it.
     const det = n00 * (n11 * n22 - n12 * n21) - n01 * (n10 * n22 - n12 * n20) + n02 * (n10 * n21 - n11 * n20);
-    if (det >= 1) {
+    const cs = this.cs[p];
+    if (det >= (cs > 0 ? Math.exp(cs) : 1)) {
       F[p9] = 1; F[p9 + 1] = 0; F[p9 + 2] = 0; F[p9 + 3] = 0; F[p9 + 4] = 1; F[p9 + 5] = 0; F[p9 + 6] = 0; F[p9 + 7] = 0; F[p9 + 8] = 1;
       const p6 = p * 6; T[p6] = T[p6 + 1] = T[p6 + 2] = T[p6 + 3] = T[p6 + 4] = T[p6 + 5] = 0;
       return;
@@ -580,10 +587,10 @@ export class Mpm {
     const s0 = Math.sqrt(Math.max(a00, 1e-8)), s1 = Math.sqrt(Math.max(a11, 1e-8)), s2 = Math.sqrt(Math.max(a22, 1e-8));
     let e0 = Math.log(s0), e1 = Math.log(s1), e2 = Math.log(s2);
     const tr = e0 + e1 + e2;
-    if (tr >= 0) { e0 = e1 = e2 = 0; }   // pulled apart: sand has no glue, it falls loose
+    if (tr >= cs) { e0 = e1 = e2 = cs / 3; }   // pulled apart: it holds no more than its cohesion, then falls loose
     else {
       const m = tr / 3, d0 = e0 - m, d1 = e1 - m, d2 = e2 - m, dn = Math.sqrt(d0 * d0 + d1 * d1 + d2 * d2);
-      const dg = dn + (3 * LA + 2 * MU) / (2 * MU) * tr * this.al[p];
+      const dg = dn + (3 * LA + 2 * MU) / (2 * MU) * (tr - cs) * this.al[p];
       if (dg > 0 && dn > 1e-9) { const k = dg / dn; e0 -= k * d0; e1 -= k * d1; e2 -= k * d2; }
     }
     // F' = F V diag(exp(e)/s) V^T; U = F V diag(1/s); tau = U diag(2 mu e + la tr e) U^T
