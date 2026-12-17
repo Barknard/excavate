@@ -27,8 +27,22 @@ const DUMP = {
   ...TRUCK_COMMON, kind: 'dumptruck', label: 'Red Dump Truck', action: 'haul', speed: 2.1, capacity: 140, helps: true,
   voice: { pitch: 0.72, gain: 0.5, kind: 'big' },
   bed: [0, 1.62, -0.75], PIV: [0, 0.95, -2.05], TIP: 0.87,   // (TIP: the bed tips to 50 degrees, as far as a real rear dump goes; was 54, Eddie Dec 17)
+  // row 91 (Eddie Dec 17 02:11Z, the tilt looked too dramatic): the bed rises over RAISE_T s and comes down over LOWER_T s
+  // (were 2.4 and 2.0) at a steady hydraulic pace, easing in and out over the first and last TIP_RAMP of the move
+  // (tipEase), so it is never faster than 1.33 times its average (the old ease peaked at 1.5 times a shorter move's)
+  RAISE_T: 3.6, LOWER_T: 3.0, TIP_RAMP: 0.25,
   bedColor: RD, look: 'dumptruck', tray: 'dumptruck-red',
 };
+// how far through a bed move (0 to 1) at k of its time: a steady pace with a gentle start and stop over ramp of it each
+// end, the way a hydraulic ram moves (most at full speed, 1 / (1 - ramp) times the average)
+function tipEase(k, ramp) {
+  if (k <= 0) return 0;
+  if (k >= 1) return 1;
+  const v = 1 / (1 - ramp);
+  if (k < ramp) return 0.5 * v * k * k / ramp;
+  if (k > 1 - ramp) return 1 - 0.5 * v * (1 - k) * (1 - k) / ramp;
+  return 0.5 * v * ramp + v * (k - ramp);
+}
 export class DumpTruck extends TruckBase {
   static SPEC = DUMP;
   // each painted truck below passes its own spec (new.target: the class being made)
@@ -327,9 +341,9 @@ export class DumpTruck extends TruckBase {
     return [
       ...(o.pullOut ? [this.pullOut(2.4)] : []),
       ...this.approachRear(o, 2.75),
-      { k: 'anim', dur: 2.4, fn(k, dt) { if (!this.plantMap) plant(this, true); this.tilt = ease(k) * DUMP.TIP; this.pour(dt); this.work = 0.8; return 0.85; } },
+      { k: 'anim', dur: this.spec.RAISE_T, fn(k, dt) { if (!this.plantMap) plant(this, true); this.tilt = tipEase(k, this.spec.TIP_RAMP) * DUMP.TIP; this.pour(dt); this.work = 0.8; return 0.85; } },
       { k: 'anim', dur: 8, fn(k, dt, s) { this.pour(dt); if (s.t > 1.2 && this.load <= 0) s.t = s.dur; this.work = 0.6; return 0.7; } },
-      { k: 'anim', dur: 2.0, fn(k, dt) { this.tilt = (1 - ease(k)) * DUMP.TIP; this.pour(dt, k > 0.4 ? 4 : 1.5); this.work = 0.6; if (k >= 1) plant(this, false); return 0.6; } },
+      { k: 'anim', dur: this.spec.LOWER_T, fn(k, dt) { this.tilt = (1 - tipEase(k, this.spec.TIP_RAMP)) * DUMP.TIP; this.pour(dt, k > 0.4 ? 4 : 1.5); this.work = 0.6; if (k >= 1) plant(this, false); return 0.6; } },
       this.straight(1.8),
     ];
   }
