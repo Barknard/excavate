@@ -52,6 +52,10 @@ const TRACK_X = 0.95, TRACK_R = 0.3, TRACK_A = 1.28;
 const CAPACITY = 46; // bucket volume in sand-cell units (a big, satisfying scoop)
 const TEETH = new THREE.Vector3(0, -0.15, 0.95);   // tooth tips, bucket frame
 const CUTTER = new THREE.Vector3(0, -0.05, 0.55);  // middle of the bucket mouth, bucket frame
+// row 106: a hauler's bed is in reach when its middle is REACH m from the swing and the bucket's mouth, tipping half open
+// (TIP_TH, its angle part way through phase 5), lets go over the bed at least TIP_INSET m in from its walls, and the
+// hauler stands clear of the circle the house sweeps (no more than HOUSE_IN m into it) (reachOf)
+const REACH = [2.2, 4.5], TIP_TH = -1.4, TIP_INSET = 0.15, HOUSE_IN = 0.05;
 const BUCKET_BACK = new THREE.Vector3(0, 0.05, 0.1); // back of the bucket shell, bucket frame
 const LOAD_C = new THREE.Vector3(0, 0.05, 0.42);     // the middle of the load in the bucket, bucket frame
 // a scoop fills the bucket over about this long of the drag (the bite is taken bit by bit as the teeth go through the
@@ -1661,7 +1665,7 @@ export class Excavator {
   }
   // row 104: what its tool reaches and holds, for the router and job planner (machines/profile.js)
   workProfile() {
-    return { stand: EX.stand, reach: [2.2, 4.5], dumpReach: [2.2, 4.5], swing: Math.PI * 2, houseRadius: this.houseRadius(),
+    return { stand: EX.stand, reach: [2.2, 4.5], dumpReach: REACH, swing: Math.PI * 2, houseRadius: this.houseRadius(),
       capacity: CAPACITY, visitDepth: EX_VISIT, scoopT: DIG_DUR.reduce((a, b) => a + b, 0) };
   }
   // row 87: how far the house reaches out from its swing (its counterweight's corners at the back): a truck parked to
@@ -1677,12 +1681,43 @@ export class Excavator {
   // row 87: its house may swing round now (digging or holding a load): machines driving past keep clear of it
   swinging() { return this.state === 'digging' || this.state === 'holding'; }
   // where to swing to tip into hauler o, if its bed is in reach
+  // row 106 (C's find, measured lanes/vehicles2/bedreach.mjs): the bed's middle 2.2 to 4.5 m out was taken as in reach,
+  // but the sand leaves the bucket at its mouth, not at the wrist: side on, a bed 2.4 m out caught none of six bucketfuls,
+  // 2.8 m half, and with the cab toward the digger none at 4.35 m (it tipped over the cab). So the swing and reach are
+  // aimed where the mouth lets go (tipPoint) over this bucketful's spot on the bed, and a hauler whose bed that misses
+  // (overBed, TIP_INSET in from its walls) is not in reach: its driver pulls in closer or further first.
   reachOf(o) {
     const bp = this.toLowerPolar(o.bedWorld());
-    if (!(bp.r > 2.2 && bp.r < 4.5)) return null;
+    if (!(bp.r > REACH[0] && bp.r < REACH[1])) return null;
+    // a hauler standing inside the circle the house sweeps is not in reach either: the house (and the arm over it)
+    // holds its turn short of it (keepBucketAbove) and the load falls beside it. Parked as loadLat has it, it is clear
+    const q0 = this.root.position, op = o.root.position;
+    if (typeof o.intoDisc === 'function' && o.spec && o.spec.halfSize && o.intoDisc(q0.x, q0.z, this.houseRadius(), op.x, op.z, o.heading || 0) > HOUSE_IN) return null;
     // let go over this bucketful's own spot on the bed (row 78), the reach kept where the arm tips into the bed
     const q = this.toLowerPolar(bedSpot(this, o, this._bs || (this._bs = new THREE.Vector3())));
-    return { sw: q.swing, r: Math.max(2.2, Math.min(4.5, q.r)), truck: o };
+    let sw = q.swing, r = Math.max(REACH[0], Math.min(REACH[1], q.r));
+    if (typeof o.overBed !== 'function') return { sw, r, truck: o };
+    for (let i = 0; i < 3; i++) {
+      const t = this.toLowerPolar(this.tipPoint(o, sw, r));
+      sw += wrapAngle(q.swing - t.swing);
+      r = Math.max(REACH[0], Math.min(REACH[1], r + q.r - t.r));
+    }
+    const w = this.tipPoint(o, sw, r);
+    return o.overBed(w.x, w.z, TIP_INSET) ? { sw, r, truck: o } : null;
+  }
+  // where the load leaves the bucket tipping at swing sw and reach r over hauler o: the middle of its mouth, half open
+  // (TIP_TH), at the height it tips from over that bed (updateDig phase 5). The arm is set there and put back
+  tipPoint(o, sw, r) {
+    const p = this.pose, keep = this._tk || (this._tk = {});
+    Object.assign(keep, p);
+    p.swing = sw; p.r = r; p.th = TIP_TH;
+    p.y = this.lower.worldToLocal(o.bedWorld().clone()).y - UPPER_Y + 0.25 + 0.78 + 0.9;
+    this.applyPose(false);
+    this.bucket.updateMatrixWorld(true);
+    const a = this.pointOnBucket(TEETH), c = this.pointOnBucket(CUTTER);
+    Object.assign(p, keep);
+    this.applyPose(false);
+    return a.add(c).multiplyScalar(0.5);
   }
   // how far the nearest dump truck of its team with room for a load is (Infinity: none)
   teamTruckDist() {

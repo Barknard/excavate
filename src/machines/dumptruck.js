@@ -388,6 +388,14 @@ export class DumpTruck extends TruckBase {
     this._hitL = dx * Math.sin(h) + dz * Math.cos(h); this._hitS = dx * Math.cos(h) - dz * Math.sin(h);
     return true;
   }
+  // row 106 (C's find): whether a load let go at world (x, z) falls into the bed: over its floor, at least inset m in from
+  // its walls (catchGrain's bounds), with the bed down. The excavator checks the spot its bucket would tip at (reachOf)
+  overBed(x, z, inset = 0) {
+    if (this.tilt > 0.05 || this.parked) return false;
+    this.bed.updateWorldMatrix(true, false);
+    const v = (this._ob || (this._ob = new THREE.Vector3())).set(x, this.bedWorld().y, z).applyMatrix4((this._obM || (this._obM = new THREE.Matrix4())).copy(this.bed.matrixWorld).invert());
+    return v.x > -0.92 + inset && v.x < 0.92 - inset && v.z > 0.06 + inset && v.z < 2.54 - inset;
+  }
   takeGrain(vol, moist, mat) {
     const a = this.receive(vol, moist, mat >= 0 ? mat : this.loadMat);
     if (a > 0) this.thud(a, this._hitL ?? -1.1, this._hitS ?? 0);
