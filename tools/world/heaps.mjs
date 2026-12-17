@@ -115,8 +115,10 @@ for (let rep = 0; rep < REPS; rep++) {
     tot = cells.reduce((t, c) => t + c[1], 0);
     let acc = 0, toe = 0; for (const [r, d] of cells) { acc += d; if (acc >= 0.9 * tot) { toe = r; break; } }
     const r = { peak, toe, area, skirt, flank: fn ? deg(fs / fn) : 0, rough: rn ? rough / rn * 1000 : 0, own: ownN ? own / ownN : 0 };
-    const S = Rsum[key] || (Rsum[key] = { peak: 0, toe: 0, area: 0, skirt: 0, flank: 0, rough: 0, own: 1 });
-    for (const f in r) if (f === 'own') S.own = Math.min(S.own, r.own); else S[f] += r[f] / REPS;
+    const S = Rsum[key] || (Rsum[key] = { peak: 0, toe: 0, area: 0, skirt: 0, flank: 0, rough: 0, own: 0 });
+    // (every measure, how much of the top shows its kind too, is the mean of the REPS pours: one lumpy clay pour can
+    // leave a fifth of its top as the sand between its lumps, so a single pour is no fair reading)
+    for (const f in r) S[f] += r[f] / REPS;
     if (!H[key] || here[key].bitKind !== g || here[key].loadKind !== g) H[key] = here[key];   // (keep any that went astray)
   }
 }
