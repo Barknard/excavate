@@ -61,10 +61,10 @@ export function strainPuff(m, v, heard, dt) {
   return true;
 }
 
-// row 106: any puff only for show (the strain puff above, the light exhaust a running engine breathes out, Machine.update
-// and excavator.js), drawn on these dice: when, how big and the smoke itself, so how hard an engine works never moves
-// the game's shared dice (they steer routes, bites and slides)
-export const showRoll = ownDice;
+// row 106: the strain puff above draws its smoke on these dice, so how hard an engine works never moves the game's
+// shared dice (they steer routes, bites and slides). The light exhaust a running engine breathes out (Machine.update,
+// excavator.js) stays on the shared dice as it always was: moving it here reshuffled every later shared roll, and the
+// gap check's seeds came out differently for nothing (lanes/vehicles2/r106-v-audit.md)
 export function showPuff(m, n, size) {
   const R = Math.random;
   Math.random = ownDice;

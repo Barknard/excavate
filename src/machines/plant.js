@@ -32,7 +32,11 @@ export function plantStep(m, dt) {
   if (!m.heftSpec || !m.heftSpec.plants) return;
   const p = m.root.position, moved = Math.abs(p.x - (m.lastX ?? p.x)) + Math.abs(p.z - (m.lastZ ?? p.z)) > 1e-4;
   m.lastX = p.x; m.lastZ = p.z;
-  m.stillT = m.v || moved ? 0 : (m.stillT || 0) + dt;
+  // a truck held in traffic on its way somewhere (its next step a drive) is about to roll on, so it is not planted: only
+  // one standing to be loaded, tipping, working or parked is. (Planting a waiting truck eased its pose by a hair, and
+  // nothing piles against it there.)
+  const st = m.steps && m.steps[0], onWay = !!(st && st.k === 'drive');
+  m.stillT = m.v || moved || onWay ? 0 : (m.stillT || 0) + dt;
   if (m.plantEase) m.plantEase.acc = (m.plantEase.acc || 0) + dt;   // (time since its pose last eased: easeTargets)
   if (m.stillT >= STILL && !m.plantMap) plant(m, true);
 }

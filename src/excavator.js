@@ -1,7 +1,7 @@
 // The excavator: a detailed cartoon model, rigged boom, stick and bucket, and the little machine brain
 // that wakes up, drives, digs one scoop at a time, dumps beside itself and goes back to sleep.
 import * as THREE from 'three';
-import { strainPuff, showRoll, showPuff } from './machines/strain.js';
+import { strainPuff } from './machines/strain.js';
 import { VehicleLights, lampAt } from './lights.js';
 import { tailMarkers, HEFT } from './machines/kit.js';
 import { shiftPose } from './machines/shift.js';
@@ -1073,7 +1073,7 @@ export class Excavator {
     const lit = this.vlights.update(dt, time, L);   // its lamps still lit or fading keep it awake
 
     // light exhaust while working
-    if (running && this.state !== 'waking' && showRoll() < dt * (1 + this.rpm * 5)) showPuff(this, 1, 0.12 + this.rpm * 0.1);   // (its own dice: strain.js)
+    if (running && this.state !== 'waking' && Math.random() < dt * (1 + this.rpm * 5)) this.puff(1, 0.12 + this.rpm * 0.1);
 
     // the load in the bucket: the heap of what came in, where it came in, settling the way the bucket hangs
     this.heapStep(dt);
