@@ -104,6 +104,8 @@ export class Audio {
     this.strainOsc.connect(this.strainG).connect(this.dst());
     for (const s of [this.hydOsc, this.hydOsc2, hydN, this.strainOsc, sv]) s.start();
     this.hydV = 0;
+    this.lugS = 0; this.loadX = 0; this.strainX = 0; this.lugArmed = true; this.chuffT = -9; this.surgeT = -9;   // row 101
+    this.chuffs = [];   // row 101: when the last chuffs sounded, fleet wide (at most CHUFF_PER_S a second)
 
     // ---- continuous noise voices: scrape, pour, finger, hose, tracks ----
     this.scrape = this.noiseVoice('bandpass', 1300, 0.9, 'lowpass', 3000);
@@ -178,20 +180,22 @@ export class Audio {
     if (!this.ready) return;
     this.place(this.mainPlace || (this.mainPlace = { last: [-1, 9] }), this.mainBus, this.mainPan, this.mainAt);
     const bump = this.revT ? Math.max(0, 1 - (this.ctx.currentTime - this.revT) / 1.4) : 0;
-    rpm = Math.min(1.25, rpm + Math.sin(bump * Math.PI) * 0.75);
-    const load = Math.min(1, this.hydV * 0.8 + rpm * 0.4);
-    this.rate = 0.85 + rpm * 0.95;
+    const surge = Math.max(0, 1 - (this.ctx.currentTime - this.surgeT) / 0.7);
+    rpm = Math.min(1.25, rpm + Math.sin(bump * Math.PI) * 0.75 + Math.sin(surge * Math.PI) * 0.25);
+    const lug = this.lugS;   // row 101: working hard, the engine lugs: a touch lower, deeper and louder
+    const load = Math.min(1, this.hydV * 0.8 + rpm * 0.4 + lug * 0.3);
+    this.rate = (0.85 + rpm * 0.95) * (1 - LUG_PITCH * lug);
     if (!this.starting && !this.stopping) {
       this.set(this.engBody.playbackRate, this.rate, 0.35);
       this.set(this.engClat.playbackRate, this.rate, 0.35);
-      this.set(this.eng.gain, running ? (0.5 + load * 0.25) * (this.excRec ? 0.5 : 1) : 0, 0.2);
+      this.set(this.eng.gain, running ? (0.5 + load * 0.25 + lug * 0.12) * (this.excRec ? 0.5 : 1) : 0, 0.2);
     }
     if (this.excRec) {
       const on = running && !this.starting && !this.stopping;
-      this.set(this.excG.gain, on ? (0.5 + load * 0.3) * this.excLevel : 0, on ? 0.3 : 0.25);
-      this.set(this.excRec.playbackRate, 0.92 + rpm * 0.25, 0.35);
+      this.set(this.excG.gain, on ? (0.5 + load * 0.3 + lug * 0.12) * this.excLevel : 0, on ? 0.3 : 0.25);
+      this.set(this.excRec.playbackRate, (0.92 + rpm * 0.25) * (1 - LUG_PITCH * 0.8 * lug), 0.35);
     }
-    this.set(this.engLP.frequency, 380 + load * 900 + rpm * 300, 0.25);
+    this.set(this.engLP.frequency, 380 + load * 900 + rpm * 300 + lug * 200, 0.25);
     this.set(this.clatG.gain, running ? (0.22 + rpm * 0.1) * (this.excRec ? 0.3 : 1) : 0, 0.2);
     this.set(this.roarG.gain, running ? load * 0.35 : 0, 0.3);
     this.set(this.turbo.frequency, 1700 + rpm * 1500, 0.8);
@@ -267,6 +271,54 @@ export class Audio {
     this.set(this.hyd.gain, pv * 0.04 * (this.hydRec ? 0.3 : 1), 0.3);
     this.set(this.hydBP.frequency, (300 + pv * 220 - strain * 40) * this.rate, 0.3);
     this.set(this.strainG.gain, 0, 0.12);
+    this.strainX = strain || 0;
+    return this.mainLug();   // row 101: true on the frame the excavator chuffs
+  }
+
+  // ---------- row 101: engine strain and exhaust chuff ----------
+  // audio.setLoad(v): the excavator working hard beyond its digging (climbing, a full heavy bucket); v 0..1 as in
+  // machineVoice's setLoad. Its digging strain already arrives through setHydraulics, so this is optional. Returns
+  // true on the call where it chuffs, so the caller can show the exhaust puff at the same moment.
+  setLoad(v) {
+    this.loadX = Math.max(0, Math.min(1, v || 0));
+    return this.mainLug();
+  }
+
+  mainLug() {
+    if (!this.ready) return false;
+    const want = Math.max(this.loadX, Math.min(1, this.strainX * 1.6));
+    this.lugS += (want - this.lugS) * (want > this.lugS ? 0.12 : 0.05);
+    const t = this.ctx.currentTime;
+    if (this.lugS < LUG_REARM) this.lugArmed = true;
+    if (!this.lugArmed || this.lugS < LUG_CHUFF || t < this.chuffT || this.starting || this.stopping || !this.chuffSlot(t)) return false;
+    this.lugArmed = false; this.chuffT = t + CHUFF_GAP; this.surgeT = t;
+    this.via(this.mainBus, () => this.chuff(t, 0.9 + this.lugS * 0.3, 0.85));
+    return true;
+  }
+
+  // fleet-wide: a chuff may sound now if fewer than CHUFF_PER_S sounded in the last second (and then it counts)
+  chuffSlot(t) {
+    const q = this.chuffs;
+    while (q.length && t - q[0] > 1) q.shift();
+    if (q.length >= CHUFF_PER_S) return false;
+    q.push(t);
+    return true;
+  }
+
+  // one exhaust chuff: the diesel's breath out when the load comes on: a soft low puff of air, a little breath on top
+  // and a faint low knock of the stack. Short and gentle, well under the engine. v about 1; pitch per machine.
+  chuff(t, v = 1, pitch = 1) {
+    const c = this.ctx;
+    const s = c.createBufferSource(); s.buffer = this.brown;
+    const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.Q.value = 0.7;
+    lp.frequency.setValueAtTime(420 * pitch, t); lp.frequency.exponentialRampToValueAtTime(140 * pitch, t + 0.4);
+    const g = c.createGain(); g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(Math.max(0.001, 0.075 * v), t + 0.025);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.5);
+    s.connect(lp).connect(g).connect(this.dst());
+    s.start(t, Math.random()); s.stop(t + 0.55);
+    this.burst(t + 0.005, 0.22, 'bandpass', 650 * pitch, 0.012 * v, 0.8, 0);
+    this.thump(t, 0.03 * v, 52 * pitch);
   }
 
   setTracks(v) {
@@ -874,7 +926,11 @@ export class Audio {
   // unlocked, and every method is a no-op until then. Nodes only exist while the machine's engine runs, so sleeping
   // machines cost nothing. Levels sit well under the excavator's engine and everything goes through the limiter.
   //   kind: 'diesel' (wheeled), 'tracks' (crawler: clanks when moving), 'small' (light and buzzy), 'big' (deep)
-  //   returns { setEngine(rpm0to1, running), start(), stop(), setWork(v), setMove(v), beepReverse(on), rev(), horn() }
+  //   returns { setEngine(rpm0to1, running), start(), stop(), setWork(v), setMove(v), setLoad(v), beepReverse(on), rev(), horn() }
+  // setLoad(v) (row 101): v 0..1, how hard it works beyond normal (0 easy, 1 flat out: digging in, pushing a heap,
+  // climbing). The engine lugs (a few % lower, deeper, louder, a slight rough flutter) and when the load comes on
+  // (past LUG_CHUFF after dropping under LUG_REARM) one exhaust chuff with a small rev surge. Returns true on the call
+  // where it chuffs, so the machine can show its exhaust puff in step. At most one chuff per CHUFF_GAP s a machine.
   // id: the machine's kind (recipe name, e.g. 'bulldozer'); picks its own sound set from MACHINE_SOUND below. Without it
   // the voice is guessed from the recipe's voice numbers, and failing that it is the plain shared diesel.
   // at (optional): the machine's position, read live ({ x, z }, e.g. its root.position), or call setPos(x, z) instead;
@@ -885,7 +941,7 @@ export class Audio {
     id = id || VOICE_GUESS[`${kind}:${pitch}:${gain}`] || null;
     const P = Object.assign({}, MACHINE_SOUND_BASE, (id && MACHINE_SOUND[id]) || {});
     const lpBase = (kind === 'big' ? 300 : kind === 'small' ? 560 : 400) * P.lp;
-    const st = { n: null, want: false, rpm: 0, running: false, work: 0, move: 0, back: false, beepT: 0, clankT: 0, revT: -9, last: [-1, -1, -1, -1], hissT: -9, moved: 0, slosh: 0, at };
+    const st = { n: null, want: false, rpm: 0, running: false, work: 0, move: 0, back: false, beepT: 0, clankT: 0, revT: -9, last: [-1, -1, -1, -1], hissT: -9, moved: 0, slosh: 0, at, load: 0, armed: true, chuffT: -9, surgeT: -9, fl: -1 };
     const now = () => A.ctx.currentTime;
     const set = (p, v, tc) => p.setTargetAtTime(v, now(), tc);
     const build = () => {
@@ -948,7 +1004,13 @@ export class Audio {
         sg.gain.setValueAtTime(0, t + 0.5); sg.gain.linearRampToValueAtTime(gain * rec.level * 0.8, t + 1.6);
         cg.gain.value *= 0.3;
       }
-      st.n = { out, body, clat, lp, whine, wbp, wg, rum, rg, x, turbo, tg, smp, sg, rec, bus, pan, place: { last: [-1, 9] }, settle: t + 1.7 };
+      // row 101: the rough flutter of a lugging diesel, made silent and only turned up under load
+      const fl = c.createOscillator(); fl.type = 'sine'; fl.frequency.value = (7 + Math.random() * 2) * pitch;
+      const flA = c.createGain(); flA.gain.value = 0; fl.connect(flA).connect(out.gain);
+      let flB = null; if (sg) { flB = c.createGain(); flB.gain.value = 0; fl.connect(flB).connect(sg.gain); }
+      fl.start(t);
+      st.n = { out, body, clat, lp, whine, wbp, wg, rum, rg, x, turbo, tg, smp, sg, rec, bus, pan, fl, flA, flB, place: { last: [-1, 9] }, settle: t + 1.7 };
+      st.fl = -1;
       st.last.fill(-1);
       return true;
     };
@@ -971,7 +1033,8 @@ export class Audio {
         if (n.sg) { n.sg.gain.cancelScheduledValues(t); n.sg.gain.setValueAtTime(n.sg.gain.value, t); n.sg.gain.linearRampToValueAtTime(0, t + 1.4); n.smp.playbackRate.linearRampToValueAtTime(0.7, t + 1.4); }
         if (n.hyg) { n.hyg.gain.cancelScheduledValues(t); n.hyg.gain.setValueAtTime(n.hyg.gain.value, t); n.hyg.gain.linearRampToValueAtTime(0, t + 0.6); }
         A.pumps.delete(n);
-        for (const s of [n.body, n.clat, n.whine, n.rum, n.turbo, n.smp, n.hy, n.hyw]) { if (s) try { s.stop(t + 1.6); } catch (e) { /* already stopped */ } }
+        for (const g of [n.flA.gain, n.flB && n.flB.gain]) if (g) { g.cancelScheduledValues(t); g.setValueAtTime(0, t); }
+        for (const s of [n.body, n.clat, n.whine, n.rum, n.turbo, n.smp, n.hy, n.hyw, n.fl]) { if (s) try { s.stop(t + 1.6); } catch (e) { /* already stopped */ } }
         if (n.x) n.x.stop(t);
         setTimeout(() => { try { n.out.disconnect(); n.wg.disconnect(); n.rg.disconnect(); n.bus.disconnect(); if (n.pan) n.pan.disconnect(); } catch (e) { /* ignore */ } }, 1900);
       },
@@ -985,17 +1048,19 @@ export class Audio {
         const t = now();
         if (t < n.settle) return;
         const bump = Math.max(0, 1 - (t - st.revT) / 1.2);
-        const r = Math.min(1.2, rpm + Math.sin(bump * Math.PI) * 0.6);
-        const rate = (0.85 + r * 0.8) * pitch;
-        const g = gain * (0.24 + 0.16 * r + 0.08 * st.work);
+        const surge = Math.max(0, 1 - (t - st.surgeT) / 0.7);
+        const r = Math.min(1.2, rpm + Math.sin(bump * Math.PI) * 0.6 + Math.sin(surge * Math.PI) * 0.25);
+        const lug = st.load;
+        const rate = (0.85 + r * 0.8) * (1 - LUG_PITCH * lug) * pitch;
+        const g = gain * (0.24 + 0.16 * r + 0.08 * st.work + 0.1 * lug);
         const L = st.last;
         if (Math.abs(rate - L[0]) > 0.01) { L[0] = rate; set(n.body.playbackRate, rate, 0.35); set(n.clat.playbackRate, rate, 0.35); set(n.whine.frequency, 140 * rate, 0.3); }
         if (Math.abs(g - L[1]) > 0.004) {
           L[1] = g;
-          if (n.sg) { set(n.out.gain, g * 0.45, 0.25); set(n.sg.gain, g * n.rec.level * 1.6, 0.25); set(n.smp.playbackRate, 0.9 + r * 0.22, 0.35); }
+          if (n.sg) { set(n.out.gain, g * 0.45, 0.25); set(n.sg.gain, g * n.rec.level * 1.6, 0.25); set(n.smp.playbackRate, (0.9 + r * 0.22) * (1 - LUG_PITCH * 0.8 * lug), 0.35); }
           else set(n.out.gain, g, 0.25);
         }
-        const f = lpBase + r * 500 + st.work * 300;
+        const f = lpBase + r * 500 + st.work * 300 + lug * 250;
         if (Math.abs(f - L[2]) > 8) { L[2] = f; set(n.lp.frequency, f, 0.25); if (n.tg) set(n.tg.gain, gain * 0.004 * r * r, 0.4); }
         if (n.x) n.x.update(t, gain, r, st.work, st.move);
       },
@@ -1032,6 +1097,24 @@ export class Audio {
         if (v > 0.25) st.moved = t;
         if (P.air && v < 0.03 && t - st.moved < 1.2 && t > st.hissT) { st.hissT = t + 6; A.via(n.bus, () => A.airHiss(t, gain)); }
         if (st.back && P.beeper && t > st.beepT) { st.beepT = t + 1.0; A.via(n.bus, () => A.beep(t, 0.017 * gain * 2)); }
+      },
+      setLoad(v) {
+        v = Math.max(0, Math.min(1, v || 0));
+        // eased, so a one-frame spike neither lugs nor chuffs
+        st.load += (v - st.load) * (v > st.load ? 0.12 : 0.05);
+        const n = st.n; if (!A.ready || !n) return false;
+        const t = now();
+        if (Math.abs(st.load - st.fl) > 0.03) {
+          st.fl = st.load;
+          const d = st.load > 0.25 ? (st.load - 0.25) / 0.75 : 0;
+          set(n.flA.gain, d * gain * (n.sg ? 0.045 : 0.07), 0.3);
+          if (n.flB) set(n.flB.gain, d * gain * n.rec.level * 0.16, 0.3);
+        }
+        if (st.load < LUG_REARM) st.armed = true;
+        if (!st.armed || st.load < LUG_CHUFF || t < st.chuffT || t < n.settle || !A.chuffSlot(t)) return false;
+        st.armed = false; st.chuffT = t + CHUFF_GAP; st.surgeT = t;
+        A.via(n.bus, () => A.chuff(t, gain * 2 * (0.8 + st.load * 0.3), pitch));
+        return true;
       },
       beepReverse(on) {
         st.back = !!on;
@@ -1210,6 +1293,13 @@ const SOUND_LEVEL = {};
 const TOUCH_MAX = 6;
 // row 88: at most this many working machines hum their hydraulic pump at once, so a busy site isn't a wall of pumps
 const PUMP_MAX = 3;
+// row 101: a lugging engine runs this much lower at full load; the load (eased) chuffs once it passes LUG_CHUFF after
+// dropping under LUG_REARM; one machine chuffs at most every CHUFF_GAP s, the whole site at most CHUFF_PER_S a second
+const LUG_PITCH = 0.06;
+const LUG_CHUFF = 0.6;
+const LUG_REARM = 0.3;
+const CHUFF_GAP = 1.6;
+const CHUFF_PER_S = 3;
 // row 85: how quiet the farthest sounds get (never silent) and how far left or right a sound can sit (1 = one ear)
 const SPATIAL_FLOOR = 0.15;
 const SPATIAL_PAN = 0.75;
