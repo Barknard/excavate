@@ -106,6 +106,8 @@ const jitterOf = (t) => {
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const wrapA = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 const asleep = (m) => m.state === 'asleep' || m.state === 'sleeping';
+const CREEP_IN = 3.3, CREEP_OUT = 4.1;   // creepToReach: where a truck's bed sits well in a digger's dump reach
+const GO_NEAR = 1.5, GO_TRIES = 4, GO_WAIT = 2;   // goTick: near enough, retries, seconds between them
 const tracked = (m) => m.kind === 'excavator' || !!(m.spec && (m.spec.steer === 'track'));
 
 // a painted region kept quiet: machines work it, but no orange paint is shown for it (the foreman's own areas)
@@ -216,12 +218,42 @@ export class Foreman {
     for (const [d, C] of this.crews) { this.crewOfM.set(d, C); for (const t of C.trucks) this.crewOfM.set(t, C); }
     this.row.tick(this.now);
     this.stuckTick();
+    this.goTick();
     this.dropTick();
     if ((this.keepT = (this.keepT || 0) - TICK) <= 0) { this.keepT = KEEP_T; this.keepClear(); }
     if ((this.stockT = (this.stockT || 0) - TICK) <= 0) { this.stockT = STOCK_T; this.restock(); }
     this.stats.ticks++;
     if (t0) this.stats.ms += performance.now() - t0;
     return false;   // the foreman never keeps the picture drawing by itself
+  }
+
+  // ------------------------------------------------------------------ a move that gave up short
+  // A machine sent somewhere by the child (goTo) whose last leg was blocked a few times, or whose end spot was taken
+  // just then, ends the drive and stands short of its goal for good (machine.js driveStep; gap seeds 12 and 14: a truck
+  // 15 m short, a loader 6 m short). The foreman sends it on again a few seconds later, planning afresh from where it
+  // stands, a few times at most, by when whatever was in the way has usually moved on.
+  goTick() {
+    for (const m of this.fleet) {
+      if (!m.root || m.prop || m.fixed || typeof m.goTo !== 'function') continue;
+      const T = m.target, G = m._goG, p = m.root.position;
+      if (T && T.go) {
+        if (!G || Math.hypot(G.x - T.x, G.z - T.z) > 0.5) m._goG = { x: T.x, z: T.z, tries: 0, t: 0, lx: p.x, lz: p.z };
+        else { G.t = 0; G.lx = p.x; G.lz = p.z; }
+        continue;
+      }
+      if (!G) continue;
+      // lifted and set down somewhere else (a reset, a parent putting it back): not a drive that gave up
+      const jump = Math.hypot(p.x - G.lx, p.z - G.lz) > 3; G.lx = p.x; G.lz = p.z;
+      if (jump) { m._goG = null; continue; }
+      // something else to do now (a job, a work order, the child's next order, helping, parked): this move is over
+      if (T || m.job || m.helping || m.parked || (m.orders && m.orders.length)) { m._goG = null; continue; }
+      if ((m.steps && m.steps.length) || !(m.state === 'ready' || asleep(m))) continue;
+      if (Math.hypot(G.x - p.x, G.z - p.z) < GO_NEAR || G.tries >= GO_TRIES) { m._goG = null; continue; }
+      if ((G.t += TICK) < GO_WAIT) continue;
+      const tries = G.tries + 1;
+      if (m.goTo({ x: G.x, z: G.z })) { this.stats.goRetries = (this.stats.goRetries || 0) + 1; if (m._goG) { m._goG.tries = tries; m._goG.t = 0; } }
+      else m._goG = null;
+    }
   }
 
   // ------------------------------------------------------------------ stuck on the ground (row 70)
@@ -266,9 +298,15 @@ export class Foreman {
         else if (g.water > mv.maxWade) cause = 'water';
         else if (G.at(p.x, p.z, g).slope > mv.maxSlope * 0.8) cause = 'slope';
       }
-      if (++W.tries > 2) {
+      // pressing into something a few metres short of the goal with the ground itself fine: as near as it gets (a goal
+      // its body can't stand on, beside logs or a heap); backing out and coming in again would only shuffle (cr_logs)
+      const close = cause === 'stuck' && gd < 5;
+      // the tries count on the drive itself: the back-out between them is a step of its own
+      s._stuckN = (s._stuckN || 0) + 1;
+      if (close || s._stuckN > 2) {
         // the same drive stuck again and again: stop calmly where it is rather than keep trying
         s.done = true; W.tries = 0;
+        if (close) { this.stats.closeStops = (this.stats.closeStops || 0) + 1; continue; }
         playlog.event('stuck', { machine: m.label || m.kind, x: +p.x.toFixed(1), z: +p.z.toFixed(1), cause, gaveUp: true });
         continue;
       }
@@ -407,12 +445,13 @@ export class Foreman {
     const leaving = C.trucks.some((t) => t.v && Math.abs(t.v) > 0.05 && this.role(C, t) === 'haul' && Math.hypot(t.root.position.x - p.x, t.root.position.z - p.z) < 9);
     C.leaveT = leaving ? (C.leaveT || 0) + TICK : 0;
     if (C.actives.length < (oneMate ? 1 : 2) && nextOk && (!leaving || C.leaveT > 6) && (!arriving || C.arriveT > 5)) {
-      // (the nearest truck in the line: the front of the line waits nearest, so that is the first one back)
-      let best = null, bd = Infinity;
+      // (the truck that has waited longest: first come, first served, so a truck parked by the digger is never passed over
+      // for ones that came after it; trucks that joined together, as at the start, nearest first)
+      let best = null, bw = Infinity, bd = Infinity;
       for (const t of C.line) {
         if (t.parked || asleep(t) || t.load >= t.fillAt() * 0.95 || this.now < (t._fmBench || 0)) continue;
-        const q = t.root.position, dd = Math.hypot(q.x - p.x, q.z - p.z);
-        if (dd < bd) { bd = dd; best = t; }
+        const q = t.root.position, dd = Math.hypot(q.x - p.x, q.z - p.z), w = t._lineAt ?? this.now;
+        if (w < bw - 0.5 || (Math.abs(w - bw) <= 0.5 && dd < bd)) { bw = Math.min(bw, w); bd = dd; best = t; }
       }
       if (best) {
         // its side: the side of the digger it is on now (no driving round), or the other one if a truck is loading there
@@ -523,6 +562,8 @@ export class Foreman {
     const p = C.dig.root.position;
     q.sort((a, b) => Math.hypot(a.root.position.x - p.x, a.root.position.z - p.z) - Math.hypot(b.root.position.x - p.x, b.root.position.z - p.z));
     C.line = L.concat(q);
+    // (when each joined the line: the digger takes them in that order)
+    for (const t of q) t._lineAt = this.now;
   }
   crewOf(t) {
     const j = t.job;
@@ -632,8 +673,9 @@ export class Foreman {
       const moving = C.dig.state === 'driving' && T && this.inPath(C.dig, q.x, q.z) < this.passR(C.dig, t);
       // parked beside it with its bed at the very edge of the arm's dump reach (the digger turned to a new bite since): it
       // creeps a little forward or back along its own heading so the bed sits well inside the reach (a bed at 2.2 m from
-      // the swing, or 4.4, took every bucketful over its side onto the ground, for good: cr_assist)
-      if (!moving && C.dig.state !== 'driving' && t.state === 'ready' && !(t.steps && t.steps.length) && t.load < t.fillAt() && t.canReceive() && t.atHelperWas === C.dig) {
+      // the swing, or 4.4, took every bucketful over its side onto the ground, for good: cr_assist); a truck that stopped
+      // beside it just out of the digger's reach does the same
+      if (!moving && C.dig.state !== 'driving' && t.state === 'ready' && !(t.steps && t.steps.length) && t.load < t.fillAt() && t.canReceive() && (t.atHelperWas === C.dig || !this.inReach(C.dig, t))) {
         const st = this.creepToReach(C.dig, t);
         if (st) { t.atHelper = null; t.state = 'driving'; t.steps = [st]; t.idle = 0; this.stats.creeps = (this.stats.creeps || 0) + 1; return true; }
       }
@@ -647,7 +689,9 @@ export class Foreman {
       const D = C.dig, li = t.load < t.fillAt() ? this.leadIn(C, t) : null;
       // wedged nose or tail against its own digger short of its loading spot (it came round the wrong side of it): it
       // pulls straight away from the digger a few metres, then pulls in again
-      if (t.blocker === D && !this.inReach(D, t) && !(t.steps && t.steps.length)) {
+      // (not a truck that has been loading here: its bed beside the swing and a load in it, the digger's reach missing it
+      // for a moment as the next bucketful's spot moves (cr_assist dice 7: it drove off half full and was never called back))
+      if (t.blocker === D && !(t.atHelperWas === D && t.load > 0) && !this.inReach(D, t) && !(t.steps && t.steps.length)) {
         const p = D.root.position, ax = q.x - p.x, az = q.z - p.z, al = Math.hypot(ax, az) || 1;
         const ahead = Math.sin(t.heading || 0) * ax + Math.cos(t.heading || 0) * az < 0;   // the digger in front of it
         t.blocker = null; t.atHelper = null; t.idle = 0; t.state = 'driving';
@@ -847,12 +891,13 @@ export class Foreman {
     for (const m of this.fleet) if (!out.includes(m)) out.push(m);
     return out;
   }
-  // a short creep along truck t's own heading that brings its bed well inside digger d's dump reach (the middle of 2.2 to
-  // 4.5 m from the swing), or null when it is in reach already or no clear creep of up to 1.6 m does better
+  // a short creep along truck t's own heading that brings its bed well inside digger d's dump reach (CREEP_IN to CREEP_OUT
+  // from the swing: nearer, a side-on bed is inside the circle the house sweeps and the bucket stops short of it), or null
+  // when it is there already or no clear creep of up to 1.6 m does better
   creepToReach(d, t) {
     if (typeof d.toLowerPolar !== 'function' || typeof t.bedWorld !== 'function') return null;
-    const b = t.bedWorld(), r0 = d.toLowerPolar(b).r, MID = 3.3;
-    if (r0 > 2.6 && r0 < 4.1) return null;
+    const b = t.bedWorld(), r0 = d.toLowerPolar(b).r, MID = (CREEP_IN + CREEP_OUT) / 2;
+    if (r0 > CREEP_IN && r0 < CREEP_OUT) return null;
     const h = t.heading || 0, fx = Math.sin(h), fz = Math.cos(h), q = t.root.position;
     let best = null, be = Math.abs(r0 - MID) - 0.4;
     for (let k = -8; k <= 8; k++) {
@@ -862,12 +907,15 @@ export class Foreman {
       const r = d.toLowerPolar(b).r;
       b.x -= fx * s; b.z -= fz * s;
       const e = Math.abs(r - MID) + Math.abs(s) * 0.1;
-      if (r > 2.6 && r < 4.1 && e < be && !t.collides(q.x + fx * s, q.z + fz * s, h)) { be = e; best = s; }
+      if (r > CREEP_IN && r < CREEP_OUT && e < be && !t.collides(q.x + fx * s, q.z + fz * s, h)) { be = e; best = s; }
     }
     if (best === null) return null;
     return { k: 'drive', x: q.x + fx * best, z: q.z + fz * best, rev: best < 0, tol: 0.15, maxT: 6, creep: true };
   }
   inReach(d, t) {
+    // the digger's own word where it has one (excavator reachOf: the bed in its dump reach, clear of the circle its house
+    // swings, and the bucket's mouth letting go over the bed), so the foreman and the digger agree on who is in reach
+    if (typeof d.reachOf === 'function') return !!d.reachOf(t);
     const b = t.bedWorld();
     if (typeof d.toLowerPolar === 'function') { const r = d.toLowerPolar(b).r; return r > 2.2 && r < 4.5; }
     return t.bedNear ? t.bedNear(d) : false;
