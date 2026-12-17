@@ -2,7 +2,7 @@
 // that wakes up, drives, digs one scoop at a time, dumps beside itself and goes back to sleep.
 import * as THREE from 'three';
 import { VehicleLights, lampAt } from './lights.js';
-import { tailMarkers } from './machines/kit.js';
+import { tailMarkers, WAKE_GO } from './machines/kit.js';
 import { LoadHeap, shellFloor, stepBucket } from './loadheap.js';
 import { Ride, Heft, wade, trackSag, sagAt, SAG_N } from './ride.js';
 import { toon, addOutlineNormals, outlineMaterial, hazardTexture, grilleTexture, glassTexture } from './toon.js';
@@ -665,6 +665,7 @@ export class Excavator {
   }
 
   wake(nudged = false) {
+    if (this.state !== 'asleep' && this.state !== 'sleeping') return;   // already up (a second wake would start it over)
     this.state = 'waking';
     this.t = 0;
     this.idle = 0;
@@ -778,8 +779,28 @@ export class Excavator {
     this.idle = 0; this.napAfter = null; this.asideGoal = null;
     if (!this.isAwake()) { this.orders.push(p); this.wake(); return true; }
     if (this.state === 'ready' || (this.state === 'driving' && this.drive && (this.drive.aside || this.drive.go))) this.startTarget(p);
-    else this.orders.unshift(p);   // digging: it goes there once this scoop is done (ahead of the rest of a painted patch)
+    else if (this.state === 'digging' || this.state === 'holding' || this.state === 'stowing' || this.state === 'driving') {
+      // row 92: busy with a scoop (or waiting for a truck, folding up, on its way to a dig): it leaves that at once and
+      // goes, the arm coming up to carry on the way; the spot it was on waits, first in line after the move
+      this.breakOff();
+      this.startTarget(p);
+    }
+    else this.orders.unshift(p);   // (parking: it goes there once it has turned round)
     return true;
+  }
+  // stop what it is doing for a move (goTo): a bucketful being tipped goes out now where it was going; a load still in
+  // the bucket stays in it (curled, carried), and the spot it was digging goes back into line, first after the move
+  breakOff() {
+    const T = this.target;
+    if (this.state === 'digging') {
+      if (this.phase === 5 && this.load > 0) this.pourOut(this.load, this.pointOnBucket(TEETH), this.pointOnBucket(CUTTER), this.dump && this.dump.truck);
+      if (this.audio) { this.audio.setScrape(0); this.audio.setPour(0); }
+      this.strain = 0;
+    }
+    this.waitTruck = false;
+    if (T && T.area && !T.go) this.orders.unshift(T);
+    this.target = null; this.drive = null;
+    this.fromPose = { ...this.pose };
   }
   // a painted Region (or an old outline polygon): dig out exactly the painted cells. Paint added while it is still
   // digging joins the area and only the new (or already dug) part gets new spots. With nobody to carry the sand away,
@@ -901,7 +922,8 @@ export class Excavator {
         this.shake = Math.max(0, 1 - this.t / 1.1) * (this.t > 0.15 ? 1 : 0);
         if (this.t > 0.3 && !this.puffed) { this.puffed = true; this.puff(10, 0.35); }
         this.lights = Math.min(1, Math.max(0, (this.t - 0.4) * 3));
-        if (this.t > 1.9) {
+        // row 92: woken by an order (or to make way) it pulls away at once; the arm comes up to carry as it drives
+        if (this.t > 1.9 || (this.t > WAKE_GO && (this.orders.length || this.queued || this.asideGoal))) {
           this.puffed = false; this.state = 'ready'; this.idle = 0;
           if (this.asideGoal) { this.drive = this.asideGoal; this.asideGoal = null; this.state = 'driving'; this.t = 0; }   // woken to make way
           else if (this.parkWanted) this.startPark();
