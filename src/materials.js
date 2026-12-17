@@ -17,6 +17,11 @@
 // (Dec 17, Eddie: "why do all my mounds look the same?": the gaps are widened a little for a toy, in the real order:
 // dry sand a smooth low cone, damp sand steep, soaked sand slumped flat, gravel steep with an uneven stony face and
 // stones rolling on past its foot, clay steep and lumpy; tools/world/heaps.mjs dumps a truck load of each and checks it.)
+// Row 111 (Dec 17, Eddie: "I think the material needs to be universally more cohesive, but not water."): sand, soil,
+// gravel and clay all hold together more: steeper loose heaps, a little more friction on long faces, more cohesion dry
+// and damp (wet more than dry; clay most, then soil, sand, gravel), stickier loads (coh); fresh dumped ground keeps
+// more of its kind's cohesion (sim.js HC_LOOSE). Soaked cohesion (hc[2], also what holds under water), the
+// under-water angles (angSlurry) and everything about how water itself flows are as they were.
 // Row 98 (material-flow-research.md): phi: [dry, damp, soaked] friction angle, the slope a long face of it holds;
 // hc: [dry, damp, soaked] cohesion as a height (m), the straight wall undisturbed ground stands (clay a metre and more,
 // damp sand a sandcastle's, dry sand and gravel none); jit, jitW: how much the angle varies over the ground's lumps
@@ -46,31 +51,31 @@ import { season } from './season.js';
 export const GROUND = [
   { name: 'sand', firm: 0.35, grip: 0.7, wetFirm: 0.22, wetGrip: 0.5,
     firmK: [0.35, 0.6, 0.22], gripK: [0.7, 0.82, 0.5], mMax: 1, wetName: 'soupy', packWet: [0.35, 1.6, 0.2],
-    angDry: 36, angDamp: 80, mPeak: 0.55, angSoaked: 34, angSlurry: 14, loose: [33, 53, 17], phi: [33, 42, 28], hc: [0, 0.35, 0], jit: 0.88, jitW: 0.22, sink: [0.08, 0.025, 0.16],
+    angDry: 36, angDamp: 80, mPeak: 0.55, angSoaked: 34, angSlurry: 14, loose: [35, 56, 20], phi: [34, 44, 28], hc: [0.04, 0.5, 0], jit: 0.88, jitW: 0.22, sink: [0.08, 0.025, 0.16],
     soak: 0.012, hold: 0.05, drain: 0.0007, dryRate: 1, erode: 1, grain: 1,
     vc: 1, settle: 1, psi: 0.3, mStage: 0.25,
-    coh: 2, chunk: 0.42, roll: 0, seep: 1, slump: 0.006, lump: 0.4,
+    coh: 3, chunk: 0.42, roll: 0, seep: 1, slump: 0.006, lump: 0.4,
     col: ['#efd59c', '#c29c62', '#a17c4a'], gcol: ['#e3c487', '#b48f58', '#94703f'] },
   { name: 'soil', firm: 0.55, grip: 0.85, wetFirm: 0.22, wetGrip: 0.38,
     firmK: [0.55, 0.55, 0.22], gripK: [0.85, 0.75, 0.38], mMax: 1, wetName: 'mud', packWet: [0.6, 1.4, 0.3],
-    angDry: 50, angDamp: 74, mPeak: 0.5, angSoaked: 34, angSlurry: 18, loose: [36, 46, 27], phi: [35, 40, 22], hc: [0.12, 0.55, 0.04], jit: 0.78, jitW: 0.4, sink: [0.04, 0.05, 0.2],
+    angDry: 50, angDamp: 74, mPeak: 0.5, angSoaked: 34, angSlurry: 18, loose: [40, 52, 30], phi: [37, 43, 22], hc: [0.2, 0.75, 0.04], jit: 0.78, jitW: 0.4, sink: [0.04, 0.05, 0.2],
     soak: 0.005, hold: 0.06, drain: 0.0008, dryRate: 0.55, erode: 0.75, grain: 1.05,
     vc: 1.6, settle: 0.3, psi: 0.6, mStage: 0.45,
-    coh: 6, chunk: 0.5, roll: 0, seep: 0.3, slump: 0.025, lump: 1,
+    coh: 8, chunk: 0.5, roll: 0, seep: 0.3, slump: 0.025, lump: 1,
     col: ['#9a7150', '#76543a', '#5c412c'], gcol: ['#8c6546', '#6b4b33', '#533a27'] },
   { name: 'gravel', firm: 0.85, grip: 0.8, wetFirm: 0.8, wetGrip: 0.75,
     firmK: [0.85, 0.85, 0.8], gripK: [0.8, 0.8, 0.75], mMax: 1, wetName: 'soaked', packWet: [1, 1, 0.8],
-    angDry: 41, angDamp: 42, mPeak: 0.5, angSoaked: 41, angSlurry: 36, loose: [39, 40, 39], phi: [39, 40, 38], hc: [0, 0.02, 0], jit: 0.8, jitW: 0.5, sink: [0.02, 0.02, 0.03],
+    angDry: 41, angDamp: 42, mPeak: 0.5, angSoaked: 41, angSlurry: 36, loose: [40, 42, 40], phi: [40, 41, 38], hc: [0.01, 0.05, 0], jit: 0.8, jitW: 0.5, sink: [0.02, 0.02, 0.03],
     soak: 0.04, hold: 0.025, drain: 0.045, dryRate: 3, erode: 0.12, grain: 1.35,
     vc: 3, settle: 1.5, psi: 0.1, mStage: 0.1,
-    coh: 1.2, chunk: 0.42, roll: 0.8, seep: 3, slump: 0.003, lump: 0.6,
+    coh: 1.6, chunk: 0.42, roll: 0.8, seep: 3, slump: 0.003, lump: 0.6,
     col: ['#b3aea4', '#94908a', '#7d7a75'], gcol: ['#a7a298', '#8a867f', '#75716b'] },
   { name: 'clay', firm: 0.6, grip: 0.9, wetFirm: 0.32, wetGrip: 0.18,
     firmK: [0.6, 0.55, 0.32], gripK: [0.9, 0.55, 0.18], mMax: 0.72, wetName: 'slick', packWet: [0.5, 1.2, 0.2],
-    angDry: 72, angDamp: 86, mPeak: 0.5, angSoaked: 40, angSlurry: 30, loose: [44, 58, 22], phi: [38, 36, 22], hc: [1.4, 2.6, 0.7], jit: 0.78, jitW: 0.4, sink: [0.01, 0.03, 0.3],
+    angDry: 72, angDamp: 86, mPeak: 0.5, angSoaked: 40, angSlurry: 30, loose: [50, 64, 26], phi: [40, 39, 22], hc: [1.8, 3.2, 0.7], jit: 0.78, jitW: 0.4, sink: [0.01, 0.03, 0.3],
     soak: 0.0004, hold: 0.04, drain: 0, dryRate: 0.22, erode: 0.3, grain: 1.1,
     vc: 3, settle: 0.04, psi: 0.85, mStage: 0.6,
-    coh: 20, chunk: 0.85, roll: 0, seep: 0.02, slump: 0.04, lump: 1.25,
+    coh: 24, chunk: 0.85, roll: 0, seep: 0.02, slump: 0.04, lump: 1.25,
     col: ['#dc9566', '#bf7346', '#a35e38'], gcol: ['#d08a5a', '#b26a40', '#97552f'] },
   // The Nature Preserve's kinds (the sandbox never has them): snow, mud, grey rock, red rock and grass (a thin skin
   // on soil). Rock and red rock are what the mountain and the canyon are made of (Sand.rock holds their walls up);

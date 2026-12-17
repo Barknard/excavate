@@ -27,7 +27,7 @@
 
 import * as THREE from 'three';
 import { toonGradient } from './toon.js';
-import { GROUND, frictionTan } from './sim.js';
+import { GROUND, frictionTan, cohesionAt } from './sim.js';
 
 export const MPM = typeof location !== 'undefined' && /[?&]grains=mpm\b/.test(location.search || '');
 
@@ -41,7 +41,7 @@ const CL = 9;                          // per cluster: x0 y0 z0 sx sy sz node ba
 const GRAV = 10.5;
 const RHO = 1;                         // density (mass = RHO * PVOL)
 const E = 150, NU = 0.3;              // stiffness (per unit density): the speed of sound sqrt(E) x the substep stays near a quarter of DX; a 1 m heap squeezes about 7%
-const MU = E / (2 * (1 + NU)), LA = E * NU / ((1 + NU) * (1 - 2 * NU));
+const MU = E / (2 * (1 + NU)), LA = E * NU / ((1 + NU) * (1 - 2 * NU)), MU_ = MU, LA_ = LA;
 const SUB = 4;                         // substeps a frame (at 60 fps)
 const MELT = 0.35, STILL_V = 0.35;     // a point slower than STILL_V for MELT seconds goes back into the ground
 const MAXAGE = 6;                      // the longest a point stays a point
@@ -54,6 +54,14 @@ const SK = 64, SKD = 0.1;               // the skin (drawn surface over packed p
 const SK_PACK = 0.55;                  // a point this packed (see dn) is part of the body under the skin; looser ones stay lumps
 const TOOL_V = 8;                      // a tool faster than this (m/s) jumped (a reset, a teleport): it pushes nothing
 
+// Row 111 (Eddie: "the material needs to be universally more cohesive, but not water"): a point holds on to its
+// neighbours a little, by its kind and wetness (sim.js cohesionAt, the straight wall that ground stands, in metres).
+// Drucker-Prager with cohesion: the cone's tip moves out to a small stretch, so packed points can pull on each other
+// up to that much before they come apart. COH_K turns a wall height into that stretch (a cohesion of about
+// GRAV x height / 4 per unit density, over the bulk stiffness), at half the undisturbed ground's (a clod off a bucket
+// is loose), and COH_MAX keeps clay from turning to rubber.
+const COH_K = 0.5 * GRAV / 4 / (LA_ + 2 * MU_ / 3), COH_MAX = 0.03;
+function cohOf(m, moist) { return GROUND[m] ? Math.min(COH_MAX, COH_K * cohesionAt(m, moist)) : 0; }
 // friction angle from the ground kind and wetness: tan of the steepest stable slope, as sim.js's settle uses
 function alphaOf(tan) {
   const fa = Math.min(50, Math.max(10, Math.atan(tan) * 180 / Math.PI + 5)), sp = Math.sin(fa * Math.PI / 180);
@@ -68,7 +76,7 @@ export class Mpm {
     this.x = new Float32Array(N * 3); this.x0 = new Float32Array(N * 3); this.v = new Float32Array(N * 3);
     this.C = new Float32Array(N * 9); this.F = new Float32Array(N * 9); this.T = new Float32Array(N * 6);
     this.vol = new Float32Array(N); this.moist = new Float32Array(N); this.mat = new Int8Array(N);
-    this.still = new Float32Array(N); this.age = new Float32Array(N); this.al = new Float32Array(N);
+    this.still = new Float32Array(N); this.age = new Float32Array(N); this.al = new Float32Array(N); this.tc = new Float32Array(N);
     this.rc = new Int16Array(N).fill(-1); this.recv = [];
     this.tint = new Float32Array(N); this.rot = new Float32Array(N * 4);
     // the grids (see clusters): tiles, clusters, a pool of nodes for all the clusters' dense grids, and their ground
@@ -121,7 +129,7 @@ export class Mpm {
     const k = Math.max(1, Math.round(vol / PV));
     const m = mat >= 0 ? mat : s.inside(x, z) ? s.materialAt(x, z) : 0;
     // (row 98: each kind's own friction, damp and soaked, from materials.js phi, as the height field uses)
-    const al = alphaOf(GROUND[m] ? frictionTan(m, moist) : 0.75);
+    const al = alphaOf(GROUND[m] ? frictionTan(m, moist) : 0.75), tc = cohOf(m, moist);
     let ri = -1;
     if (to) { ri = this.recv.indexOf(to); if (ri < 0) { ri = this.recv.length; this.recv.push(to); } }
     for (let q = 0; q < k; q++) {
@@ -135,7 +143,7 @@ export class Mpm {
       this.v[i3] = vx + (Math.random() - 0.5) * jit; this.v[i3 + 1] = vy + (Math.random() - 0.5) * jit; this.v[i3 + 2] = vz + (Math.random() - 0.5) * jit;
       this.C.fill(0, i9, i9 + 9); this.F.fill(0, i9, i9 + 9); this.F[i9] = this.F[i9 + 4] = this.F[i9 + 8] = 1;
       this.T.fill(0, i * 6, i * 6 + 6);
-      this.vol[i] = a; this.moist[i] = moist; this.mat[i] = m; this.al[i] = al;
+      this.vol[i] = a; this.moist[i] = moist; this.mat[i] = m; this.al[i] = al; this.tc[i] = tc;
       this.still[i] = 0; this.age[i] = 0; this.rc[i] = ri; this.tint[i] = Math.random(); this.dn[i] = 0;
       const u = Math.random() * 6.283, w = Math.random() * 2 - 1, r = Math.sqrt(1 - w * w), h = Math.random() * 3.14;
       this.rot[i * 4] = r * Math.cos(u) * Math.sin(h); this.rot[i * 4 + 1] = w * Math.sin(h); this.rot[i * 4 + 2] = r * Math.sin(u) * Math.sin(h); this.rot[i * 4 + 3] = Math.cos(h);
@@ -277,7 +285,7 @@ export class Mpm {
     this.x.copyWithin(i3, l3, l3 + 3); this.v.copyWithin(i3, l3, l3 + 3);
     this.C.copyWithin(i9, l9, l9 + 9); this.F.copyWithin(i9, l9, l9 + 9); this.T.copyWithin(i * 6, l * 6, l * 6 + 6);
     this.rot.copyWithin(i * 4, l * 4, l * 4 + 4);
-    this.vol[i] = this.vol[l]; this.moist[i] = this.moist[l]; this.mat[i] = this.mat[l]; this.al[i] = this.al[l];
+    this.vol[i] = this.vol[l]; this.moist[i] = this.moist[l]; this.mat[i] = this.mat[l]; this.al[i] = this.al[l]; this.tc[i] = this.tc[l];
     this.still[i] = this.still[l]; this.age[i] = this.age[l]; this.rc[i] = this.rc[l]; this.tint[i] = this.tint[l]; this.dn[i] = this.dn[l];
   }
 
@@ -542,10 +550,14 @@ export class Mpm {
     const n00 = c00 * f00 + c01 * f10 + c02 * f20, n01 = c00 * f01 + c01 * f11 + c02 * f21, n02 = c00 * f02 + c01 * f12 + c02 * f22;
     const n10 = c10 * f00 + c11 * f10 + c12 * f20, n11 = c10 * f01 + c11 * f11 + c12 * f21, n12 = c10 * f02 + c11 * f12 + c12 * f22;
     const n20 = c20 * f00 + c21 * f10 + c22 * f20, n21 = c20 * f01 + c21 * f11 + c22 * f21, n22 = c20 * f02 + c21 * f12 + c22 * f22;
-    // pulled apart (det F >= 1, so the Hencky trace is >= 0): sand has no glue, so no stress and no stretch is kept.
-    // F = I stands in for F's rotation: the material is isotropic, so the next stress doesn't depend on it.
+    // pulled apart (det F >= 1, so the Hencky trace is >= 0) with no glue (tc 0, dry sand and gravel): no stress and
+    // no stretch is kept. F = I stands in for F's rotation: the material is isotropic, so the next stress doesn't
+    // depend on it. Points with some glue (row 111) go on to the return mapping below, which keeps up to tc of stretch.
+    const tc = this.tc[p];
     const det = n00 * (n11 * n22 - n12 * n21) - n01 * (n10 * n22 - n12 * n20) + n02 * (n10 * n21 - n11 * n20);
-    if (det >= 1) {
+    // (a point flying free, F still I: no strain, no stress; the quick way out, as before the glue)
+    const free = Math.abs(n00 - 1) + Math.abs(n11 - 1) + Math.abs(n22 - 1) + Math.abs(n01) + Math.abs(n02) + Math.abs(n10) + Math.abs(n12) + Math.abs(n20) + Math.abs(n21) < 1e-7;
+    if ((tc <= 0 && det >= 1) || free || det >= Math.exp(tc)) {
       F[p9] = 1; F[p9 + 1] = 0; F[p9 + 2] = 0; F[p9 + 3] = 0; F[p9 + 4] = 1; F[p9 + 5] = 0; F[p9 + 6] = 0; F[p9 + 7] = 0; F[p9 + 8] = 1;
       const p6 = p * 6; T[p6] = T[p6 + 1] = T[p6 + 2] = T[p6 + 3] = T[p6 + 4] = T[p6 + 5] = 0;
       return;
@@ -580,10 +592,10 @@ export class Mpm {
     const s0 = Math.sqrt(Math.max(a00, 1e-8)), s1 = Math.sqrt(Math.max(a11, 1e-8)), s2 = Math.sqrt(Math.max(a22, 1e-8));
     let e0 = Math.log(s0), e1 = Math.log(s1), e2 = Math.log(s2);
     const tr = e0 + e1 + e2;
-    if (tr >= 0) { e0 = e1 = e2 = 0; }   // pulled apart: sand has no glue, it falls loose
+    if (tr >= tc) { e0 = e1 = e2 = tc / 3; }   // pulled apart past its glue: it holds only that much stretch
     else {
       const m = tr / 3, d0 = e0 - m, d1 = e1 - m, d2 = e2 - m, dn = Math.sqrt(d0 * d0 + d1 * d1 + d2 * d2);
-      const dg = dn + (3 * LA + 2 * MU) / (2 * MU) * tr * this.al[p];
+      const dg = dn + (3 * LA + 2 * MU) / (2 * MU) * (tr - tc) * this.al[p];
       if (dg > 0 && dn > 1e-9) { const k = dg / dn; e0 -= k * d0; e1 -= k * d1; e2 -= k * d2; }
     }
     // F' = F V diag(exp(e)/s) V^T; U = F V diag(1/s); tau = U diag(2 mu e + la tr e) U^T

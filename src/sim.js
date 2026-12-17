@@ -76,7 +76,7 @@ const G_FS = Float32Array.from(GROUND, (g) => rad(g.phi[2]));
 const G_HD = Float32Array.from(GROUND, (g) => g.hc[0]);
 const G_HK = Float32Array.from(GROUND, (g) => g.hc[1]);
 const G_HS = Float32Array.from(GROUND, (g) => g.hc[2]);
-const HC_LOOSE = 0.12, HC_PACK = 1.76; // cohesion x (HC_LOOSE + HC_PACK x pack share, up to half): loose 0.12, undisturbed or rolled 1
+const HC_LOOSE = 0.3, HC_PACK = 1.4;   // cohesion x (HC_LOOSE + HC_PACK x pack share, up to half): loose 0.3, undisturbed or rolled 1 (row 111: was 0.12)
 // the cohesion height (m) of ground g at moisture mm, under water wk, pack share fp: what a straight wall of it holds
 // the friction slope (tan phi) of ground kind g at raw moisture mm, the same as the long-run check uses (MPM reads it)
 export function frictionTan(g, mm) {
