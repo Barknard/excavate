@@ -7,7 +7,7 @@ import { Ride, Heft, rut, wade } from '../ride.js';
 import { gridOf, solidsOf } from '../hull.js';
 import { Region, strokeOf, alongStroke } from '../region.js';
 import { DIGGERS, recruit, letGo, freshPart } from '../team.js';
-import { strainStep } from './strain.js';
+import { strainStep, showRoll, showPuff } from './strain.js';
 import { easeTargets, plantedHeight, plantStep } from './plant.js';
 import { shiftPose } from './shift.js';
 import { HEFT, MAX_TAPS, WAKE_GO, NAP_AFTER, SLEEP_AFTER, ZERO_END, _fg, clamp, clipLine, gatherContacts, gridInside, polyInfo, template, wrapAngle } from './kit.js';
@@ -1271,7 +1271,7 @@ export class Machine {
     const L = this.lights;
     const beaconBusy = this.vlights.update(dt, time, running ? L : 0);
 
-    if (running && this.state !== 'waking' && Math.random() < dt * (0.8 + this.rpm * 5)) this.puff(1, 0.1 + this.rpm * 0.12);
+    if (running && this.state !== 'waking' && showRoll() < dt * (0.8 + this.rpm * 5)) showPuff(this, 1, 0.1 + this.rpm * 0.12);   // (its own dice: strain.js)
     // the load and the arms set the springs' pose; while the body still squats, dives or sloshes keep riding
     this.heftPose(dt);
     if (!this.v) this.heft.rest(dt);

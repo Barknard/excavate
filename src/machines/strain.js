@@ -56,9 +56,17 @@ export function strainPuff(m, v, heard, dt) {
   const S = (m.spec && m.spec.strain && m.spec.strain.puff) || STRAIN_BASE.puff;
   // (a puff is only for show: it draws its smoke on its own dice, so puffing never changes what else happens in the
   // game; with the shared dice a puff moved the skid steer's later turns, tools/ycyclecheck.mjs)
-  const R = Math.random;
-  Math.random = ownDice;
-  try { m.puff(S[0], S[1]); } finally { Math.random = R; }
+  showPuff(m, S[0], S[1]);
   m.puffs = (m.puffs || 0) + 1;
   return true;
+}
+
+// row 106: any puff only for show (the strain puff above, the light exhaust a running engine breathes out, Machine.update
+// and excavator.js), drawn on these dice: when, how big and the smoke itself, so how hard an engine works never moves
+// the game's shared dice (they steer routes, bites and slides)
+export const showRoll = ownDice;
+export function showPuff(m, n, size) {
+  const R = Math.random;
+  Math.random = ownDice;
+  try { m.puff(n, size); } finally { Math.random = R; }
 }
