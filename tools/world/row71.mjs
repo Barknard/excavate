@@ -39,8 +39,18 @@ function patch(x, z, r, g, m, dip = 0) {
     if ((i - ci) ** 2 + (j - cj) ** 2 > rc * rc) continue;
     s.h[k] = h0 - dip; s.w[k] = 0; ks.push(k);
   }
-  s.wakeCells(Math.floor(ci - rc - 11), Math.floor(cj - rc - 11), Math.ceil(ci + rc + 11), Math.ceil(cj + rc + 11));
-  s.markDirtyCells(Math.floor(ci - rc - 11), Math.floor(cj - rc - 11), Math.ceil(ci + rc + 11), Math.ceil(cj + rc + 11));
+  // ...and a gentle ramp from the flattened square out to the ground round it, so the square's edge is no cliff: a
+  // tall raw edge of near-limit clay slumps on its own (as it should, now that what slides off it stays wet) and its
+  // collapse would reach the pool and let it out, which is not what this checks
+  const e0 = rc + 10, e1 = rc + 34;
+  for (let j = Math.floor(cj - e1); j <= cj + e1; j++) for (let i = Math.floor(ci - e1); i <= ci + e1; i++) {
+    const di = Math.abs(i - ci), dj = Math.abs(j - cj), d = Math.max(di, dj);
+    if (d <= e0 + 0.5 || d > e1) continue;
+    const k = j * n + i, f = (d - e0) / (e1 - e0);
+    s.h[k] = h0 + (s.h[k] - h0) * f * f * (3 - 2 * f);
+  }
+  s.wakeCells(Math.floor(ci - rc - 35), Math.floor(cj - rc - 35), Math.ceil(ci + rc + 35), Math.ceil(cj + rc + 35));
+  s.markDirtyCells(Math.floor(ci - rc - 35), Math.floor(cj - rc - 35), Math.ceil(ci + rc + 35), Math.ceil(cj + rc + 35));
   return ks;
 }
 const avg = (ks, a) => ks.reduce((t, k) => t + a[k], 0) / ks.length;
