@@ -106,6 +106,8 @@ ${DAMP_KNOTS.slice(1).map((v, j) => `  ${j ? 'else ' : ''}if (m < ${kn[j + 1]}) 
     this.marksLive = 0.5; this.marksClock = 0.5; this.marksFade = 0.5;   // (fractions from the start: see sim.js DOUBLE_FIELDS)
     this.marksLive = 0; this.marksClock = 0; this.marksFade = 0; this.inked = null;
     this.bend = null; this.spans = null; this.sandArrs = null; this.waterArrs = null;
+    this.lastH = null; this.lastW = null; this.lastMat = null; this.sbHit = false;
+    this.hRect = new Int32Array(sand.nb * sand.nb * 4);   // each block's cells whose height changed this frame (for the dent measure)   // what each cell was last drawn with (sandBlock)
     this.wStale0 = sand.n; this.wStale1 = -1;   // water rows that missed a redraw while the water was off (update)
     const half = sand.size / 2;
     geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 4, 0), half * 1.75);
@@ -480,8 +482,8 @@ ${DAMP_KNOTS.slice(1).map((v, j) => `  ${j ? 'else ' : ''}if (m < ${kn[j + 1]}) 
     if (this.gmat2 && !this.bend) this.bend = new Float32Array(n * n);
     // per band of block rows, the vertex columns touched (c0 > c1: none), so only those parts of the rows go up: the
     // sand's (one cell round each block, for the normals), the dent measure's (three cells round), the water's
-    const sp = this.spans || (this.spans = { c0: new Int32Array(nb), c1: new Int32Array(nb), r0: new Int32Array(nb), r1: new Int32Array(nb), w0: new Int32Array(nb), w1: new Int32Array(nb) });
-    sp.c0.fill(n); sp.c1.fill(-1); sp.r0.fill(n); sp.r1.fill(-1); sp.w0.fill(n); sp.w1.fill(-1);
+    const sp = this.spans || (this.spans = { c0: new Int32Array(nb), c1: new Int32Array(nb), y0: new Int32Array(nb), y1: new Int32Array(nb), v0: new Int32Array(nb), v1: new Int32Array(nb), q0: new Int32Array(nb), q1: new Int32Array(nb), r0: new Int32Array(nb), r1: new Int32Array(nb), w0: new Int32Array(nb), w1: new Int32Array(nb) });
+    sp.c0.fill(n); sp.c1.fill(-1); sp.y0.fill(n); sp.y1.fill(-1); sp.v0.fill(n); sp.v1.fill(-1); sp.q0.fill(n); sp.q1.fill(-1); sp.r0.fill(n); sp.r1.fill(-1); sp.w0.fill(n); sp.w1.fill(-1);
     let anyWater = false, anySand = false;
     const wetNow = s.waterTotal > 0 || s.waterOn;
     const did = this.didB || (this.didB = new Uint8Array(nb * nb));
@@ -489,9 +491,10 @@ ${DAMP_KNOTS.slice(1).map((v, j) => `  ${j ? 'else ' : ''}if (m < ${kn[j + 1]}) 
       const b = bj * nb + bi;
       if (!s.dirty[b] && !force) continue;
       s.dirty[b] = 0;
+      if (this.sandBlock(b, bi, bj, sp, force)) anyWater = true;
+      if (!this.sbHit) continue;
       anySand = true;
-      if (this.gmat2) did[b] = 1;
-      if (this.sandBlock(b, bi, bj, sp)) anyWater = true;
+      if (this.gmat2 && this.hRect[b * 4 + 1] >= 0) did[b] = 1;
     }
     // the dent measure for the elevation lines (roughFrom) reaches three cells round each changed block: worked out
     // once for each run of changed blocks along a row of blocks (side by side they share most of it), not block by block
@@ -505,9 +508,9 @@ ${DAMP_KNOTS.slice(1).map((v, j) => `  ${j ? 'else ' : ''}if (m < ${kn[j + 1]}) 
     if (anySand) {
       for (let bj = 0; bj < nb; bj++) {
         if (sp.c1[bj] < sp.c0[bj]) continue;
-        const r0 = Math.max(0, bj * B - 1), r1 = Math.min(n - 1, (bj + 1) * B);
+        const r0 = sp.y0[bj], r1 = sp.y1[bj];
         this.queueRows(sandArrs, r0, r1, sp.c0[bj], sp.c1[bj]);
-        if (g2Arrs) this.queueRows(g2Arrs, Math.max(0, bj * B - M), Math.min(n - 1, (bj + 1) * B + M - 1), sp.r0[bj], sp.r1[bj]);
+        if (g2Arrs && sp.r1[bj] >= sp.r0[bj]) this.queueRows(g2Arrs, sp.q0[bj], sp.q1[bj], sp.r0[bj], sp.r1[bj]);
         if (wet) this.queueRows(waterArrs, r0, r1, sp.c0[bj], sp.c1[bj]);
         else { this.wStale0 = Math.min(this.wStale0, r0); this.wStale1 = Math.max(this.wStale1, r1); }
       }
@@ -524,7 +527,7 @@ ${DAMP_KNOTS.slice(1).map((v, j) => `  ${j ? 'else ' : ''}if (m < ${kn[j + 1]}) 
       if (this.waterBlock(b, bi, bj, sp)) anyWater = true;
     }
     if (wAny) {
-      for (let bj = 0; bj < nb; bj++) if (sp.w1[bj] >= sp.w0[bj]) this.queueRows(waterArrs, Math.max(0, bj * B - 1), Math.min(n - 1, (bj + 1) * B), sp.w0[bj], sp.w1[bj]);
+      for (let bj = 0; bj < nb; bj++) if (sp.w1[bj] >= sp.w0[bj]) this.queueRows(waterArrs, sp.v0[bj], sp.v1[bj], sp.w0[bj], sp.w1[bj]);
       if (anyWater) this.water.visible = true;
     }
     // water is back after dry digging: send the rows it missed
@@ -546,19 +549,58 @@ ${DAMP_KNOTS.slice(1).map((v, j) => `  ${j ? 'else ' : ''}if (m < ${kn[j + 1]}) 
   // update() for one block whose sand changed: the mesh's rows, normals, colour inputs and water over it. Returns
   // whether any water shows there. (Its own method so V8 keeps update() in fast code: as one big loop it fell out of
   // it every frame; tools/world/draws.mjs TIME=1)
-  sandBlock(b, bi, bj, sp) {
-    const s = this.sand, n = s.n, B = BLOCK, M = ROUGH_REACH;
+  sandBlock(b, bi, bj, sp, full) {
+    const s = this.sand, n = s.n, B = BLOCK;
     const h = s.h, m = s.m, w = s.w, dx = s.dx, gmat = s.mat, ga = this.gmat.array, pk = s.pack, g2 = this.gmat2 ? this.gmat2.array : null;
     const pos = this.pos.array, nrm = this.nrm.array, col = this.col.array;
     const wpos = this.wpos.array, wdep = this.wdep.array, wflow = this.wflow.array, vx = s.vx, vz = s.vz;
-    const bend = this.bend;
-    const j0 = Math.max(0, bj * B - 1), j1 = Math.min(n - 1, (bj + 1) * B);
-    const i0 = Math.max(0, bi * B - 1), i1 = Math.min(n - 1, (bi + 1) * B);
-    if (i0 < sp.c0[bj]) sp.c0[bj] = i0; if (i1 > sp.c1[bj]) sp.c1[bj] = i1;
+    const J0 = Math.max(0, bj * B - 1), J1 = Math.min(n - 1, (bj + 1) * B);
+    const I0 = Math.max(0, bi * B - 1), I1 = Math.min(n - 1, (bi + 1) * B);
+    const lh = this.lastH || (this.lastH = new Float32Array(n * n)), lw = this.lastW || (this.lastW = new Float32Array(n * n));
+    const lm = this.lastMat || (this.lastMat = new Uint8Array(n * n));
+    const bi0 = bi * B, bi1 = bi0 + B - 1, bj0 = bj * B, bj1 = bj0 + B - 1;
+    let i0 = I0, i1 = I1, j0 = J0, j1 = J1;
     let bw = 0;   // any water drawn in this block or the cells round it (the water's index, see wetIndex)
+    if (!full) {
+      // row 76: only the cells that changed since this block was last drawn, and the ones round them (their normals and
+      // shore lean on their neighbours), are written and sent. A block is often marked when nothing in it moved, and a
+      // dig changes a few dozen of its cells, not all 324. A cell's own colour inputs are read back from the mesh's
+      // arrays (moisture, packing, kind of ground, the water's flow); height and water depth, which its neighbours'
+      // normals and shore lean on, from copies only the block owning the cell keeps (lastH, lastW), since the block
+      // beside it may already have redrawn it as part of its ring without redrawing its neighbours on this side
+      const prevH = this.prevH, P = WATER_PACE;
+      let x0 = n, x1 = -1, y0 = n, y1 = -1, hx0 = n, hx1 = -1, hy0 = n, hy1 = -1;
+      for (let j = J0; j <= J1; j++) for (let i = I0, k = j * n + I0; i <= I1; i++, k++) {
+        const wk = w[k], hk = h[k];
+        if (wk > 0.004) bw = 1;
+        let hc = pos[k * 3 + 1] !== hk, wc = false;
+        if (i >= bi0 && i <= bi1 && j >= bj0 && j <= bj1) {
+          if (lh[k] !== hk) { lh[k] = hk; hc = true; }
+          if (lw[k] !== wk) { lw[k] = wk; wc = true; }
+        }
+        if (hc) { if (i < hx0) hx0 = i; if (i > hx1) hx1 = i; if (j < hy0) hy0 = j; if (j > hy1) hy1 = j; }
+        const c = hc || wc || col[k * 3] !== m[k] || gmat[k] !== lm[k] || (pk && ga[k * 4 + 3] !== pk[k])
+          || (vx && (wflow[k * 2] !== Math.fround(vx[k] * P) || wflow[k * 2 + 1] !== Math.fround(vz[k] * P)));
+        if (c) {
+          if (prevH[k] < 0) prevH[k] = hk;
+          if (i < x0) x0 = i; if (i > x1) x1 = i; if (j < y0) y0 = j; if (j > y1) y1 = j;
+        }
+      }
+      if (this.wB[b] !== bw) { this.wB[b] = bw; this.wBChanged = true; }
+      const hr = this.hRect; hr[b * 4] = hx0; hr[b * 4 + 1] = hx1; hr[b * 4 + 2] = hy0; hr[b * 4 + 3] = hy1;
+      this.sbHit = x1 >= 0;
+      if (x1 < 0) return bw;
+      i0 = Math.max(I0, x0 - 1); i1 = Math.min(I1, x1 + 1); j0 = Math.max(J0, y0 - 1); j1 = Math.min(J1, y1 + 1);
+    } else { const hr = this.hRect; hr[b * 4] = I0; hr[b * 4 + 1] = I1; hr[b * 4 + 2] = J0; hr[b * 4 + 3] = J1; }
+    this.sbHit = true;
+    if (i0 < sp.c0[bj]) sp.c0[bj] = i0; if (i1 > sp.c1[bj]) sp.c1[bj] = i1;
+    if (j0 < sp.y0[bj]) sp.y0[bj] = j0; if (j1 > sp.y1[bj]) sp.y1[bj] = j1;
+    let bw2 = 0;
     for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
       const k = j * n + i;
       const hk = h[k];
+      lm[k] = gmat[k];
+      if (full) { lh[k] = hk; lw[k] = w[k]; }
       pos[k * 3 + 1] = hk;
       const ph = this.prevH[k];
       if (ph >= 0 && Math.abs(hk - ph) > 0.035) { this.eraseCell(i, j); this.prevH[k] = hk; }
@@ -583,50 +625,71 @@ ${DAMP_KNOTS.slice(1).map((v, j) => `  ${j ? 'else ' : ''}if (m < ${kn[j + 1]}) 
       wdep[k] = wk;
       if (wk <= 0.004) this.shoreVertex(k, i, j);
       if (vx) { wflow[k * 2] = vx[k] * WATER_PACE; wflow[k * 2 + 1] = vz[k] * WATER_PACE; }
-      if (wk > 0.004) bw = 1;
+      if (wk > 0.004) bw2 = 1;
     }
-    if (this.wB[b] !== bw) { this.wB[b] = bw; this.wBChanged = true; }
-    return bw;
+    if (!full) return bw;
+    if (this.wB[b] !== bw2) { this.wB[b] = bw2; this.wBChanged = true; }
+    return bw2;
   }
 
   // the dent measure (roughFrom, into gmat2's first byte) three cells round each run of changed blocks (did: the blocks
   // sandBlock just did; cleared here) along each row of blocks
   roughRuns(did, sp) {
-    const s = this.sand, n = s.n, nb = s.nb, B = BLOCK, M = ROUGH_REACH, h = s.h, bend = this.bend, g2 = this.gmat2.array;
+    const s = this.sand, n = s.n, nb = s.nb, B = BLOCK, M = ROUGH_REACH, h = s.h, bend = this.bend, g2 = this.gmat2.array, hr = this.hRect;
     for (let bj = 0; bj < nb; bj++) {
-      const J0 = Math.max(0, bj * B - M), J1 = Math.min(n - 1, (bj + 1) * B + M - 1);
       for (let bi = 0; bi < nb; bi++) {
         if (!did[bj * nb + bi]) continue;
         let be = bi;
         while (be + 1 < nb && did[bj * nb + be + 1]) be++;
-        for (let q = bi; q <= be; q++) did[bj * nb + q] = 0;
-        const I0 = Math.max(0, bi * B - M), I1 = Math.min(n - 1, (be + 1) * B + M - 1);
+        // row 76: only as far as the dent measure reaches (M cells) round the cells whose height changed
+        let x0 = n, x1 = -1, y0 = n, y1 = -1;
+        for (let q = bi; q <= be; q++) {
+          const b = bj * nb + q; did[b] = 0;
+          if (hr[b * 4] < x0) x0 = hr[b * 4]; if (hr[b * 4 + 1] > x1) x1 = hr[b * 4 + 1];
+          if (hr[b * 4 + 2] < y0) y0 = hr[b * 4 + 2]; if (hr[b * 4 + 3] > y1) y1 = hr[b * 4 + 3];
+        }
+        const I0 = Math.max(0, x0 - M), I1 = Math.min(n - 1, x1 + M), J0 = Math.max(0, y0 - M), J1 = Math.min(n - 1, y1 + M);
         bendField(h, n, I0 - 1, I1 + 1, J0 - 1, J1 + 1, bend);
         for (let j = J0; j <= J1; j++) for (let i = I0, k = j * n + I0; i <= I1; i++, k++) g2[k * 4] = roughFrom(bend, n, i, j);
         if (I0 < sp.r0[bj]) sp.r0[bj] = I0; if (I1 > sp.r1[bj]) sp.r1[bj] = I1;
+        if (J0 < sp.q0[bj]) sp.q0[bj] = J0; if (J1 > sp.q1[bj]) sp.q1[bj] = J1;
         bi = be;
       }
     }
   }
 
+
   // update() for one block whose water alone moved: the water layer over unchanged sand. Returns whether any water
   // shows there.
   waterBlock(b, bi, bj, sp) {
     const s = this.sand, n = s.n, B = BLOCK;
-    const h = s.h, w = s.w, wpos = this.wpos.array, wdep = this.wdep.array, wflow = this.wflow.array, vx = s.vx, vz = s.vz;
-    const j0 = Math.max(0, bj * B - 1), j1 = Math.min(n - 1, (bj + 1) * B);
-    const i0 = Math.max(0, bi * B - 1), i1 = Math.min(n - 1, (bi + 1) * B);
+    const h = s.h, w = s.w, wpos = this.wpos.array, wdep = this.wdep.array, wflow = this.wflow.array, vx = s.vx, vz = s.vz, lw = this.lastW;
+    const J0 = Math.max(0, bj * B - 1), J1 = Math.min(n - 1, (bj + 1) * B);
+    const I0 = Math.max(0, bi * B - 1), I1 = Math.min(n - 1, (bi + 1) * B);
+    const bi0 = bi * B, bi1 = bi0 + B - 1, bj0 = bj * B, bj1 = bj0 + B - 1, P = WATER_PACE;
+    // row 76: as sandBlock, only the cells whose water changed and the ones round them (the shore leans on them). Water
+    // depth is checked against the copy the block owning the cell keeps (lastW), the flow against what was drawn
+    let bw = 0, x0 = n, x1 = -1, y0 = n, y1 = -1;
+    for (let j = J0; j <= J1; j++) for (let i = I0, k = j * n + I0; i <= I1; i++, k++) {
+      const wk = w[k];
+      if (wk > 0.004) bw = 1;
+      let c = wflow[k * 2] !== Math.fround(vx[k] * P) || wflow[k * 2 + 1] !== Math.fround(vz[k] * P);
+      if (lw === null) c = true;
+      else if (i >= bi0 && i <= bi1 && j >= bj0 && j <= bj1 && lw[k] !== wk) { lw[k] = wk; c = true; }
+      if (c) { if (i < x0) x0 = i; if (i > x1) x1 = i; if (j < y0) y0 = j; if (j > y1) y1 = j; }
+    }
+    if (this.wB[b] !== bw) { this.wB[b] = bw; this.wBChanged = true; }
+    if (x1 < 0) return bw;
+    const i0 = Math.max(I0, x0 - 1), i1 = Math.min(I1, x1 + 1), j0 = Math.max(J0, y0 - 1), j1 = Math.min(J1, y1 + 1);
     if (i0 < sp.w0[bj]) sp.w0[bj] = i0; if (i1 > sp.w1[bj]) sp.w1[bj] = i1;
-    let bw = 0;
+    if (j0 < sp.v0[bj]) sp.v0[bj] = j0; if (j1 > sp.v1[bj]) sp.v1[bj] = j1;
     for (let j = j0; j <= j1; j++) for (let i = i0, k = j * n + i0; i <= i1; i++, k++) {
       const wk = w[k];
       wpos[k * 3 + 1] = wk > 0.004 ? h[k] + wk : h[k] - 0.03;
       wdep[k] = wk;
       if (wk <= 0.004) this.shoreVertex(k, i, j);
       wflow[k * 2] = vx[k] * WATER_PACE; wflow[k * 2 + 1] = vz[k] * WATER_PACE;
-      if (wk > 0.004) bw = 1;
     }
-    if (this.wB[b] !== bw) { this.wB[b] = bw; this.wBChanged = true; }
     return bw;
   }
 
