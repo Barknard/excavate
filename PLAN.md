@@ -150,6 +150,24 @@ In the current codebase (`src/daylight.js:32-45`):
 
 ---
 
+## Part 3b — Material Look & Art Direction Research *(added after playtest feedback: "the visualization of the material looks wrong")*
+
+**Problem.** The physics can be right while the picture still reads as wrong. Today every ground kind is a flat vertex-colour ramp (`GROUND[].col/gcol`, 3 hex values) run through `MeshToonMaterial` with a toon gradient and a mixed-in shader (`terrain.js`). Clay, soil and sand differ mostly by hue. Nothing in the picture says *grain*, *clod*, *wet sheen*, *smear* or *cut face*.
+
+**Research tasks (a dedicated Art/Visual-Research agent; output: `docs/MATERIAL_LOOK.md` with references, a per-material visual spec table and 3–5 prototype comparison screenshots).**
+1. **Reference study:** photos and footage of real excavation: dry/damp/wet sand, NC red clay vs grey clay (smooth, glossy and smeared when wet; hard blocky cut faces when dry), topsoil (dark, crumbly), gravel, rock. For each: colour under sun vs shade, how it darkens when wet, surface sheen, clod/crumb scale, and how a fresh cut face differs from a weathered surface.
+2. **Stylised-rendering survey:** how cozy construction and sandbox games (and stylised terrain in general) show soil: clod and crumb normal maps, triplanar detail, slope-based colour (steep faces show fresh sub-soil), height-based strata bands on cut walls, ambient-occlusion darkening in trenches, wet-darkening and specular glint, contact shadows under rocks.
+3. **Prototype passes, A/B tested on an older iPad (cost budget: at most about 2 extra texture taps per pixel):**
+   - per-kind tileable detail normal/albedo (grain vs clods vs crumb), triplanar so steep piles don't stretch;
+   - a moisture-driven colour darkening and sheen curve (same `m` value the physics already uses);
+   - visible strata bands on trench walls (driven by the real layer data from Part 1.4, not the fake shader strata);
+   - slope/AO shading that makes heaps read as piles instead of smooth cones;
+   - a clod/crumb scatter on fresh dumps that settles smoother as the pile relaxes.
+4. **Art-direction decision:** keep the soft toon look or move to a richer "painted realism" look. The user decides from the screenshots (Advanced and Simple modes should read as the same world, with Simple a little softer and more saturated).
+5. **Guardrail:** the look must follow the directional light (Part 3): detail needs a low sun to show relief, and shadows must fall on clods and rocks.
+
+**Where it lands in the phases:** the research and prototypes run in parallel with Phase 0 and 1; the chosen look ships in Phase 2 (renderer and lighting). The cheapest wins (moisture darkening, slope shading) may ship in a Phase 0 build for playtest.
+
 ## Part 4 — Performance Overhaul, Crash Immunity & `100×` Older-iPad Streaming Architecture
 
 ### 4.1 System Architecture Diagram
