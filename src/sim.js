@@ -225,7 +225,7 @@ const ICE_ON = season.now === 'winter', ICE_RATE = 0.006, ICE_MIN = 0.003, ICE_K
 // ...and it thaws when the sun is warm on it (thaw, set by weather.js: a sunny winter afternoon, any warmer season),
 // this much depth a paced second at full sun, back into water that runs off or soaks into the snow (a wet, darker
 // patch where it was). Looked at every ICE_EVERY frames.
-const ICE_THAW = 0.00025, ICE_EVERY = 10;
+const ICE_THAW = 0.00025, ICE_EVERY = 10, ICE_WARM = 0.6;
 export const ICE_FEEL = { firm: 0.95, grip: 0.42, wetGrip: 0.34 };
 // the preserve's live river (setRiver with live: see stepSprings): where its water comes into the window and where it
 // runs out. SPRING_R: how far round its middle the water comes in (no wider than its channel); OUT_RATE: how fast the
@@ -1906,7 +1906,7 @@ export class Sand {
     const pushMark = this.pushN > 0 ? this.riverMark : null;
     const fedMark = this.bedFed ? this.riverMark : null, seep = BED_SEEP * dt;   // (row 96: see feedRiver)
     let seeped = 0, iceGrew = false;
-    const iceA = ICE_RATE * dt;
+    const iceA = ICE_RATE * dt * (1 - ICE_WARM * this.thaw);   // (row 95: freezing goes on on a warm afternoon, slower)
     const bi = b % nb, bj = (b / nb) | 0;
     const iS = bi * B, iE = Math.min(n, iS + B), jS = bj * B, jE = Math.min(n, jS + B);
     if (!wetB[b]) {
@@ -1943,7 +1943,9 @@ export class Sand {
         }
         // row 95: in winter a puddle on snow or ice freezes (not the river's or the lake's water), and stays as ice
         // (no thicker than ICE_MAX: water the river keeps spilling onto a bank freezes into a rim, not a wall)
-        if (ICE_ON && this.thaw < 0.05 && wk > ICE_MIN && shore[k] < 254 && (mat[k] === 4 || (this.ice !== null && this.iced(k)))) {
+        // (the sandbox stands in a snowy yard in winter, far null: a puddle anywhere in the box freezes; in the preserve
+        // only on its snow. A warm afternoon slows the freezing (iceA) and thaws ice with no water on it: meltIce)
+        if (ICE_ON && wk > ICE_MIN && shore[k] < 254 && (mat[k] === 4 || this.far === null || (this.ice !== null && this.iced(k)))) {
           if (this.ice === null) { this.ice = new Float32Array(this.n * this.n).fill(NaN); this.iceB = new Float32Array(this.n * this.n); }
           const ice = this.ice, was = this.iced(k);
           if (!was) { if (ice[k] !== ice[k]) this.iceList.push(k); this.iceB[k] = h[k]; }
