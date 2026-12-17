@@ -65,7 +65,7 @@ import { RightOfWay } from './rightofway.js';   // (row 108) who goes first wher
 import { onFresh } from './machines/pump.js';   // (row 48) concrete still setting
 
 const TICK = 0.25;                 // seconds between the foreman's looks at the site
-const STUCK_T = 2;                 // seconds without getting anywhere before a driving machine backs out (stuckTick)
+const STUCK_T = 2, CREEP_T = 10;                 // seconds without getting anywhere before a driving machine backs out (stuckTick)
 const NOGO_T = 45;                 // how long it keeps clear of the spot it got stuck on
 const SWING_R = 5.7;               // excavator reach (4.6) plus tail swing and a little room
 const QUEUE_D = SWING_R + 3.4;     // trucks wait this far from the digger
@@ -238,17 +238,26 @@ export class Foreman {
       const p = m.root.position, s = m.steps && m.steps[0];
       const W = m._stk || (m._stk = { x: p.x, z: p.z, t: 0, bd: Infinity, step: null, tries: 0 });
       const driving = s && s.k === 'drive' && !s.hold && !s.work && !s.backout && !s.giveWay && !s.aside && !s.search && !m.parked && !asleep(m) && (s.t || 0) > 1;
-      if (!driving || W.step !== s) { W.step = driving ? s : null; W.t = 0; W.x = p.x; W.z = p.z; W.h = m.heading; W.bd = Infinity; if (!driving) W.tries = 0; continue; }
+      if (!driving || W.step !== s) { W.step = driving ? s : null; W.t = 0; W.gt = 0; W.x = p.x; W.z = p.z; W.h = m.heading; W.bd = Infinity; if (!driving) W.tries = 0; continue; }
       if (this.now - (m._freshT ?? -9) < 1) { W.t = 0; continue; }   // waiting at the edge of a fresh pour (freshGate)
       if (this.row.waiting(m)) { W.t = 0; continue; }   // waiting its turn for the space ahead (row 108)
       const gd = Math.hypot(s.x - p.x, s.z - p.z);
       // getting somewhere: a third of a metre, nearer the goal, or turning (a crawler pivoting round on the spot)
       const dh = Math.abs(Math.atan2(Math.sin(m.heading - (W.h ?? m.heading)), Math.cos(m.heading - (W.h ?? m.heading))));
-      if (Math.hypot(p.x - W.x, p.z - W.z) > 0.35 || gd < W.bd - 0.3 || dh > 0.3) { W.x = p.x; W.z = p.z; W.h = m.heading; W.bd = Math.min(W.bd, gd); W.t = 0; continue; }
-      if ((W.t += TICK) < STUCK_T) continue;
+      // (row 80) moving is not getting anywhere: a wheeled machine sliding up and back down a slope too steep for it
+      // moves all the time and never nearer; with no route to follow, CREEP_T of that counts as stuck too
+      const better = gd < W.bd - 0.3;
+      W.gt = better ? 0 : (W.gt || 0) + TICK;
+      if (Math.hypot(p.x - W.x, p.z - W.z) > 0.35 || better || dh > 0.3) {
+        W.x = p.x; W.z = p.z; W.h = m.heading; W.bd = Math.min(W.bd, gd); W.t = 0;
+        if (W.gt < CREEP_T || s.route) continue;
+        W.gt = 0;
+      } else if ((W.t += TICK) < STUCK_T) continue;
       W.t = 0;
       const rad = m.radius || 1.6;
-      if (this.fleet.some((o) => o !== m && o.root && !o.prop && Math.hypot(o.root.position.x - p.x, o.root.position.z - p.z) < rad + (o.radius || 1.6) + 0.6)) continue;
+      // (row 80) a machine beside it can still move off and free it; the tower crane never will (a grader sat 60 s on
+      // the ridge against the crane's footing)
+      if (this.fleet.some((o) => o !== m && o.root && !o.prop && !o.fixed && Math.hypot(o.root.position.x - p.x, o.root.position.z - p.z) < rad + (o.radius || 1.6) + 0.6)) continue;
       // what it is up against: the ground just ahead of the way it was going
       // which way it was pushing: toward whatever last stopped it, else the way the wheels were turning
       let dir = m.reversing ? -1 : 1;
@@ -280,6 +289,7 @@ export class Foreman {
       // a leg of a planned route goes (it may lead over the very spot): the drive it was part of plans again from there
       while (m.steps[0] && m.steps[0].leg) m.steps.shift();
       const nx = m.steps[0];
+      if (nx && nx.k === 'drive' && nx.routeTries > 5) { nx.noRoute = false; nx.routeTries = 0; }   // it gave up on short routes (machine.js followRoute), not a step meant to go straight
       if (nx && nx.k === 'drive') { nx.route = null; nx.search = null; nx.legsDone = false; nx.replan = true; nx.turned = 0; nx.wide = true; }   // replan: legs only for a drive that got stuck (machine.js); wide: its new plan may look far round (nav.js)
       m.steps.unshift({ k: 'drive', x: bx, z: bz, rev: back === (dir > 0), tol: 0.6, maxT: 7, noRoute: true, backout: true, touch: true });
       m.v = 0; m.drive = null; m.kf = 0; m.kt = 0; m.esc = null; m.blockT = 0;   // no wriggle left over from the drive it was stuck on
