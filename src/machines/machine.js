@@ -8,7 +8,7 @@ import { gridOf, solidsOf } from '../hull.js';
 import { Region, strokeOf, alongStroke } from '../region.js';
 import { DIGGERS, recruit, letGo, freshPart } from '../team.js';
 import { strainStep } from './strain.js';
-import { plantedHeight, plantStep } from './plant.js';
+import { easeTargets, plantedHeight, plantStep } from './plant.js';
 import { HEFT, MAX_TAPS, NAP_AFTER, SLEEP_AFTER, ZERO_END, _fg, clamp, clipLine, gatherContacts, gridInside, polyInfo, template, wrapAngle } from './kit.js';
 // row 67: the body's own grid for its underside (ride.js setUnder), one per kind. Made here and not through hullsOf, which
 // would fix the machine's hull before its model is finished (a log truck's crane then clashed with its own deck)
@@ -139,6 +139,7 @@ export class Machine {
     if (k >= 1) { H.sense(this.sand, ps.x, ps.z); H.motion(0); } else H.motion(dt, this.v, this.kappa);
     H.apply(R);
     R.aim(this.groundFn, ps.x, ps.z, this.heading);
+    easeTargets(this, R, dt);   // (plant.js: a planted truck's pose changes slowly)
     if (k >= 1) R.snap(); else R.step(dt);
     ps.y = R.y - this.sinkY; this.pitch = R.pitch; this.roll = R.roll;
     this.root.rotation.set(this.pitch, this.heading, this.roll, 'YXZ');

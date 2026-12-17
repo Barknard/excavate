@@ -8,6 +8,7 @@ import { _w } from './machine.js';
 import { partLocal } from '../grains.js';
 import { LoadHeap } from '../loadheap.js';
 import { plant } from './plant.js';
+import { SLIDE, slideStep, gateStep } from './slide.js';
 
 const _hp = { x: 0, h: 0 };
 
@@ -282,12 +283,13 @@ export class DumpTruck extends TruckBase {
     this.bedRam = new Ram(this.model, 0.1, 0.5, CH);
     this._a = new THREE.Vector3(0, 0.5, 0.5); this._b = new THREE.Vector3();
     this.spd0 = 0; this.ax = 0; this.az = 0;
+    this.slide = {}; this.gateS = {}; this.gateA = 0;   // row 102 (slide.js)
     this.applyBed();
   }
   applyBed() {
     const th = -this.tilt, P = DUMP.PIV;
     this.bed.rotation.x = th;
-    this.gate.rotation.x = Math.min(0.9, this.tilt * 1.4);
+    this.gate.rotation.x = this.gateA || 0;   // row 102: the tailgate hangs from its top hinge and swings (gateStep)
     const y0 = -0.02, z0 = 2.3;
     this._b.set(0, P[1] + y0 * Math.cos(th) - z0 * Math.sin(th), P[2] + y0 * Math.sin(th) + z0 * Math.cos(th));
     this.bedRam.set(this._a, this._b);
@@ -327,15 +329,24 @@ export class DumpTruck extends TruckBase {
   }
   // sand slides out of the tipped bed behind the truck: grains of it, thrown from the tailgate (the bed's hinge end,
   // across its width), faster the steeper the bed. boost: a quicker run (the last of it as the bed comes down).
+  // Row 102: while the bed rises and stands up the load slides out in stages, a slab at a time, as its material allows
+  // (slide.js); as the bed comes down (boost) whatever is left runs out steadily as before.
   pour(dt, boost = 1) {
-    if (this.load <= 0 || this.tilt < 0.3 && boost < 2) return;
-    const want = this.capacity * dt / 3.6 * boost * clamp((this.tilt - 0.25) / 0.5, 0.25, 1.3);
+    if (this.load <= 0) { this.slide.rush = 0; return; }
+    let want;
+    if (boost > 1) {
+      if (this.tilt < 0.3 && boost < 2) return;
+      want = this.capacity * dt / 3.6 * boost * clamp((this.tilt - 0.25) / 0.5, 0.25, 1.3);
+    } else {
+      want = slideStep(this.slide, dt, this.tilt, this.loadMat | 0, this.loadMoist || 0, this.load, this.capacity, this.spec.slide || SLIDE);
+      if (!(want > 0)) return;
+    }
     const G = this.particles.grains, h = this.heading, fx = Math.sin(h), fz = Math.cos(h);
     // from the heap's tailgate end: where the sand still lies across it, as high as it stands (so each dump runs out its
     // own way and lays its own heap on the ground)
     const got = this.heap.pick(_hp);
     const lx = got ? clamp(_hp.x, -0.8, 0.8) : (Math.random() - 0.5) * 1.5, ly = 1.02 + (got ? Math.min(0.4, _hp.h) : Math.random() * 0.3 * Math.min(1, this.load / (this.capacity * 0.4)));
-    const T = this.local(lx, -2.12), sp = 0.7 + 0.9 * clamp(this.tilt, 0, 1);
+    const T = this.local(lx, -2.12), sp = (0.7 + 0.9 * clamp(this.tilt, 0, 1)) * (1 + 0.4 * (this.slide.rush || 0));   // (a slab rushes out faster)
     const out = G.pourLoad(this, want, T.x, this.root.position.y + ly, T.z, -fx * sp, -0.3, -fz * sp, 0.22, null);
     if (!out) return;
     const P = this.local(0, -2.7 - this.tilt * 0.3);
@@ -376,7 +387,7 @@ export class DumpTruck extends TruckBase {
     this.quiet = false;
   }
   dropLoad() { /* the load stays in the bed */ }
-  animateMore(dt) { this.applyBed(); this.sloshLoad(Math.min(dt, 0.05)); }
+  animateMore(dt) { this.gateA = gateStep(this.gateS, Math.min(dt, 0.05), this.tilt, this.slide.rush || 0, (this.spec.slide || SLIDE).gate); this.applyBed(); this.sloshLoad(Math.min(dt, 0.05)); }
 }
 
 // ------------------------------------------------------------------ four of them, each a different bed
