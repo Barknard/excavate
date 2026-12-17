@@ -9,7 +9,8 @@
 // leg of at least a metre), no leg turns the machine round more than 160 degrees, the machine turns less than 5.6 rad a
 // load (loader, now 3.3 to 5.1) or 5.4 (skid steer, before 10.5), and a skid steer turns 25 degrees or more a back-out
 // (the Y) and spins on the spot less than 120 degrees a load (before: 550; the 45 degree scene has its own limits). Prints one line a check; exit 1 if any
-// fails or the game fails to boot. Each scene works its own flat patch of plain sand (the same every seed). About 20 s.
+// fails or the game fails to boot. Each scene works its own flat patch of plain sand (the same every seed), on three seeds:
+// the load is judged on the middle one, the other checks on the first. About 50 s on 4 cores.
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
@@ -34,21 +35,38 @@ if (process.env.YSCENE === undefined) {
   // the parent: run every scene side by side, then check
   let failed = 0;
   const check = (c, msg) => { console.log((c ? 'ok   ' : 'FAIL ') + msg); if (!c) failed++; };
-  const res = await Promise.all(SCENES.map((S, i) => new Promise((done) => {
-    const ch = spawn(process.execPath, [ME], { env: { ...process.env, YSCENE: String(i) }, stdio: ['ignore', 'pipe', 'pipe'] });
+  // every scene runs on three seeds (the dice a loader rolls for each bite differ by seed, about 7 either side of its
+  // mean); the load into the truck is judged on the middle one of the three, the rest of the checks on the first seed
+  const SEED0 = +(process.env.SEED || 777), SEEDS = [SEED0, SEED0 + 1, SEED0 + 2];
+  const one = (i, sd) => new Promise((done) => {
+    const ch = spawn(process.execPath, [ME], { env: { ...process.env, YSCENE: String(i), SEED: String(sd) }, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '', err = '';
     ch.stdout.on('data', (d) => { out += d; }); ch.stderr.on('data', (d) => { err += d; });
     const kill = setTimeout(() => ch.kill('SIGKILL'), 600000);
     ch.on('close', () => { clearTimeout(kill); const m = out.match(/^YRESULT (.*)$/m); done(m ? JSON.parse(m[1]) : { error: (err || out).slice(-800) }); });
-  })));
+  });
+  const jobs = [];
+  SCENES.forEach((S, i) => SEEDS.forEach((sd, k) => jobs.push({ i, k, sd })));
+  const all = SCENES.map(() => []);
+  let next = 0;
+  const lane = async () => { while (next < jobs.length) { const j = jobs[next++]; all[j.i][j.k] = await one(j.i, j.sd); } };
+  await Promise.all(Array.from({ length: Math.max(2, os.cpus().length) }, lane));
+  const res = all.map((runs) => {
+    const r = runs[0];
+    if (r.error) return r;
+    const bad = runs.find((q) => q.error);
+    if (bad) return bad;
+    const loads = runs.map((q) => q.fullInto).sort((a, b) => a - b);
+    return { ...r, loads: runs.map((q) => Math.round(q.fullInto)), fullMid: loads[1], dumpsMid: runs.map((q) => q.dumps).sort((a, b) => a - b)[1] };
+  });
   res.forEach((r, i) => {
     const S = SCENES[i];
     if (r.error) { check(false, `${S.name}: ran (${r.error.replace(/\s+/g, ' ').slice(-300)})`); return; }
     const n = Math.max(1, r.dumps);
     // the bar as it was (a loader's load into the truck over 60, a skid steer's over 25), counted on bucketfuls tipped
-    // in full only (a last one still pouring at the end counts nothing), so it is no easier than before
+    // in full only (a last one still pouring at the end counts nothing), on the middle of three seeds
     const bar = S.kind === 'loader' ? 60 : 25;
-    check(r.dumps >= 2 && r.fullInto > bar, `${S.name}: loads the truck (${r.dumps} bucketfuls, ${r.full} tipped in full: ${Math.round(r.fullInto)} into its bed, over ${bar})`);
+    check(r.dumpsMid >= 2 && r.fullMid > bar, `${S.name}: loads the truck (${Math.round(r.fullMid)} into its bed tipped in full, the middle of seeds ${SEEDS.join(', ')}: ${r.loads.join(', ')}; over ${bar})`);
     check(r.backs >= 2 * r.dumps - 1, `${S.name}: backs out of the pile and off the truck each load (${r.backs} back-outs for ${r.dumps} loads)`);
     const leg = S.legMost || 160;
     check(r.worstLeg < leg, `${S.name}: no loop, every leg turns under ${leg} degrees (worst ${r.worstLeg})`);

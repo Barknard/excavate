@@ -85,6 +85,26 @@ const WORK_R = 1.25;          // the brush paints orange this near a standing tr
 // the trees it fells (fell.js TREES): how tall (for picking a clear way to fall) and how thick
 const TREES = { pine: { top: 3.1, trunk: 0.17 }, snowpine: { top: 3.0, trunk: 0.17 }, leafy: { top: 2.6, trunk: 0.19 }, bigtree: { top: 3.8, trunk: 0.36 }, palm: { top: 2.9, trunk: 0.14 } };
 const KINDS = Object.keys(TREES);
+// row 66: the grab arms close round a trunk until they touch it, not to their own fully shut shape (which hugs a trunk
+// 0.21 m round). The arms' tube in the head's frame (pivot x 0.17, z 0.08, as the model builds them) and the trunk's
+// middle there (0, gz); how far open (0..1) they stop for a trunk of radius R
+const ARM_PTS = [[0.13, 0.12], [0.14, 0.3], [0.03, 0.44], [-0.12, 0.47]], ARM_R = 0.045, HUG_GAP = 0.01;
+const PLATE_Z = 0.17;             // the butt plate's front face (head frame): a standing trunk's side rests against it
+const SAW_THROAT = Math.PI / 3;   // the saw housing's open throat, either side of straight ahead (rad)
+const DODGE = 0.6, DODGE_GAP = 0.08;   // driving: how far the upper may turn to keep the head off trunks, and the gap kept
+const HUG = new Map();
+function hugOpen(R, gz = 0.3) {
+  const key = Math.round(R * 100) * 1000 + Math.round(gz * 100);
+  if (HUG.has(key)) return HUG.get(key);
+  let open = 0;
+  for (; open < 1; open += 0.02) {
+    const a = 0.95 * open, c = Math.cos(a), s = Math.sin(a);
+    // (one arm, x mirrored: it opens outward, turning about its pivot away from the middle)
+    if (ARM_PTS.every(([x, z]) => Math.hypot(0.17 + x * c + z * s, 0.08 - x * s + z * c - gz) >= R + ARM_R + HUG_GAP)) break;
+  }
+  HUG.set(key, open);
+  return open;
+}
 // where in the yard the logs are taken (a free corner, clear of the parking rows); each trip lays its load on the next
 const LOG_YARD = [[12, -12], [15, -9], [9, -15], [16, -15]];
 // Hot logging (team-research.md): the log truck is teamed up with the feller as soon as trees are painted, waits this
@@ -110,6 +130,7 @@ K.HEFT.feller = { mass: 1.3, spread: 2.1, track: true, bounce: 0.32, lean: 0.04,
 
 const _v = new THREE.Vector3(), _g = new THREE.Vector3(), _q = new THREE.Quaternion(), UPV = new THREE.Vector3(0, 1, 0);
 const _yd = new THREE.Vector3();
+const _m = new THREE.Matrix4();
 let SHOE = null;
 
 export class Feller extends Machine {
@@ -255,8 +276,10 @@ export class Feller extends Machine {
     h.add(box(0.3, 0.7, 0.03), YD, 0, -0.52, -0.17, 0, 0, 0, false);               // the back plate
     h.add(box(0.43, 0.07, 0.25), RD, 0, -0.2, -0.04);                              // a red band
     h.add(rbox(0.12, 0.6, 0.1, 0.03), DK, 0, -0.55, 0.12);                          // the butt plate the trunk rests on
-    h.add(cyl(0.42, 0.1, 22), Y, 0, -FB.SAW + 0.08, 0.2);                          // the saw's housing
-    h.add(cyl(0.43, 0.03, 22), DK, 0, -FB.SAW + 0.02, 0.2, 0, 0, 0, false);
+    // the saw's housing, open at the front (row 66: the throat the trunk stands in as the blade cuts it; a whole disc
+    // stood 0.16 m into the trunk), with its rim
+    h.add(new THREE.CylinderGeometry(0.42, 0.42, 0.1, 22, 1, false, SAW_THROAT, TAU - 2 * SAW_THROAT), Y, 0, -FB.SAW + 0.08, 0.2);
+    h.add(new THREE.CylinderGeometry(0.43, 0.43, 0.03, 22, 1, false, SAW_THROAT, TAU - 2 * SAW_THROAT), DK, 0, -FB.SAW + 0.02, 0.2, 0, 0, 0, false);
     for (const sx of [-1, 1]) {
       h.add(cyl(0.035, 0.36, 8), ST, sx * 0.12, -0.58, -0.1, 0, 0, 0, false);       // little arm rams
       D.warn(h, sx * 0.212, -0.75, -0.04, sx > 0 ? 'x' : '-x', 0.09);
@@ -264,7 +287,7 @@ export class Feller extends Machine {
     }
     D.hose(h, [[0.12, 0.0, -0.12], [0.2, -0.2, -0.2], [0.16, -0.45, -0.17]], 0.016);
     D.hose(h, [[-0.12, 0.0, -0.12], [-0.2, -0.2, -0.2], [-0.16, -0.45, -0.17]], 0.016);
-    D.chevrons(h, 0.3, 0.08, 0, -FB.SAW + 0.08, 0.62, 'z');
+    D.chevrons(h, 0.3, 0.08, 0, -FB.SAW + 0.08, -0.22, '-z');   // (on the housing's back: its front is the open throat)
     h.build(tilt);
     rot.add(tilt);
     // the saw blade (it spins under the housing) and its teeth
@@ -392,7 +415,60 @@ export class Feller extends Machine {
     // the saw spins up quickly and runs down slowly
     this.sawV += (this.sawWant - this.sawV) * Math.min(1, dt * (this.sawWant > this.sawV ? 6 : 1.2));
     if (this.sawV > 0.01) this.fsaw.rotation.y += this.sawV * 34 * dt;
+    this.dodgeTrunks(dt);
     this.applyArm();
+  }
+  // row 66: driving between standing trees, the head (out front at rest, 2.1 to 2.5 m from the middle) brushed the
+  // trunks beside the path. While a drive step runs, the upper turns a little (at most DODGE either
+  // way) to the nearest swing that keeps every point of the head (and a log in its grip) clear of the trunks near it
+  dodgeTrunks(dt) {
+    const s = this.steps && this.steps[0], p = this.pose;
+    if (!s || s.k !== 'drive' || !p || !this.upper || !this.fhang || !this.root.parent) return;
+    const T = this.treesAround(this.root.position.x, this.root.position.z, 4);
+    let want = 0;
+    if (T.length) {
+      this.root.updateMatrixWorld(true);
+      const key = Math.round(p.tilt * 4), C = this._dodgePts || (this._dodgePts = new Map());
+      if (!C.has(key)) C.set(key, boxPoints(this.fhang, new Set(), 1));
+      const H = C.get(key), U = this.upper, par = U.parent, pts = [];
+      // the head's points in the upper's frame (they turn with it) and the trunks in the upper's parent's frame
+      _m.copy(U.matrixWorld).invert().multiply(this.fhang.matrixWorld);
+      for (let i = 0; i < H.length; i += 3) { _v.set(H[i], H[i + 1], H[i + 2]).applyMatrix4(_m); pts.push(_v.x, _v.z); }
+      // a log held in the grip turns with the head: the corners and side middles of its box too
+      const h = this.held, o = h && h.t && h.t.obj;
+      if (o) {
+        const L = h.pts || (h.pts = boxPoints(o, new Set(), 0));
+        o.updateMatrixWorld(true);
+        _m.copy(U.matrixWorld).invert().multiply(o.matrixWorld);
+        for (let i = 0; i < L.length; i += 3) { _v.set(L[i], L[i + 1], L[i + 2]).applyMatrix4(_m); pts.push(_v.x, _v.z); }
+      }
+      const tr = [];
+      for (const t of T) {
+        const R = TREES[t.kind] ? TREES[t.kind].trunk * (t.s || 1) : 0.2;
+        _v.set(t.x, 0, t.z); par.worldToLocal(_v);
+        tr.push(_v.x - U.position.x, _v.z - U.position.z, (R + DODGE_GAP) ** 2);
+      }
+      const clear = (a) => {
+        const c = Math.cos(a), sn = Math.sin(a);
+        for (let i = 0; i < pts.length; i += 2) {
+          const x = pts[i] * c + pts[i + 1] * sn, z = -pts[i] * sn + pts[i + 1] * c;
+          for (let j = 0; j < tr.length; j += 3) if ((x - tr[j]) ** 2 + (z - tr[j + 1]) ** 2 < tr[j + 2]) return false;
+        }
+        return true;
+      };
+      if (!clear(0)) {
+        // the clear swing nearest where the upper is now (turning in place the trunks sweep round: it keeps to the side
+        // it took rather than flick from one side to the other), a little in favour of straight ahead
+        const now = wrapAngle(p.swing);
+        let best = Infinity; want = now;   // nowhere clear: hold still rather than sweep through
+        for (let a = -DODGE; a <= DODGE + 1e-6; a += 0.05) {
+          const cost = Math.abs(a - now) + 0.3 * Math.abs(a);
+          if (cost < best && clear(a)) { best = cost; want = a; }
+        }
+      }
+    }
+    const d = wrapAngle(want - p.swing);
+    p.swing += clamp(d, -dt * 2.4, dt * 2.4);
   }
   update(dt, time) {
     const r = super.update(dt, time);
@@ -414,8 +490,8 @@ export class Feller extends Machine {
   }
   // the pose that puts the middle of the grip on a world point with the head tilted `tilt`; logYaw: the yaw a held log
   // should lie at (the rotator turns the head to it), or null to keep the head square to the arm
-  gripPose(x, y, z, tilt, logYaw = null) {
-    const ty = -FB.GY * Math.cos(tilt) - FB.GZ * Math.sin(tilt), tz = -FB.GY * Math.sin(tilt) + FB.GZ * Math.cos(tilt);
+  gripPose(x, y, z, tilt, logYaw = null, gz = FB.GZ) {
+    const ty = -FB.GY * Math.cos(tilt) - gz * Math.sin(tilt), tz = -FB.GY * Math.sin(tilt) + gz * Math.cos(tilt);
     let sw = this.aimAt(x, y + FB.PIV + FB.GY, z), rot = 0, a = null;
     sw = sw ? sw.swing : wrapAngle(Math.atan2(x - this.root.position.x, z - this.root.position.z) - this.heading);
     for (let it = 0; it < 4; it++) {
@@ -783,11 +859,20 @@ export class Feller extends Machine {
     } };
   }
   cutSteps(T, gripY) {
-    const at = (up) => () => this.gripPose(T.x, gripY() + up, T.z, 0) || {};
+    // row 66: the trunk sits in the throat with its side against the butt plate (a thick one further out than GZ, where
+    // the head's frame went 0.17 m into it); the head comes in level at the cut's height from half a metre back, so the
+    // saw meets the trunk only where it cuts (it came down the trunk from 0.4 m up before), and the arms close until
+    // they touch the trunk
+    const R = TREES[T.kind] ? TREES[T.kind].trunk * (T.s || 1) : 0.2, gz = Math.max(FB.GZ, PLATE_Z + R + HUG_GAP);
+    const at = (back) => () => {
+      const p = this.root.position, d = Math.hypot(T.x - p.x, T.z - p.z) || 1;
+      return this.gripPose(T.x - (T.x - p.x) / d * back, gripY(), T.z - (T.z - p.z) / d * back, 0, null, gz) || {};
+    };
+    const hug = hugOpen(R, gz);
     return [
-      K.poseStep(1.3, () => ({ ...at(0.4)(), open: 1 })),
+      K.poseStep(1.3, () => ({ ...at(R + 0.45)(), open: 1 })),
       K.poseStep(0.7, at(0)),
-      K.poseStep(0.45, () => ({ open: 0 }), (k, dt, s) => { if (!s.clunk) { s.clunk = true; this.clunk(0.5); } }),
+      K.poseStep(0.45, () => ({ open: hug }), (k, dt, s) => { if (!s.clunk) { s.clunk = true; this.clunk(0.5); } }),
       this.sawRun(T),
       { k: 'call', fn() { this.fall(T); } },
     ];
