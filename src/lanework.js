@@ -93,3 +93,32 @@ export function sweepLanes(items, st) {
   items.forEach((it, i) => { it.seq = i; });
   return items;
 }
+
+// A painted stroke's passes for a machine that turns round at the end of each pass instead of backing up (a water
+// truck: its spray bar is at the back, so every pass is driven forward). Lane by lane across the patch in the same
+// order as sweepLanes (the lane through the stroke's start first, then outward to one side, then the other), and every
+// other lane driven the other way, so a pass ends where the next one starts: it turns round at the end onto the lane
+// beside and works back, as a water truck does on site, never driving dry back up the patch to start each pass from the
+// same side. A lane driven the other way also takes its stretches in the other order. items: passes with .to and .seq
+// (Machine.planPasses), changed in place; st: the painted stroke (null: Machine.planPasses already alternates).
+export function turnLanes(items, st) {
+  if (!st || items.length < 2) return items;
+  sweepLanes(items, st);
+  const vx = -st.dz, vz = st.dx;
+  const lane = (it) => Math.round((((it.x + it.to.x) / 2 - st.x) * vx + ((it.z + it.to.z) / 2 - st.z) * vz) * 2) / 2;
+  const groups = [];
+  for (const it of items) {
+    const g = groups[groups.length - 1];
+    if (g && g.lane === lane(it)) g.list.push(it); else groups.push({ lane: lane(it), list: [it] });
+  }
+  const out = [];
+  groups.forEach((g, i) => {
+    if (i % 2 === 1) {
+      g.list.reverse();
+      for (const it of g.list) { const { x, z } = it; it.x = it.to.x; it.z = it.to.z; it.to = { x, z }; }
+    }
+    out.push(...g.list);
+  });
+  out.forEach((it, i) => { it.seq = i; items[i] = it; });
+  return items;
+}

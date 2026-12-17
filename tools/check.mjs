@@ -18,6 +18,8 @@
 //                stage 6's 30 s run, and of a 30 s run with the same dice each check where the excavator, the backhoe,
 //                the wheel loader and the skid steer each dig a painted patch with a dump truck beside them
 //  10-15        crew, pour, work, grip, roll, ycycle: the lanes' own meters (see each stage below)
+//  18 moves     row 49: dozer and snowplow strokes, backhoe trench, truck backs in and drives out, water truck back and
+//                forth (tools/movecheck.mjs, fixed dice); reports only until main passes all of it
 //  16 stress     row 76: every machine with 3 orders and the particle sand on, sandbox and preserve, reported against
 //                16.7 ms a frame at the iPad 2019 estimate (reports only; fails if it does not run)
 //                --fast skips 6 and later
@@ -416,6 +418,19 @@ if (!FAST && !failed && !process.env.NOAPPROACH && fs.existsSync(path.join(GAME,
   const line = out.split('\n').find((l) => l.startsWith('all: ')) || '';
   if (r.status === 0) ok('approach', line.replace(/^all: /, ''));
   else fail('approach', (out.split('\n').filter((l) => l.startsWith('FAIL') || l.startsWith('all: ')).join('; ') || 'the approach check did not run:\n' + String(r.stderr || out).slice(-2000)));
+}
+// 18 moves: lane machines work the site way: dozer and snowplow back up between passes and never face against the
+// brush, the backhoe steps straight along a trench and digs it, the dump truck backs in under the digger's arm and
+// drives out forward, the water truck sprays back and forth (Lane V's meter, row 49, tools/movecheck.mjs, fixed dice).
+// Reports only (prints, never fails the check) until main passes every case; main d4fd734 failed the water truck back and
+// forth (0 of 4) and the truck backing in (6 of 7) before lane/vehicles2-r106.
+if (!FAST && !failed && !process.env.NOMOVES && fs.existsSync(path.join(GAME, 'tools/movecheck.mjs'))) {
+  const r = spawnSync(process.execPath, [path.join(GAME, 'tools/movecheck.mjs')], { cwd: GAME, encoding: 'utf8', timeout: 10 * 60 * 1000 });
+  const out = String(r.stdout || '');
+  const bad = out.split('\n').filter((l) => l.startsWith('FAIL'));
+  const n = out.split('\n').filter((l) => l.startsWith('ok')).length;
+  if (r.status === 0) ok('moves', `${n} move checks passed (strokes, trench, truck in and out, water truck)`);
+  else console.log(`note moves (reports only): ${bad.length ? bad.join('; ') : 'the move check did not run: ' + String(r.stderr || out).slice(-600)}`);
 }
 fs.rmSync(RUN, { recursive: true, force: true });
 console.log(failed ? `\n${failed} stage(s) failed: do not push` : '\nall checks passed');

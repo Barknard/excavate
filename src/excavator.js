@@ -1,8 +1,10 @@
 // The excavator: a detailed cartoon model, rigged boom, stick and bucket, and the little machine brain
 // that wakes up, drives, digs one scoop at a time, dumps beside itself and goes back to sleep.
 import * as THREE from 'three';
+import { strainPuff } from './machines/strain.js';
 import { VehicleLights, lampAt } from './lights.js';
-import { tailMarkers } from './machines/kit.js';
+import { tailMarkers, HEFT } from './machines/kit.js';
+import { shiftPose } from './machines/shift.js';
 import { profileOf } from './machines/profile.js';
 import { LoadHeap, shellFloor, stepBucket } from './loadheap.js';
 import { Ride, Heft, wade, trackSag, sagAt, SAG_N } from './ride.js';
@@ -184,7 +186,7 @@ export class Excavator {
     this.sag = [new Float32Array(SAG_N), new Float32Array(SAG_N)];
     this.sinkY = 0; this.grip = 1; this.climb = 0; this.exV = 0;
     // heavy on wide tracks: hardly sinks, slow to get going, barely bounces; leans toward a full bucket held out
-    this.heft = new Heft({ mass: 2.2, spread: 2.4, track: true, bounce: 0.3, lean: 0.03, freq: 2.2, damp: 0.42 });
+    this.heft = new Heft(HEFT.excavator);
     this.state = 'asleep';
     this.t = 0;
     this.load = 0; this.loadMoist = 0; this.loadMat = 0;   // loadMat: the kind of ground in the bucket (0 sand, 1 soil, 2 gravel, 3 clay)
@@ -668,10 +670,10 @@ export class Excavator {
   // a full bucket held out leans the whole machine a little toward it (the far track just lifts), more the further out
   // it reaches; the bucket's weight also makes it heavier to drive and a touch lower on soft ground
   heftPose() {
-    const H = this.heft, p = this.pose, fr = Math.min(1, Math.max(0, this.load / CAPACITY));
-    const k = Math.min(0.04, (0.004 + 0.028 * fr) * Math.min(1.7, Math.max(0.5, p.r / 2.7)));
+    const H = this.heft, p = this.pose, fr = Math.min(1, Math.max(0, this.load / CAPACITY)), S = HEFT.excavator.shift;
+    const R = Math.min(1.7, Math.max(0.5, p.r / S.reach));
     H.carry(EX.load * fr);
-    H.py = -0.01 * fr; H.pp = k * Math.cos(p.swing); H.pr = -k * Math.sin(p.swing);
+    shiftPose(H, S, fr, R * Math.cos(p.swing), R * Math.sin(p.swing));   // (row 99, machines/shift.js)
     if (this.ride && H.changed(this.ride)) this.placeOnGround(0.5);
   }
 
@@ -1056,7 +1058,8 @@ export class Excavator {
     this.root.updateMatrixWorld(true);
     this.applyPose();
     this.keepBucketAbove(!(this.state === 'digging' && (this.phase === 1 || this.phase === 2)));
-    this.audio.setHydraulics(running ? Math.min(1, (this.jointSpeed || 0) / dt / 2.2) : 0, running ? this.strain : 0);
+    const chuffed = this.audio.setHydraulics(running ? Math.min(1, (this.jointSpeed || 0) / dt / 2.2) : 0, running ? this.strain : 0);
+    strainPuff(this, running && this.state !== 'waking' ? Math.min(1, (this.strain || 0) * 1.6) : 0, !!chuffed, dt);   // row 101: digging hard, a puff with the sound's chuff (strain.js)
 
     // idle shiver of a running diesel, and the big shake on start-up (dies away if the start-up was cut short, or an
     // asleep excavator would count as busy for ever and keep the picture redrawing)
