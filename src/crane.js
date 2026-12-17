@@ -374,7 +374,7 @@ export class TowerCrane {
     this.beacon = new Beacon({ dotTexture: dotTexture || (particles && particles.dotTexture) || null, scale: 1.15, drop: SLEW_Y + APEX, ground: (x, z) => this.sand.heightAt(x, z) });
     this.beacon.group.position.set(0, APEX + 0.08, 0);
     this.top.add(this.beacon.group);
-    this.voice = audio && typeof audio.craneVoice === 'function' ? audio.craneVoice() : null;
+    this.voice = audio && typeof audio.craneVoice === 'function' ? audio.craneVoice({ at: this.root.position }) : null;
     this.hp = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
     this.pose(0);
     this.root.updateMatrixWorld(true);

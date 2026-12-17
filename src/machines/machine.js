@@ -68,7 +68,7 @@ export class Machine {
     this.heft = new Heft(this.heftSpec);
     this.rutAt = null; this.rutAcc = 0;
     this.addInstanceParts();
-    this.voice = audio && typeof audio.machineVoice === 'function' ? audio.machineVoice({ id: spec.kind, ...(spec.voice || {}) }) : null;
+    this.voice = audio && typeof audio.machineVoice === 'function' ? audio.machineVoice({ ...(spec.voice || {}), id: spec.kind, at: this.root.position }) : null;
     this.placeOnGround(1);
     this.root.updateMatrixWorld(true);
   }
@@ -126,7 +126,7 @@ export class Machine {
         // off its bottom the tyre's curve clears a little more ground; past that the wheel tucks up 0.12 (feelGround)
         pts.push(c.pz + c.hub[2] + dl * c.r, c.px + e + c.hub[0], 0.12 + c.r - Math.sqrt(c.r * c.r * (1 - dl * dl)));
       }
-      this.ride = new Ride(hl, f.w, { samples: track ? 5 : 3, freq: H.freq, damp: H.damp, pts });
+      this.ride = new Ride(hl, f.w, { samples: track ? 5 : 3, freq: H.freq, damp: H.damp, pts, heavy: !!this.heftSpec.heavy });
       H.ride = this.ride;
       this.groundFn = (x, z) => this.ground(x, z);
     }
@@ -395,8 +395,11 @@ export class Machine {
       if (this.ground(x, z) > T.base + tol) high++;
     }
     if (!n || high / n <= left) return false;
+    // (row 83) a pass done again that brought hardly any of the line down is not done a third time: the same line over
+    // and over looks stuck. The next lane (or the next painted stroke) carries on instead.
+    if (T.rep > 0 && T.high !== undefined && T.high - high / n < 0.05) return false;
     const p = new THREE.Vector3(T.x, T.y, T.z);
-    p.order = true; p.area = true; p.to = T.to; p.base = T.base; p.rep = (T.rep || 0) + 1;
+    p.order = true; p.area = true; p.to = T.to; p.base = T.base; p.rep = (T.rep || 0) + 1; p.high = high / n;
     if (T.deep) p.deep = T.deep;
     if (T.cells) p.cells = T.cells;
     if (T.seq !== undefined) p.seq = T.seq - 0.5;
@@ -1125,12 +1128,15 @@ export class Machine {
     settle(this.fleet, time, dt);   // once a frame for everyone: bodies that overlap are pushed apart (contact.js)
     if (this.state === 'asleep' && this.quiet) {
       // asleep costs almost nothing; still settle onto the sand if someone digs or piles under it
+      // (row 83: one with springs eases down or up onto the new ground on them, a frame at a time, rather than jumping)
+      if (this.easing) { this.placeOnGround(0.5); if (this.ride.settled()) this.easing = false; return true; }
       this.gcheck = (this.gcheck || 0) - dt;
       if (this.gcheck > 0) return false;
       this.gcheck = 0.5;
       const p = this.root.position, g = this.ground(p.x, p.z);
       if (this.lastG !== undefined && Math.abs(g - this.lastG) < 0.02) return false;
       this.lastG = g;
+      if (this.ride) { this.easing = true; this.placeOnGround(0.5); return true; }
       this.placeOnGround(1);
       return true;
     }
@@ -1227,8 +1233,10 @@ export class Machine {
     switch (this.kind) {
       case 'dumptruck': case 'mixer': {
         // the bed or drum sits over the rear wheels; tipping the bed slides the load further back
-        const t = this.kind === 'dumptruck' ? clamp(this.tilt || 0, 0, 1) : 0;
-        py = -0.05 * fr; pp = -(0.03 + 0.025 * t) * fr;
+        // (row 86: a full dump bed sinks it 10 cm on its springs, the tail more than the nose; the wheels stay on the
+        // ground, feelGround, so the body is seen to come down over them)
+        const t = this.kind === 'dumptruck' ? clamp(this.tilt || 0, 0, 1) : 0, sq = this.kind === 'dumptruck' ? 0.1 : 0.05;
+        py = -sq * fr; pp = -(0.03 + 0.025 * t) * fr;
         break;
       }
       case 'watertruck': {

@@ -2,11 +2,12 @@ import * as THREE from 'three';
 import * as D from '../detail.js';
 import * as FD from '../fleetdetail.js';
 import { alongStroke } from '../region.js';
-import { cutFloor } from '../bite.js';
+import { cutFloor, newBedSpot, bedSpot } from '../bite.js';
 import { LIM, Machine, _w } from './machine.js';
 import { BK, CB, DK, LR, Ram, ST, Y, YD, axle, box, cab, clamp, cyl, ease, gridInside, lamp, lampMarker, tailLamps, lerp, lerpAngle, loadKind, loadLook, marker, mats, pin, pointInPolygon, precleaner, profile, rbox, stack, steerWheel, tube, wrapAngle, HEFT } from './kit.js';
 import { loaderBucket } from './loaderbase.js';
 import { partLocal } from '../grains.js';
+import { LoadHeap, shellFloor, stepBucket, dice } from '../loadheap.js';
 import { anyNear, boxPoints, liftFor } from '../hull.js';
 import { groundLift } from '../tooldepth.js';
 import { truckComing } from '../team.js';
@@ -19,6 +20,8 @@ const BH = { SW: [0, 0.92, -1.62], P0z: 0.2, P0y: 0.15, L1: 1.6, L2: 1.2 };
 const SWING_MAX = 1.45;   // how far the swing turns either side of straight back (rad, about 83 degrees)
 const BH_TEETH = new THREE.Vector3(0, -0.09, 0.6), BH_CUT = new THREE.Vector3(0, -0.03, 0.34);
 const BH_LOAD = new THREE.Vector3(0, 0.08, 0.27);   // the middle of the load in the bucket (bucket frame)
+// the inside of the hoe's bucket (row 78): its shell's inner face, bucket frame, z -> y
+const BH_IN = shellFloor([[-0.05, 0.04], [0.02, 0.19], [0.16, 0.3], [0.32, 0.3], [0.46, 0.2], [0.53, 0.04], [0.56, -0.03]].map(([z, y]) => [0.26 + (z - 0.26) * 0.88, 0.11 + (y - 0.11) * 0.86]));
 // a bite fills the bucket over about this long of its drag, a share of it thrown up into the bucket as grains
 const BH_FILL_T = 0.8, BH_TOSS = 0.4;
 const BACKHOE = {
@@ -151,7 +154,13 @@ export class Backhoe extends Machine {
 
   rig() {
     this.swing = this.part('swing'); this.hboom = this.part('hboom'); this.hstick = this.part('hstick'); this.hbucket = this.part('hbucket');
-    this.hload = this.part('hload');
+    // the load in the hoe's bucket (row 78): a heap of what went in (loadheap.js), lying in the shell with its open side
+    // up (its frame is the bucket's turned over); it stands in for the model's old blob (same name)
+    const old = this.part('hload');
+    this.hheap = new LoadHeap({ w: 0.46, l: 0.56, nx: 8, nz: 9, cap: this.capacity, fullH: 0.22, wallH: 0.05, hold: 0.6, lip: 'z1', floor: (x, z) => -BH_IN(z - 0.03) });
+    this.hload = this.hheap.mesh; this.hload.name = 'hload';
+    this.hload.rotation.z = Math.PI; this.hload.position.set(0, 0, -0.03);
+    old.parent.add(this.hload); old.removeFromParent();
     this.larms = this.part('larms');
     this.stabs = [this.part('stabL'), this.part('stabR')];
     this.stabFoot = [0.5, 0.5];
@@ -239,9 +248,6 @@ export class Backhoe extends Machine {
         S.rotation.z = (k ? -1 : 1) * a;
       }
     }
-    // the load in the bucket grows from a small lump as the bite comes in
-    this.hload.visible = this.load > 0.08;
-    if (this.hload.visible) { this.hload.scale.setScalar(0.25 + 0.85 * Math.sqrt(this.load / this.capacity)); this.hload.material = loadLook(this.loadMat); }
   }
 
   // target point -> swing angle, radius from the swing axis and height in the swing frame
@@ -330,7 +336,10 @@ export class Backhoe extends Machine {
   dumpReady(Dp, wait = true) {
     const tr = this.helping || this.haulMate;
     if (tr && tr.canReceive && tr.canReceive()) {
-      const B = tr.bedWorld(), bp = this.polar(B.x, B.z);
+      const B0 = tr.bedWorld(), bc = this.polar(B0.x, B0.z);
+      // (row 78: each bucketful let go over its own spot on the bed, the reach check kept on the bed's middle)
+      const B = bedSpot(this, tr, this._bs || (this._bs = { x: 0, y: 0, z: 0 })), bp = this.polar(B.x, B.z);
+      bp.r = bc.r > 1.0 && bc.r < 3.5 ? bp.r : bc.r;
       // (the bucket tips 3 m out at most: a bed further off waits for the truck to pull up, rather than spill short)
       if (bp.r > 1.0 && bp.r < 3.5) { Dp.sw = bp.swing; Dp.rd = clamp(bp.r, 1.4, 3.0); Dp.gd = B.y - this.pivotY() + 0.2; Dp.truck = tr; return true; }
     }
@@ -339,23 +348,27 @@ export class Backhoe extends Machine {
   }
 
   scoop(sDig, r, g, Dp) {
-    const B = 0.48, depth = 0.4;
+    newBedSpot(this, 0.8);   // (row 78: where over a truck's bed this bucketful goes)
+    // row 78: no two bites the same: how deep, how far in, how long a drag, how full and a little to one side
+    const B = 0.48, depth = 0.25 + 0.3 * dice(this), reach = 0.3 + 0.3 * dice(this), drag = 0.4 + 0.35 * dice(this);
+    const fill = 0.55 + 0.45 * dice(this), curl = -2.4 - 0.3 * dice(this);
+    sDig += (dice(this) - 0.5) * 0.12;
     return [
-      this.armStep(0.8, () => ({ swing: sDig, r: r + 0.45, y: g + B + 0.6, th: -1.25 })),
-      this.armStep(0.45, () => ({ r: r + 0.45, y: g + B - 0.1, th: -1.35 }), function (k) { if (k > 0.9 && !this.bit) { this.bit = true; if (this.voice) this.voice.rev(); } }),
+      this.armStep(0.8, () => ({ swing: sDig, r: r + reach, y: g + B + 0.6, th: -1.25 })),
+      this.armStep(0.45, () => ({ r: r + reach, y: g + B - 0.1, th: -1.35 }), function (k) { if (k > 0.9 && !this.bit) { this.bit = true; if (this.voice) this.voice.rev(); } }),
       { k: 'anim', dur: 1.3, fn(k, dt, s) {
         this.bit = false;
         if (!s.from) s.from = { ...this.pose };
         const p = this.pose, f = s.from;
-        p.r = lerp(f.r, r - 0.55, k);
+        p.r = lerp(f.r, r - drag, k);
         p.y = lerp(f.y, g + 0.45, k) - depth * Math.sin(k * Math.PI);
-        p.th = lerp(f.th, -2.55, k);
+        p.th = lerp(f.th, curl, k);
         this.applyArm();
         this.root.updateMatrixWorld(true);
         let got = 0, mw = 0, gk = 0, km = 0;
         const mo = this.mo;
         // no more than the bucket fills by in a frame, nor than it still has room for (grains on their way count)
-        const room = Math.min(this.capacity - this.load - (this.incoming || 0), this.capacity * dt / BH_FILL_T);
+        const room = Math.max(0, Math.min(this.capacity * fill - this.load - (this.incoming || 0), this.capacity * dt / BH_FILL_T));
         for (const q of [BH_TEETH, BH_CUT]) {
           const w = this.hbucket.localToWorld(this.t3.copy(q));
           if (!this.sand.inside(w.x, w.z, 0.3)) continue;
@@ -414,7 +427,9 @@ export class Backhoe extends Machine {
   catchGrain(x, y, z, frame) {
     if (this.state !== 'working') return false;
     const v = partLocal(this, this.hbucket, x, y, z, frame);
-    return Math.hypot(v.x * 0.8, v.y - BH_LOAD.y, v.z - BH_LOAD.z) < 0.32;
+    if (Math.hypot(v.x * 0.8, v.y - BH_LOAD.y, v.z - BH_LOAD.z) >= 0.32) return false;
+    this.hheap.hit(-v.x, v.z + 0.03);   // (its sand lies where it came in)
+    return true;
   }
   takeGrain(vol, moist, mat) {
     const a = Math.max(0, Math.min(vol, this.capacity - this.load));
@@ -481,6 +496,7 @@ export class Backhoe extends Machine {
       if (this.state === 'sleeping') { this.stab = Math.max(0, this.stab - dt); this.front = Math.max(0, this.front - dt); }
     }
     this.applyArm();
+    stepBucket(this, this.hheap, dt);   // (row 78: the heap in the hoe's bucket)
   }
 }
 

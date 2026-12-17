@@ -1,12 +1,12 @@
 // Row 81 (Eddie Dec 16: "a dragable road build ... each base layer is wider then the top layer. widest dirt, then
-// clay, then gravel, then asphalt"): the road a finger draws. Lane U owns the drawing and its ghost; the crew's build
+// clay, then gravel, then asphalt", and then "Add sand too"): the road a finger draws. Lane U owns the drawing and its ghost; the crew's build
 // (buildjob.js, lane C) builds it.
 //   ROAD                          metres across each layer, widest at the bottom
 //   LAYERS                        the layers bottom to top: [{ id, width, color }]
 //   new RoadLine(clip)            .add(x, z) -> true when the line changed; .pts (the eased centre line, a point about
 //                                 every STEP m), .raw (where the finger went), .length, .ok (long enough), .clear()
 //   sample(pts, step)             the line again with a point every `step` m
-//   bands(pts, size)              { dirt, clay, gravel, asphalt }: a Region (region.js grid) for each layer's cells
+//   bands(pts, size)              { dirt, clay, sand, gravel, asphalt }: a Region (region.js grid) for each layer's cells
 //   new RoadGhost(sand)           the see-through plan on the ground: .mesh, .set(pts), .fade() (then .gone),
 //                                 .update(dt) -> true while it changes, .dispose()
 // The line follows the finger with its bends rounded (over about TURN_R of line, so a grader and a roller can follow
@@ -14,10 +14,11 @@
 import * as THREE from 'three';
 import { Region } from './region.js';
 
-export const ROAD = { dirt: 5.2, clay: 4.4, gravel: 3.6, asphalt: 2.8 };
+export const ROAD = { dirt: 6.0, clay: 5.2, sand: 4.4, gravel: 3.6, asphalt: 2.8 };
 export const LAYERS = [
   { id: 'dirt', width: ROAD.dirt, color: 0x9a7350 },
   { id: 'clay', width: ROAD.clay, color: 0xb8684a },
+  { id: 'sand', width: ROAD.sand, color: 0xe2c48a },
   { id: 'gravel', width: ROAD.gravel, color: 0x9a9a96 },
   { id: 'asphalt', width: ROAD.asphalt, color: 0x3c3f44 },
 ];

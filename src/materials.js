@@ -101,7 +101,19 @@ export const GROUND = [
     vc: 2, settle: 0.5, psi: 0.6, mStage: 0.45,
     coh: 6, chunk: 0.5, roll: 0, seep: 0.3, slump: 0.02, lump: 1,
     col: ['#86b84f', '#549c35', '#468f32'], gcol: ['#7b9c45', '#66843a', '#536d30'] },   // (damp grass a deeper, lusher green)
+  // Row 81, the road's top course: asphalt (hot mix laid by the crew, then rolled). Loose, fresh from the truck, it
+  // piles like coarse gravel; rolled it is the hardest, grippiest ground there is, sheds water (it barely drinks, so
+  // rain stands on it and runs off) and nothing washes it away. Charcoal, darker wet; loose mix a little warmer.
+  { name: 'asphalt', firm: 1, grip: 0.95, wetFirm: 1, wetGrip: 0.8,
+    firmK: [1, 1, 1], gripK: [0.95, 0.9, 0.8], mMax: 0.1, wetName: 'soaked', packWet: [1, 1, 1],
+    angDry: 70, angDamp: 70, mPeak: 0.5, angSoaked: 70, angSlurry: 60, loose: [38, 40, 38],
+    soak: 0.00005, hold: 0.004, drain: 0, dryRate: 4, erode: 0.01, grain: 1.2,
+    vc: 8, settle: 1.2, psi: 0, mStage: 0.05,
+    coh: 8, chunk: 0.6, roll: 0.05, seep: 0.01, slump: 0.004, lump: 0.6,
+    col: ['#5b5b5e', '#454548', '#3b3b3f'], gcol: ['#514d49', '#43403d', '#3a3735'] },
 ];
+// the kinds by name (row 81: the road's courses, and anything else that wants one by name)
+export const KIND = Object.fromEntries(GROUND.map((g, i) => [g.name.replace(/ /g, ''), i]));
 // Row 55 autumn (season.js): the preserve's grass skin is a carpet of fallen leaves, golden, orange and brown (the
 // terrain adds red and yellow flecks), so a blade or a bucket scrapes it up and pushes it into a pile of leaves; it lies
 // and slides just as the grass did
