@@ -122,6 +122,16 @@ Grounded in academic real-time earthmoving literature—**Holz, Beer & Kuhlen (2
   - Remove the default 10-minute cutoff in **both Simple Mode and Advanced Mode**: `minutes` defaults to `0` (**Off — endless play**) and `Daylight` runs uninterrupted unless a grown-up explicitly selects a duration.
   - **Optional Sunset Timer Presets:** Grown-up Corner retains `Play time before sunset: [Off (default)] [5 min] [10 min] [15 min] [30 min]`. When set to `Off`, both modes enjoy gentle natural daylight cycles without shutting down play; when explicitly set to a duration, the calm golden hour → dusk → sleepy moon sequence runs cleanly.
 
+### 2b. Natural Nature Preserve Biome Progression & Ecotones *(added after playtest feedback — see [`docs/BIOME_TRANSITIONS.md`](./docs/BIOME_TRANSITIONS.md))*
+- **Autopsy of Current Hard Cuts:**
+  - `src/biomes.js#L698-L771` computes smooth weights `w[0..7]` for terrain elevation, then throws them away via a **winner-take-all `switch (b)`** for surface ground kind `g`, subsoil `u`, and moisture `wet`—snapping from meadow `GRASS` straight to arid `DESERT` `SAND`, `SWAMP` `MUD`, or `CANYON` `RED` across a single `0.5 m` cell.
+  - `src/chunks.js#L153-L161` gates winter snow on `NO_SNOW.has(o.b)` and an axis-aligned square `Math.max(|x|, |z|) < YARD_CLEAR`, drawing razor-sharp walls of snow across hills and around the yard.
+  - `src/biomes.js#L68-L77` arranges ecologically contradictory biomes in fixed compass circles (Alpine Mountain ↔ Red Canyon; Desert ↔ Beach/Meadow) with no underlying climate continuity, while `flora.js#L338-L350` mirrors the hard cuts.
+- **Target Architecture — Continuous Whittaker Climate Fields + Multi-Zone Ecotones:**
+  - **Continuous Climate Fields:** Drive regional ecology from smooth domain-warped elevation `E(x,z)`, temperature `T(x,z)` (macro gradient minus adiabatic elevation lapse), and moisture `M(x,z)` (macro gradient + orographic rain shadow + riparian proximity to rivers/lakes/water table).
+  - **Coherent Progression Chains:** Organize regions along realistic transitions—altitudinal (`Meadow / Piedmont Red Clay Foothills → Forest → Subalpine Scree → Alpine Granite → Snowfield`), aridity/rain-shadow (`Meadow → Dry Steppe Soil → Red Clay Badlands → Red-Rock Canyon → Desert Dunes`), and hydrological (`Upland Meadow → Lowland Turf over NC Grey/Gley Clay → Reed Fen → Swamp Mud → Sandy Beach → Lake`).
+  - **15–30 m Transition Belts (Zero `switch(b)` Cuts):** Blend `wet` continuously, feather discrete soil/rock boundaries via domain-warped multi-octave noise thresholds + intermediate transitional soils, replace `NO_SNOW.has(o.b)` with a continuous temperature+drift winter snowline, feather the gravel yard into an organic apron, and taper/intermix flora density smoothly across ecotones.
+
 ---
 
 ## Part 3 — Directional Light Source & Shadows as a First-Class Depth Pillar
@@ -150,23 +160,19 @@ In the current codebase (`src/daylight.js:32-45`):
 
 ---
 
-## Part 3b — Material Look & Art Direction Research *(added after playtest feedback: "the visualization of the material looks wrong")*
+## Part 3b — Material Look & Art Direction Research *(completed visual audit — see [`docs/MATERIAL_LOOK.md`](./docs/MATERIAL_LOOK.md))*
 
-**Problem.** The physics can be right while the picture still reads as wrong. Today every ground kind is a flat vertex-colour ramp (`GROUND[].col/gcol`, 3 hex values) run through `MeshToonMaterial` with a toon gradient and a mixed-in shader (`terrain.js`). Clay, soil and sand differ mostly by hue. Nothing in the picture says *grain*, *clod*, *wet sheen*, *smear* or *cut face*.
+**Visual Audit Findings.** Rendering live screenshots of both Sandbox and Nature Preserve exposed five concrete shader defects:
+1. **Glowing white / phantom sand border halos:** `sp` grain multiplied sand by unnormalized `sw` while omitting `gtot` normalization on mixed borders.
+2. **Polka-dot grid gravel:** Single square-grid circular dots (`vXZ * 8.0`) instead of irregular angular crushed stones.
+3. **Flattened 4-band posterization:** `MeshToonMaterial` + 4-texel `NearestFilter` palette flattened smooth dirt mounds and dug walls into flat pastel shapes.
+4. **Blocky hash edges & vertical wall stretching:** `floor(vXZ * 13.0)` hash blocks stretched vertically down cut walls.
+5. **Washed-out clay & no wet sheen:** No per-material roughness response, and clay rendered pale apricot rather than NC terracotta red or lowland gley grey.
 
-**Research tasks (a dedicated Art/Visual-Research agent; output: `docs/MATERIAL_LOOK.md` with references, a per-material visual spec table and 3–5 prototype comparison screenshots).**
-1. **Reference study:** photos and footage of real excavation: dry/damp/wet sand, NC red clay vs grey clay (smooth, glossy and smeared when wet; hard blocky cut faces when dry), topsoil (dark, crumbly), gravel, rock. For each: colour under sun vs shade, how it darkens when wet, surface sheen, clod/crumb scale, and how a fresh cut face differs from a weathered surface.
-2. **Stylised-rendering survey:** how cozy construction and sandbox games (and stylised terrain in general) show soil: clod and crumb normal maps, triplanar detail, slope-based colour (steep faces show fresh sub-soil), height-based strata bands on cut walls, ambient-occlusion darkening in trenches, wet-darkening and specular glint, contact shadows under rocks.
-3. **Prototype passes, A/B tested on an older iPad (cost budget: at most about 2 extra texture taps per pixel):**
-   - per-kind tileable detail normal/albedo (grain vs clods vs crumb), triplanar so steep piles don't stretch;
-   - a moisture-driven colour darkening and sheen curve (same `m` value the physics already uses);
-   - visible strata bands on trench walls (driven by the real layer data from Part 1.4, not the fake shader strata);
-   - slope/AO shading that makes heaps read as piles instead of smooth cones;
-   - a clod/crumb scatter on fresh dumps that settles smoother as the pile relaxes.
-4. **Art-direction decision:** keep the soft toon look or move to a richer "painted realism" look. The user decides from the screenshots (Advanced and Simple modes should read as the same world, with Simple a little softer and more saturated).
-5. **Guardrail:** the look must follow the directional light (Part 3): detail needs a low sun to show relief, and shadows must fall on clods and rocks.
-
-**Where it lands in the phases:** the research and prototypes run in parallel with Phase 0 and 1; the chosen look ships in Phase 2 (renderer and lighting). The cheapest wins (moisture darkening, slope shading) may ship in a Phase 0 build for playtest.
+**Chosen Art Direction ("Cozy Tactile Diorama" Hybrid):**
+- Keep crisp, bold-outlined `MeshToonMaterial` on all vehicles, crew, flora, and props so gameplay silhouettes stay child-friendly and ultra-legible.
+- Upgrade the **terrain surface** (`terrain.js`) to `MeshStandardMaterial` (`metalness: 0.0`) with **strict convex normalization across all 11 ground kinds**, **2-layer rotated Voronoi crushed stones**, **3D/sloped procedural grain & clods** (zero extra texture samplers for older iPad speed), **Mikkelsen screen-space derivative micro-normals** (faded smoothly at distance), and **moisture-driven wet roughness sheen** (glossy smeared NC Red & Grey Clay vs. matte dry sand).
+- Ships **ON BY DEFAULT** in Sprint 1 (Build 11), then carries cleanly into Phase 2's unified Chunk-LOD shader with baked trench AO and true subsurface strata bands.
 
 ## Part 4 — Performance Overhaul, Crash Immunity & `100×` Older-iPad Streaming Architecture
 
@@ -280,6 +286,9 @@ flowchart LR
   - Default `minutes: 0` (**Off**) in `Store` & `ParentPanel` (add `Off` button before `5 / 10 / 15 / 30 min`) so neither Sandbox nor Preserve ever terminates play on a 10-min timer unless explicitly configured.
   - Randomize initial Sandbox soil patches/relief/props and Preserve seed (`crypto.getRandomValues`) whenever starting a fresh unseeded session or tapping "Fresh World".
   - Upgrade `Daylight` shadow camera to track `cam.span` with texel snapping, enable terrain `castShadow = true` for self-shadowing pits/mounds, and add a gentle continuous daytime sun arc.
+- **Material Art Overhaul & Natural Preserve Biome Ecotones ([`materials.js`](./src/materials.js), [`terrain.js`](./src/terrain.js), [`biomes.js`](./src/biomes.js), [`chunks.js`](./src/chunks.js), [`flora.js`](./src/flora.js)):**
+  - Switch terrain to `MeshStandardMaterial` (keeping bold toon machines) with strict weight normalization (no white halos), 2-layer rotated Voronoi stones, derivative micro-normals, moisture wet sheen, and NC Red Clay (`clay`) + NC Grey/Gley Clay (`grey clay`) ON by default.
+  - Eliminate Preserve hard biome cuts by driving soil/moisture transitions, continuous winter snowline (no `NO_SNOW` wall), organic yard apron, and ecotone flora from continuous Whittaker temperature/moisture/riparian fields ([`docs/BIOME_TRANSITIONS.md`](./docs/BIOME_TRANSITIONS.md)).
 - **Critical Cross-Mechanic Fixes ([`winch.js`](./src/winch.js), [`excavator.js`](./src/excavator.js), [`kit.js`](./src/machines/kit.js), [`truckbase.js`](./src/machines/truckbase.js), [`extras.js`](./src/extras.js), [`crew.js`](./src/crew.js), [`grains.js`](./src/grains.js), [`hose.js`](./src/hose.js)):**
   - Fix `winch.js` ↔ `excavator.js` `TypeError` via dedicated `winchHold` flag; expand `loadK` to `GROUND.length` across all machines, `particles.js`, and Preserve `terrain.js`; remove `40`/`48` disc caps; fix `(0,0)` bounds clamps to `(ox, oz)`; wire `hose.js` into Sandbox.
 
@@ -293,7 +302,7 @@ flowchart LR
 - **Rust Simulation Core (`crates/excavate-sim/src/`):**
   - `materials.rs`: Full taxonomy (Topsoil/Loam, **NC Red Clay**, **NC Grey/Gley Clay**, Fine Sand, Coarse Sand, Gravel, Saprolite, Silt/Mud, Snow, Grey/Red Bedrock, Fresh→Cured Concrete, Asphalt).
   - `strata.rs`: Sparse `16×16 m` chunks (`128×128` cells, up to 6 packed strata/column + sparse `HashMap<u16, SpanInterval>` overhangs/culverts) + compact binary delta codec.
-  - `worldgen.rs`: Always-unique random-seed 3D geological horizons (red/grey clay pockets, alluvial lenses, saprolite, bedrock), multi-biome relief up to `1920 × 1760 m`, and deterministic buried rock fields.
+  - `worldgen.rs`: Always-unique random-seed 3D geological horizons (red/grey clay pockets, alluvial lenses, saprolite, bedrock), continuous Whittaker climate/ecotone biome progression up to `1920 × 1760 m` (`docs/BIOME_TRANSITIONS.md`), and deterministic buried rock fields.
   - `geomech.rs`: Vanapalli unsaturated Mohr-Coulomb solver in angle space, stable 4-orientation loose repose, Rankine/Culmann $H_c$ critical cut slumping, active clod/rigid-rock solver, sticky clay adhesion & breakout resistance (`forgiving_mode` toggleable).
   - `hydro.rs`: Sparse active-chunk shallow water, Green-Ampt infiltration, Hjulström erosion/deposition, winter snowpack & salt-melt chemistry, 1D culvert pipe graph, and Macro River Discharge Graph (seamless continuous river boundary handoff).
   - `nav.rs` & `macro_sim.rs`: `< 1 ms` `HPA*` multi-biome routing + off-screen haul/river/concrete/plant progression.
@@ -334,6 +343,43 @@ flowchart LR
 2. **Civil Engineering & Structures:** Placeable corrugated culverts & buried conduits wired into `hydro.rs` + `strata.rs` span intervals (roads compact directly over flowing culverts), modular retaining walls, bridge abutments/decks, and load-bearing concrete foundations.
 3. **Modular Depot Attachments & Processing Plants:** In-world attachment racks (bucket, trencher, breaker, grapple, auger) + working Concrete Batching, Rock Crusher, and Asphalt Plants feeding automated haul loops.
 4. **Optional Advanced Mode Blueprints & Projects:** Selectable multi-stage engineering projects (culvert crossings, retention ponds, 5-layer ridge roads, muddy logging spurs) with live grade, compaction, and drainage checks alongside open free play.
+
+---
+
+## Part 6b — 5-Hour-Quota-Safe `/goal` + `/teamwork` Sprint Series
+
+Running the entire overhaul in one unbounded swarm exhausts 5-hour subscription quota during initial repo surveys and long multi-agent fan-outs. Instead, we divide [`PLAN.md`](./PLAN.md) into **7 focused, standalone Sprints (Sprints 1–4 complete Phase 0; Sprints 5–7B execute Phases 1–4)** — each sized to finish cleanly within **one 5-hour quota window**, produce **one verified playtest build** (`tools/deploy-test.sh` → `https://barknard.github.io/excavate-test/`), and leave a clean handoff on branch `phase0` (or `main` once promoted).
+
+### Lean Swarm Guardrails (Every Sprint Must Follow)
+1. **No Step-0 repo-wide survey workers:** All planning & audits are already done in `PLAN.md`, `PRINCIPLES.md`, `docs/MATERIAL_LOOK.md`, and `docs/BIOME_TRANSITIONS.md`. Workers read **only** their explicitly listed target files.
+2. **2–3 focused workers max (prefer `flash` when quota is tight; `inherit` only if user confirms quota headroom):** e.g., **1–2 Implementers** on disjoint file sets + **1 Verifier** running harnesses/Playwright screenshots and deploying only after green checks.
+3. **Hard visual & automated gate before deploying:** Every rendering/world sprint must run Playwright headless Chrome, verify `ERRS: 0` in console, wait for `document.body.classList.contains('ready')` with `#title`/`#intro`/`#grow` cleared, and visually inspect the actual in-game PNG screenshots (never loading screens!).
+
+### Sprint Schedule Overview
+
+| Sprint | Playtest Build | Scope & Core Objective | Explicit Target Files | Verification Gate |
+|---|---|---|---|---|
+| **Sprint 1** | **Build 11** | **Material Art Overhaul (ON by default) + NC Red Clay & NC Grey/Gley Clay:** Fix glowing white border halos (`sp` normalization), replace polka-dot gravel with 2-layer rotated Voronoi stone mosaic, upgrade terrain from 4-band toon to `MeshStandardMaterial` + 3D/sloped grain & derivative micro-normals + wet sheen, support Preserve `asphalt` & `grey clay`. | `src/materials.js`, `src/audio.js`, `src/bite.js`, `src/terrain.js`, `src/windowterrain.js`, `src/farterrain.js`, `src/preserve.js`, `index.html`, `docs/MATERIAL_LOOK.md` | `spikes.mjs`, `heaps.mjs`, `perfwater.mjs` + Playwright Sandbox & Preserve PNGs (`ERRS: 0`, inspect visual quality). |
+| **Sprint 2** | **Build 12** | **Soil Piling Math Closure + Always-Unique Randomized Sandbox Geology:** Remove `r >= 0.3` gate in `relaxDump()` (so `grains.js`/`mpm.js` don't bypass it), remove `pack=230` on dumped clods, fix clay deadband/55% funneling/4-corner sweep/gravel teleport/`moistWick()`/`tower()`/`loadheap.js`, randomize initial Sandbox soil patches/hollows per `SEED` (respecting `?seed=`). | `src/sim.js`, `src/input.js`, `src/loadheap.js`, `src/main.js`, `tools/world/spikes.mjs`, `tools/world/heaps.mjs` | Expanded `spikes.mjs` (direct + `DumpTruck`), `heaps.mjs`, `perfwater.mjs` (ALL PASS) + Playwright multi-dump PNGs & 2-seed visual diff. |
+| **Sprint 3** | **Build 13** | **Natural Nature Preserve Biome Progression & Ecotones (`docs/BIOME_TRANSITIONS.md`):** Eliminate winner-take-all `switch (b)` cuts; implement continuous `(E, T, M)` Whittaker climate + rain-shadow + riparian fields, cohesive transition chains, 15–30 m domain-warped soil ecotones, continuous temperature+drift winter snowline (replacing `NO_SNOW.has`), organic feathered yard apron, and smooth ecotone flora. | `src/biomes.js`, `src/chunks.js`, `src/flora.js`, `src/farterrain.js`, `docs/BIOME_TRANSITIONS.md` | New `tools/world/biomes_transition.mjs` continuity check + `perfwater.mjs` + Playwright Preserve overview & border-crossing PNGs (summer + winter). |
+| **Sprint 4** | **Build 14** *(Completes Phase 0)* | **Directional Shadows Quick-Wins + Memory/Seam/Flood + Cross-Mechanic Fixes & `tools/check.mjs`:** View-fitted texel-snapped shadow frustum (`daylight.js`), gentle daytime sun arc + Grown-up `Sunlight` preset, terrain `castShadow`; fix `marksCanvas` leak, `WindowTerrain` `wetIndex()` culling, Preserve `Scenery` skip, `ChunkStore.fine` LRU cap, `springs`/`riverMark`/`280 ms` tap; fix `mat < GROUND.length`, `(ox, oz)` clamps, wire `hose.js`. | `src/daylight.js`, `src/parent.js`, `src/main.js`, `src/terrain.js`, `src/windowterrain.js`, `src/chunks.js`, `src/simwindow.js`, `src/input.js`, `src/machines/truckbase.js`, `src/excavator.js`, `src/extras.js`, `src/crew.js`, `src/crane.js`, `src/team.js`, `src/hose.js` | Full 18-stage `node tools/check.mjs` (install `/tmp/tools` deps), `spikes.mjs`, `heaps.mjs`, `perfwater.mjs` + Playwright shadow/hose PNGs. |
+| **Sprint 5** | **Build 15** *(Phase 1)* | **Vite + TypeScript + PWA Scaffolding & Rust/WASM Geomechanics Core:** Install `wasm32` / `wasm-pack`, create Vite/TS/PWA skeleton + `crates/excavate-sim/` (`materials.rs`, `strata.rs`, `worldgen.rs` with continuous ecotones, `geomech.rs`, `hydro.rs`, `nav.rs`, `mesher.rs`) + transferable Web Worker bridge. | `package.json`, `vite.config.ts`, `tsconfig.json`, `crates/excavate-sim/**`, `src/worker/**` | `cargo test --release` (repose ±3°, mass conservation < 0.01%, Culmann slumping, river continuity, 500-chunk stress < 48 MB). |
+| **Sprint 6** | **Build 16** *(Phase 2)* | **Unified Seamless Chunk-LOD Renderer, Full CSM Shadows/AO & IndexedDB + Lazy Audio:** Replace `Terrain`/`WindowTerrain`/`FarTerrain` with single Chunk-LOD renderer, 2-tap water LUT, 2-cascade CSM/cavity AO + worklights, IndexedDB sparse chunk deltas + random seed persistence + "Fresh World", lazy LRU audio. | `src/render/**`, `src/storage/chunkDb.ts`, `src/core/deviceTier.ts`, `src/audio.js`, `src/lights.js` | `npm run typecheck && npm run build && npm test`, Tier 0 memory profile (~100–140 MB), Playwright LOD/shadow/reload persistence tests. |
+| **Sprint 7A & 7B** | **Builds 17–18** *(Phases 3–4)* | **7A (Phase 3):** Live Simple↔Advanced Mode toggle (`parent.js` + `M`), component Fleet unification, real concrete cure/break, winter snow accumulation + functional salt, Quick-Build/Crane/Hand/Backhoe/Breaker/Flora/Crew silo closure. **7B (Phase 4):** `100×` continuous-ecotone world, culverts/overhang spans, modular attachments/plants, Advanced blueprints. | `src/core/gameMode.ts`, `src/fleet/**`, `src/world100x/**`, `crates/excavate-sim/**` | Full Rust + Vite + Playwright E2E dual-mode & 100× world traversal audit. |
+
+### Copy-Paste `/goal /teamwork` Prompts (Use One Per Session Window)
+
+- **Sprint 1 Launch Prompt:**
+  > `/goal /teamwork [skip-interview] Execute Sprint 1 (Build 11) of PLAN.md & docs/MATERIAL_LOOK.md: fix terrain border halos (strict weight normalization), replace polka-dot gravel with 2-layer rotated Voronoi stones, switch terrain to MeshStandardMaterial + 3D/sloped grain + Mikkelsen micro-normals + wet sheen (keep machines MeshToonMaterial), enable ON BY DEFAULT (remove ?look=new gate), add NC Red Clay & NC Grey Clay (grey clay index 10) across materials.js, audio.js, bite.js, biomes.js, windowterrain.js, farterrain.js, preserve.js. Constraints: keep within 1 5-hr quota window (NO Step-0 full-repo survey; read only listed files; max 2 implementers + 1 verifier on flash if quota tight). Verify with harnesses + Playwright in-game PNG screenshots (wait for ready, strip #title/#intro/#grow, assert ERRS: 0, visually inspect PNGs) then push phase0 & deploy Build 11 via tools/deploy-test.sh.`
+
+- **Sprint 2 Launch Prompt:**
+  > `/goal /teamwork [skip-interview] Execute Sprint 2 (Build 12) of PLAN.md: fix all remaining piling math bugs (relaxDump for all pours incl. grains/mpm with preallocated scratch, remove pack=230 dump stamping, isotropic 4-corner settle(), remove 55% 1-neighbor funneling, lower loose clay deadband, tame gravel teleport, clamp moistWick(), fix tower() moist=mPeak*mMax & loadheap gravel) and randomize initial Sandbox geology per SEED in sim.js/main.js. Quota guardrails: NO Step-0 repo survey, max 2 implementers + 1 verifier. Verify all harnesses (spikes.mjs expanded with DumpTruck pours, heaps.mjs, perfwater.mjs = PASS) + Playwright multi-pile & 2-seed PNGs, then push phase0 & deploy Build 12.`
+
+- **Sprint 3 Launch Prompt:**
+  > `/goal /teamwork [skip-interview] Execute Sprint 3 (Build 13) of PLAN.md & docs/BIOME_TRANSITIONS.md: eliminate all Nature Preserve hard biome cuts in biomes.js, chunks.js, flora.js, farterrain.js—implement continuous temperature/moisture/rain-shadow/riparian fields, cohesive progression chains, 15–30 m domain-warped soil ecotones (including NC Red & Grey Clay), continuous temperature winter snowline (no NO_SNOW wall), organic feathered yard apron, and continuous ecotone flora. Quota guardrails: NO Step-0 survey, max 2 implementers + 1 verifier. Verify with continuity check script + perfwater.mjs + Playwright Preserve overview/border PNGs (summer & winter, ERRS: 0), inspect PNGs, push phase0 & deploy Build 13.`
+
+- **Sprint 4 Launch Prompt:**
+  > `/goal /teamwork [skip-interview] Execute Sprint 4 (Build 14, completes Phase 0) of PLAN.md: view-fitted texel-snapped directional shadows + gentle daytime sun arc + Grown-up Sunlight preset + terrain castShadow (zero acne); WindowTerrain wetIndex culling & noMarks leak fix, skip Scenery in Preserve, ChunkStore.fine LRU cap, SimWindow springs/riverMark/280ms tap fixes; truckbase/excavator mat<GROUND.length, (ox,oz) bounds clamps, wire hose.js; install /tmp/tools deps and pass FULL 18-stage tools/check.mjs + all harnesses + Playwright PNGs. Max 2 implementers + 1 verifier; push phase0 & deploy Build 14.`
 
 ---
 
