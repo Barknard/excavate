@@ -1,5 +1,17 @@
 # Excavate
 
+[Play the main game](https://barknard.github.io/excavate/)  /  [Start at the depot](https://barknard.github.io/excavate/index.html?preserve=1&skip=1&grow=1&depot=1&haulers=1)
+
+## Build 19
+
+[Stockyard and transport guide](TRANSPORT.md)  /  [Materials](MATERIALS.md)  /  [Soil science](SOIL-SCIENCE.md)
+
+Both maps have 16 numbered stockpiles. Choose **Bins** to visit one or select a surface treatment. Tide and Canyon each take up to three available machines. Use **Load +**, choose equipment, drive when the ramp closes and use **Unload** at the destination.
+
+## Original sandbox notes
+
+The following notes describe the earlier sandbox. See the guides above for the current fleet and material controls.
+
 A calm, touch-screen sandbox game for small children. One big, detailed excavator in a huge sandbox of flowing sand.
 No words, no scores, no rewards, no ads, nothing sent anywhere. Play ends with a slow sunset.
 
@@ -55,4 +67,4 @@ It is a plain static site: `index.html`, `src/*.js`, `vendor/three.min.js`. Any 
 
 ## Credits
 
-See THIRD_PARTY.md. All sounds are made in code with Web Audio.
+See [third-party credits](THIRD_PARTY.md) and [sound credits](sounds/CREDITS.md). The game combines Web Audio synthesis, recordings and generated ElevenLabs effects.

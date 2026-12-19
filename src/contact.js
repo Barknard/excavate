@@ -49,7 +49,7 @@ const HEAD_REACH = 4.4;           // the furthest a felling head reaches from th
 // rim, or over a low skid steer is no stop). The excavator's own geometry (excavator.js): boom foot pin, boom and stick
 // lengths, the house's height on the tracks
 const ARM_P0 = [0.85, 0.95], ARM_L1 = 2.7, ARM_L2 = 1.7, ARM_UP = 0.68, ARM_R = 0.34, ARM_BR = 0.62, ARM_BOOM = [0.4, 0.6, 0.8, 1], ARM_STICK = [0.33, 0.67, 1];
-const TOPS = { excavator: 3.06, pickup: 2.62, bulldozer: 2.35, loader: 2.49, backhoe: 2.93, skidsteer: 1.82, grader: 2.43, dumptruck: 2.35, flatbed: 2.35, mixer: 3.31, watertruck: 2.43, roller: 2.34, logtruck: 3.5, feller: 3.03, rockbreaker: 2.47, snowplow: 2.35 };
+const TOPS = { excavator: 3.06, pickup: 2.62, bulldozer: 2.35, loader: 2.49, backhoe: 2.93, skidsteer: 1.82, grader: 2.43, dumptruck: 2.35, flatbed: 2.35, mixer: 3.31, watertruck: 2.43, roller: 2.34, logtruck: 3.5, feller: 3.03, rockbreaker: 2.47, snowplow: 2.35, driller: 2.60 };
 
 // bodies, fitted to the models (see the head comment): two or three circles as wide as the body along its length
 const STAB_X = 0.62, STAB_L = 0.83;   // a backhoe's stabiliser mount (out from its middle) and leg length (backhoe.js)
@@ -71,6 +71,7 @@ const BODY = {
   roller: [[0.46, 1.1, 0], [-0.62, 1.1, 0]],
   logtruck: [[1.22, 1.14, 0], [0.06, 1.14, 0], [-1.1, 1.14, 0]],
   rockbreaker: [[0.42, 0.92, 0], [-0.42, 0.92, 0]],
+  driller: [[0.45, 0.92, 0], [-0.45, 0.92, 0]],
   snowplow: [[2.62, 1.25, 0], [1.22, 1.14, 0], [0.06, 1.14, 0], [-1.1, 1.14, 0]],
   // the tower crane's square footing (3 m a side): a circle on each quarter, so its corners count too
   crane: [[0.75, 1.06, 0.75], [0.75, 1.06, -0.75], [-0.75, 1.06, 0.75], [-0.75, 1.06, -0.75]],
@@ -99,6 +100,7 @@ const BOX = {
   logtruck: [[0.04, 2.28, 0, 1.1, 0.05]],
   feller: [[-0.01, 0.96, 0, 0.76, 0.05]],
   rockbreaker: [[0.09, 0.98, 0, 0.72, 0.05]],
+  driller: [[0.14, 1.18, 0, 0.78, 0.05]],
   snowplow: [[-2.49, 0.13, 0, 0.19, 0.05], [-0.06, 2.21, 0, 1.1, 0.05], [2.95, 0.71, 0, 1.39, 0.05]],
   // the tower crane's footing, 3 m square: its four circles (BODY) stand 0.3 out of its sides, so a truck going by
   // slowed for nothing; the box is its true edge
@@ -158,12 +160,21 @@ function body(m) {
 }
 
 export function feet(m) {
+  if(m.carrier){m.nBody=m._nhi=m._reach=m._bodyR=0;return [];}
   if (m._feetF === FRAME && m._feet) return m._feet;
   const B = body(m), out = m._feet || (m._feet = []);
   out.length = 0;
   for (const d of B) out.push(d);
   m.nBody = B.length;
   let R = m._bodyR;
+  if(m.transport){
+    const a=m.towAngle-m.heading;
+    for(let i=0;i<9;i++){
+      const d=1.36+i*1.8;
+      out.push([m.spec.pivot-d*Math.cos(a),1.49,-d*Math.sin(a)]);
+    }
+    m.nBody=out.length;R=m._bodyR=19.2;
+  }
   // a bucket that hangs low sweeps the ground in front
   const T = m._tool || (m._tool = [[0, 0, 0], [0, 0, 0]]);
   if ((m.kind === 'loader' || m.kind === 'skidsteer') && m.spec && m.spec.L && typeof m.lipLocal === 'function' && m.armA !== undefined) {
@@ -266,6 +277,7 @@ function place(F, x, z, h, out, from = 0, n = F.length) {
 // the shapes of a machine now, in its own frame: m._lp, 6 numbers each [zc, xc, r, hz, hx, turn] (a circle has hz = hx
 // = 0), the body first (m._np of them), then any low tool (the circles feet() adds); returns the count
 function shapes(m) {
+  if(m.carrier){m._ns=m._np=m._nt=m._nT=0;return 0;}
   const F = feet(m), L = m._lp || (m._lp = new Float64Array(120));
   let k = 0;
   const B = BOX[m.kind];
@@ -437,7 +449,7 @@ export function overlapAt(m, x, z, h, gap = 0, toolsOf = true) {
   // (row 87: a machine this tall meets a raised excavator arm lower than its top)
   const top = toolsOf === true && TOPS[m.kind] !== undefined ? m.root.position.y + TOPS[m.kind] : -Infinity;
   for (const o of fleet) {
-    if (o === m || !o.root) continue;
+    if (o === m || o.carrier || !o.root) continue;
     const op = o.root.position;
     feet(o);
     const lim = R + o._reach + gap, dx = op.x - x, dz = op.z - z;
@@ -506,6 +518,7 @@ function grazing(m, p, nx, nz, who) {
 
 // the move rule (see the head comment); sets m.blocker to what is in the way
 export function blocked(m, nx, nz, nh) {
+  if(m.fleet?.mind && !m.fleet.mind.admits(m,nx,nz))return true;
   const p = m.root.position;
   const now = overlapAt(m, p.x, p.z, m.heading, GAP);
   const next = overlapAt(m, nx, nz, nh, GAP);
@@ -535,7 +548,7 @@ export function toolPress(m) {
   if (n <= b0) return 0;
   let sum = 0;
   for (const o of m.fleet || []) {
-    if (o === m || !o.root) continue;
+    if (o === m || o.carrier || !o.root) continue;
     const op = o.root.position;
     feet(o);
     const lim = R + o._reach, dx = op.x - p.x, dz = op.z - p.z;
@@ -564,7 +577,7 @@ export function swingPress(m, w) {
   part.rotation.y = w0; if (m.pose) m.pose.swing = s0; m._feetF = -1;
   let sum = 0;
   for (const o of m.fleet || []) {
-    if (o === m || !o.root) continue;
+    if (o === m || o.carrier || !o.root) continue;
     const op = o.root.position;
     feet(o);
     const lim = R + o._reach, dx = op.x - p.x, dz = op.z - p.z;
@@ -622,7 +635,7 @@ function ahead(m, dir, kap) {
   // anything near at all? (most of the time nothing is, and that costs one loop)
   let near = false;
   for (const o of m.fleet) {
-    if (o === m || !o.root) continue;
+    if (o === m || o.carrier || !o.root) continue;
     const op = o.root.position, Fo = feet(o), lim = R + o._reach;
     if (Math.abs(op.x - p.x) < lim && Math.abs(op.z - p.z) < lim) { near = true; break; }
   }
@@ -849,7 +862,7 @@ export function settle(fleet, time, dt) {
   const n = fleet.length;
   for (let i = 0; i < n; i++) {
     const a = fleet[i];
-    if (!a.root) continue;
+    if (!a.root || a.carrier) continue;
     feet(a);
     const ap = a.root.position;
     for (let j = i + 1; j < n + 1; j++) {
@@ -858,7 +871,7 @@ export function settle(fleet, time, dt) {
       if (j === n && (a.fixed || !list.length)) continue;
       const others = j < n ? [fleet[j]] : list;
       for (const b of others) {
-        if (!b.root || (a.fixed && b.fixed)) continue;
+        if (!b.root || b.carrier || (a.fixed && b.fixed)) continue;
         const bp = b.root.position;
         let nb;
         if (b.prop) {
@@ -895,6 +908,7 @@ export function settle(fleet, time, dt) {
   return any;
 }
 function shove(m, dx, dz) {
+  if(m.transport?.locked)return;
   const p = m.root.position, L = m.sand ? (m.sand.bound ?? m.sand.size / 2) - 1.75 : 1e9;
   p.x = clamp(p.x + dx, -L, L); p.z = clamp(p.z + dz, -L, L);
   m.quiet = false; m.restful = false; m.rideT = 0; m.gcheck = 0;
@@ -906,7 +920,7 @@ function shove(m, dx, dz) {
 export function obstacleDiscs(m, out = []) {
   out.length = 0;
   for (const o of m.fleet || []) {
-    if (o === m || !o.root) continue;
+    if (o === m || o.carrier || !o.root) continue;
     const F = feet(o), op = o.root.position, s = Math.sin(o.heading || 0), c = Math.cos(o.heading || 0);
     for (const d of F) out.push(op.x + s * d[0] + c * d[2], op.z + c * d[0] - s * d[2], d[1]);
   }

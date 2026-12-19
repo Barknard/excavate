@@ -1,3 +1,5 @@
+import { payload } from '../framework/fleet.js';
+import { GROUND as materialTypes } from '../materials.js';
 import * as THREE from 'three';
 import { VehicleLights } from '../lights.js';
 import { legsFor, routeSearch } from '../nav.js';
@@ -52,7 +54,9 @@ export class Machine {
     this.sand = sand; this.audio = audio; this.particles = particles; this.terrain = terrain || null;
     this.fleet = fleet || [];
     this.dotTexture = dotTexture || (particles && particles.dotTexture) || null;
+    this.recipe = opts.recipe;
     this.spec = spec;
+    this.recipe = opts.recipe;
     this.kind = spec.kind; this.label = spec.label; this.action = spec.action;
     this.radius = spec.radius; this.halfSize = spec.halfSize; this.boxOffset = spec.boxOffset || { x: 0, y: 0, z: 0 };
     this.discs = spec.discs;
@@ -322,7 +326,7 @@ export class Machine {
   // a tap on the ground with the machine picked (input.js): just drive there, no job. Jobs come only from painting a
   // patch with the brush (workArea, or the job ring's choice for it). One move waits at a time (a newer tap replaces
   // it), and a move under way turns to the newer spot at once.
-  goTo(world) {
+  goTo(world, opts = null) {
     if (this.parked) return false;
     const T = this.fleet.travel;
     if (T && T.driving && T.driving(this)) T.stop(this);   // the preserve: a long drive under way ends here
@@ -332,6 +336,8 @@ export class Machine {
     const p = new THREE.Vector3(x, this.ground(x, z), z);
     p.order = true; p.go = true;
     if (world.straight) p.straight = true;   // a move that keeps its straight line, no ground route (the grip check's test lane)
+    const face = opts && Number.isFinite(opts.face) ? opts.face : (Number.isFinite(world.face) ? world.face : undefined);
+    if (face !== undefined) p.face = face;
     for (let i = this.orders.length - 1; i >= 0; i--) if (this.orders[i].go) this.orders.splice(i, 1);
     this.idle = 0; this.napAfter = null;
     if (this.state === 'asleep' || this.state === 'sleeping') { this.orders.push(p); this.wake(); return true; }
@@ -344,13 +350,18 @@ export class Machine {
       this.startOrder(p);
       return true;
     }
-    // busy with a job: it goes there as soon as this part of the job is done, ahead of the rest of the job (a move is
-    // the child's newest wish, so it never waits behind a whole painted patch)
-    this.orders.unshift(p);
+    // busy with a painted action or parking: re-queue the interrupted action so it resumes after the move, tidy tool, and drive at once
+    const wasAction = !!(this.target && !this.target.go);
+    if (wasAction) this.orders.unshift(this.target);
+    this.steps.length = 0; this.drive = null; this.v = 0; this.reversing = false; this.slow = 1; this.kt = 0; this.kb = 0; this.kf = 0; this.esc = null; this.work = 0;
+    if (this.state === 'parking') this.state = 'driving';
+    this.target = null;
+    this.startOrder(p);
+    if (wasAction) this.prepareTravel();
     return true;
   }
   // the steps of a move: drive to the spot (the tools stay as they are; every job ends with them tucked in)
-  goPlan(p) { return [{ k: 'drive', x: p.x, z: p.z, tol: 0.5, ...(p.straight ? { straight: true } : {}) }]; }
+  goPlan(p) { return [{ k: 'drive', x: p.x, z: p.z, tol: 0.5, ...(p.straight ? { straight: true } : {}), ...(p.face !== undefined ? { face: p.face } : {}) }]; }
 
   // a painted Region (or an old outline polygon): plan the machine's job over exactly the painted cells.
   // Paint added while it is still working there joins the area, and only the new (or already worked) part is planned.
@@ -682,7 +693,7 @@ export class Machine {
     const dx = s.x - pos.x, dz = s.z - pos.z;
     const dist = Math.hypot(dx, dz);
     const tol = s.tol ?? (S.steer === 'wheel' ? 0.3 : 0.12);
-    const speed = (s.speed || S.speed) * (this.slow ?? 1);
+    const speed = (s.speed || S.speed) * (this.slow ?? 1) / (1 + 0.12 * payload(this, materialTypes, this.capacity));
     if (s.maxT === undefined) s.maxT = dist / Math.max(0.3, speed * 0.6) * 2.5 + 8;   // room for slow climbs
     this.v = 0; this.turn = 0;
     if (s.t > s.maxT || Math.abs(s.turned || 0) > 5.8) { s.done = true; return 0; }   // out of time, or going round in circles
@@ -767,16 +778,23 @@ export class Machine {
     const h = this.heading, fx = Math.sin(h), fz = Math.cos(h), rx = Math.cos(h), rz = -Math.sin(h);
     let gx = dx, gz = dz, line = false;
     if (s.face !== undefined && !s.rev) {
-      // must end up facing a set way (a loader lining its bucket up on the tapped spot): follow the line into the goal,
-      // chasing a point a little way along it, so the wheels come in straight instead of arriving at an angle
+      // must end up facing a set way (a loader lining its bucket up on the tapped spot, or a Move waypoint with facing):
+      // follow the line into the goal, chasing a point a little way along it, so the wheels come in straight
       const ux = Math.sin(s.face), uz = Math.cos(s.face);
       const along = -(dx * ux + dz * uz), lat = -(dx * uz - dz * ux);
       const he = wrapAngle(s.face - h);
-      if (along > -0.15 && Math.abs(lat) < 0.35 && Math.abs(he) < 0.22) { s.arrived = true; return 0; }
+      const faceTol = s.must ? 0.22 : 0.30;
+      const latTol = s.must ? 0.35 : Math.max(0.35, tol * 0.85);
+      if (((along > -0.15 && Math.abs(lat) < latTol) || (!s.must && dist < tol)) && Math.abs(he) < faceTol) { s.arrived = true; return 0; }
+      if (!s.must && (s.shuffles || 0) >= 3 && dist < Math.max(1.5, tol * 3) && Math.abs(he) < 0.45) { s.arrived = true; return 0; }
       if (along > -0.1 || (along > -1.2 && Math.abs(he) > 0.9)) {
-        // overshot, or right on top of it facing the wrong way: back off along the line and come in again
+        // overshot, or right on top of it facing the wrong way: re-plan a 3-point turn if possible, else back off along the line
         s.redo = (s.redo || 0) + 1; s.maxT += 12;
         if (s.redo > 3) { s.arrived = true; return 0; }
+        if (Math.abs(he) > 0.9 && !s.noRoute && (s.routeTries || 0) < 4 && s.routeDone) {
+          s.routeDone = false; s.route = null;
+          return 0;
+        }
         const back = R * 1.2 + 1.5;
         const [bx, bz] = this.clampXZ(s.x - ux * back, s.z - uz * back);
         this.steps.unshift({ k: 'drive', x: bx, z: bz, rev: true, tol: 0.5, maxT: 10, ignore: s.ignore });
@@ -968,7 +986,7 @@ export class Machine {
     if (!F || !this.spec || !this.spec.halfSize) return false;
     const p = this.root.position;
     for (const o of F) {
-      if (o === this || o.kind !== 'excavator' || !o.root || typeof o.houseRadius !== 'function') continue;
+      if (o.carrier || o === this || o.kind !== 'excavator' || !o.root || typeof o.houseRadius !== 'function') continue;
       const q = o.root.position;
       if (Math.abs(q.x - nx) > 7 || Math.abs(q.z - nz) > 7) continue;
       const R = o.houseRadius() + (this.loadsAt(o) || !o.swinging() ? 0 : HOUSE_CLEAR);
@@ -1186,7 +1204,7 @@ export class Machine {
       if (this.sand.inside(x, z, 0.2)) this.particles.spill({ x, y: this.ground(x, z) + 0.12, z }, 0, Math.max(0.15, this.wet), 2 + ((this.slip * 4) | 0), 1.2 + this.slip * 2, 2.2, fx * back, fz * back);
     }
     // through water: a bow wave, drops flying and sand stirred up (and no dust off wet ground)
-    if (f && dist > 0 && wade(this.sand, this.particles, p.x, p.z, h, f.l, f.w, this.v < 0 ? -dist : dist)) return;
+    if (f && dist > 0 && wade(this.sand, this.particles, p.x, p.z, h, f.l, f.w, this.v < 0 ? -dist : dist, this)) return;
     if (dist > 0 && Math.random() < dist * 9) {
       const d = S.dust || [[0, -1]];
       const q = d[(Math.random() * d.length) | 0];
@@ -1268,7 +1286,9 @@ export class Machine {
     if (this.voice) {
       this.voice.setEngine(this.rpm, running);
       this.voice.setWork(running ? this.work : 0);
-      this.voice.setMove(running ? moving : 0);
+      const at=this.root.position;
+      const surface=materialTypes[this.sand.materialAt(at.x,at.z)];
+      this.voice.setMove(running ? moving : 0, surface.firm, this.wet, surface.grain);
       this.voice.beepReverse(running && this.reversing && Math.abs(this.v) > 0);
     }
     strainStep(this, dt, load, running);   // row 101: working hard, the engine lugs and puffs (strain.js)
@@ -1285,8 +1305,9 @@ export class Machine {
     if (this.state !== 'waking') this.shake = Math.max(0, this.shake - dt * 1.5);
 
     // lamps and beacon
-    const L = this.lights;
-    const beaconBusy = this.vlights.update(dt, time, running ? L : 0);
+    // The manager's light bar and running lights use independent power.
+    if (this.spec.alwaysLit) this.lights = 1;
+    const beaconBusy = this.vlights.update(dt, time, running || this.spec.alwaysLit ? this.lights : 0);
 
     if (running && this.state !== 'waking' && Math.random() < dt * (0.8 + this.rpm * 5)) this.puff(1, 0.1 + this.rpm * 0.12);
     // the load and the arms set the springs' pose; while the body still squats, dives or sloshes keep riding
@@ -1312,7 +1333,7 @@ export class Machine {
   // leans toward its swung-out hoe (its legs take most of that).
   heftPose(dt) {
     const H = this.heft, S = this.heftSpec.shift;
-    let fr = this.capacity > 0 ? clamp(this.load / this.capacity, 0, 1) : 0, l = S ? S.at || 0 : 0, sd = 0;
+    let fr = payload(this, materialTypes, this.capacity), l = S ? S.at || 0 : 0, sd = 0;
     if (S) switch (this.kind) {
       case 'dumptruck': case 'mixer': {
         // the bed or drum sits over the rear wheels; tipping the bed slides the load further back
@@ -1359,6 +1380,7 @@ export class Machine {
       }
     }
     shiftPose(H, S, fr, l, sd);
+    if(this.transport)fr=Math.min(1.4,this.transport.weight/3.5);
     H.carry((this.heftSpec.load || 0) * fr);
   }
 

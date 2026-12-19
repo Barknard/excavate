@@ -35,8 +35,13 @@
 // other. partLocal() below helps a catchGrain: the grain in the own frame of the part that holds the load.
 
 import * as THREE from 'three';
-import { toonGradient } from './toon.js';
+import { Pour } from './isoflow.js';
+import { noise } from './granular.js';
+import { streamMesh, streamRecipe } from './cargolook.js';
 import { GROUND } from './sim.js';
+import { KIND, gradeRadius, GRADES } from './materials.js';
+const cohesive = m => m===KIND.concrete || m===KIND.asphaltemulsion;
+const downAxis=new THREE.Vector3(0,-1,0);
 import { feet } from './contact.js';
 import { Mpm, MPM } from './mpm.js';
 
@@ -61,7 +66,7 @@ const GRAV = 10.5;
 // a roof slides off it
 const MBODY = 56, MDRUM = 160, BODY_TOP = 2.0, ROOF_SLIDE = 1.6;
 // grain colours per kind of ground: dry, damp, soaked
-const GCOL = GROUND.map((g) => g.gcol.map((h) => new THREE.Color(h)));
+const GCOL = GROUND.map((g) => g.col.map((h) => new THREE.Color(h)));
 const HIDE = new THREE.Matrix4().makeScale(0, 0, 0);
 const CATCH_AGE = 0.08;   // a grain is caught only after this long in the air (it starts at the lip, right by the load)
 const _cv = new THREE.Vector3();
@@ -85,9 +90,10 @@ export class Grains {
   constructor(sand, particles) {
     this.sand = sand;
     this.particles = particles;
-    const geo = new THREE.IcosahedronGeometry(1, 0);    // 20 flat faces: a chunky little lump
-    const mat = new THREE.MeshToonMaterial({ color: 0xffffff, gradientMap: toonGradient() });
-    this.mesh = new THREE.InstancedMesh(geo, mat, MAX);
+    this.mesh = streamMesh(MAX);
+    this.serial=0;this.appearance=new Uint32Array(MAX);
+    this.pour=new Pour(this.mesh);this.close=true;
+    this.hoses=new Map();
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.mesh.frustumCulled = false;
     this.mesh.castShadow = false; this.mesh.receiveShadow = false;
@@ -155,7 +161,7 @@ export class Grains {
       if (this.st[i] !== PILE) continue;
       const i3 = i * 3, dx = P[i3] - x, dz = P[i3 + 2] - z, ri = r + this.r[i] * 0.5;
       if (dx * dx + dz * dz > ri * ri || P[i3 + 1] + this.r[i] * CR < cutY) continue;
-      if (this.vol[i] > 0) s.addMound(P[i3], P[i3 + 2], s.dx * 1.2, this.vol[i], this.moist[i], this.gm[i]);
+      if (this.vol[i] > 0) this.deposit(P[i3], P[i3 + 2], this.vol[i], this.moist[i], this.gm[i]);
       this.vol[i] = 0; this.st[i] = REST; this.t[i] = 0.04;
       this.scooped++;
     }
@@ -266,9 +272,13 @@ export class Grains {
   // put sand back softly: a wide, low patch, so a grain's worth of sand never makes a spike
   deposit(x, z, vol, moist, mat = -1) {
     if (!(vol > 0)) return;
-    const s = this.sand, lim = s.size / 2 - 0.05, ox = s.ox || 0, oz = s.oz || 0;   // ox, oz: the box's middle (sim.js)
+    const main = this.sand;
+    const s = main.far?.sites && !main.inside(x,z) ? main.far.sites.at(x,z,true) : main;
+    const lim = s.size / 2 - 0.05, ox = s.ox || 0, oz = s.oz || 0;   // ox, oz: the box's middle (sim.js)
     x = ox + Math.max(-lim, Math.min(lim, x - ox)); z = oz + Math.max(-lim, Math.min(lim, z - oz));
-    const rc = Math.sqrt(vol / (Math.PI * 0.02));          // cells: peak height about 0.04
+    const grade=GRADES[mat]||GRADES[0];
+    const spread=1+.45*grade.yieldShare+.19*(GROUND[mat]?.roll||0)-.42*grade.spread;
+    const rc=spread*Math.sqrt(vol/(Math.PI*.02));          // cells: peak height about 0.04
     s.addMound(x, z, Math.min(0.7, Math.max(1.5, rc) * s.dx), vol, moist, mat);
   }
 
@@ -298,6 +308,7 @@ export class Grains {
     const g = mat >= 0 && mat < GROUND.length ? mat : this.sand.materialAt(x, z);
     r *= GROUND[g].grain;
     const i = this.free[--this.nFree];
+    this.appearance[i]=Math.imul(++this.serial,0x9e3779b1);
     this.alive++;
     if (i > this.hi) this.hi = i;
     const i3 = i * 3;
@@ -308,13 +319,15 @@ export class Grains {
     this.ax[i3] = a.x; this.ax[i3 + 1] = a.y; this.ax[i3 + 2] = a.z;
     this.ang[i] = Math.random() * 6.283;
     this.spin[i] = 4 + Math.random() * 8;
-    this.r[i] = r; this.vol[i] = vol; this.moist[i] = moist;
+    this.r[i] = vol>0 ? r : r*.33; this.vol[i] = vol; this.moist[i] = moist;
     this.bounced[i] = 0;
     this.t[i] = state === ROLL ? 0.5 + Math.random() * 0.6 : 3;
     this.gm[i] = mat >= 0 && mat < GROUND.length ? mat : -1;
     this.rc[i] = -1;
     if (to && vol > 0 && state === FLY) this.aim(i, to);
-    this.colour(i, moist, g);
+    const loose = g===8 ? 1 : g;
+    streamRecipe(this.mesh,i,loose,moist);
+    this.colour(i, moist, loose);
     return i;
   }
 
@@ -354,9 +367,11 @@ export class Grains {
   drop(x, y, z, vol, moist, n, spread = 0.4, mat = -1, to = null) {
     n = Math.max(1, Math.round(n * FEWER));
     const each = vol > 0 ? vol / n : 0;
+    const drift=cohesive(mat) ? .075 : .5;
+    if(cohesive(mat))spread*=.31;
     for (let k = 0; k < n; k++) {
       // staggered heights, so a pour arrives as a stream rather than all at once
-      this.spawn(x + this.rnd(spread), y + Math.random() * 0.5, z + this.rnd(spread), this.rnd(0.5), -0.3 - Math.random() * 0.8, this.rnd(0.5), this.size(moist), each, moist, FLY, mat, to);
+      this.spawn(x + this.rnd(spread), y + Math.random() * 0.5, z + this.rnd(spread), this.rnd(drift), -0.3 - Math.random() * 0.8, this.rnd(drift), this.size(moist), each, moist, FLY, mat, to);
     }
   }
 
@@ -365,7 +380,8 @@ export class Grains {
   // drop): the caller picks n from how much sand goes this frame (about GRAIN_VOL each, see stream users).
   stream(x, y, z, vx, vy, vz, vol, moist, n, jit = 0.2, mat = -1, to = null) {
     if (!(vol > 0) || n < 1) return;
-    const each = vol / n, sj = 0.25 + jit;
+    if(cohesive(mat))jit*=.31;
+    const each = vol / n, sj = (cohesive(mat) ? .045 : .25) + jit;
     for (let k = 0; k < n; k++) {
       this.spawn(x + this.rnd(jit), y + this.rnd(jit * 0.5), z + this.rnd(jit), vx + this.rnd(sj), vy + this.rnd(sj * 0.6), vz + this.rnd(sj), this.size(moist), each, moist, FLY, mat, to);
     }
@@ -385,7 +401,27 @@ export class Grains {
     else { const n = Math.floor(o._gOwe / GRAIN_VOL); if (!n) return 0; v = n * GRAIN_VOL; }
     o._gOwe = Math.max(0, o._gOwe - v);
     o.load = L - v > 1e-7 ? L - v : 0;
-    this.stream(x, y, z, vx, vy, vz, v, o.loadMoist || 0, Math.max(1, Math.round(v / GRAIN_VOL)), jit, o.loadMat ?? -1, to);
+    const tally=o.loadK, h=o.hheap||o.heap;
+    let left=v;
+    const emit=(amount,kind)=>this.stream(x,y,z,vx,vy,vz,amount,o.loadMoist||0,
+      Math.max(1,Math.round(amount/GRAIN_VOL)),jit,kind,to);
+    if(tally && h){
+      const lip=this.lipSample??={};
+      let kind=h.pick?.(lip) ? lip.kind : o.loadMat;
+      // Prefer what's at the lip. Never discharge more of a recipe than
+      // was received. The remainder may cross into the next layer.
+      while(left>1e-10){
+        if(!(tally[kind]>0))kind=o.loadMat;
+        if(!(tally[kind]>0))break;
+        const part=Math.min(left,tally[kind]);
+        tally[kind]-=part;left-=part;emit(part,kind);
+        let most=0;
+        for(let k=1;k<tally.length;k++)if(tally[k]>tally[most])most=k;
+        if(!tally[most])break;
+        o.loadMat=kind=most;
+      }
+    }
+    if(left>0)emit(left,o.loadMat??-1);
     return v;
   }
 
@@ -393,10 +429,15 @@ export class Grains {
   // small for a whole grain goes now and then, on average all of it) up into the bucket (`to`, which catches them: its takeGrain puts them in the load), aimed to reach (tx, ty, tz) in
   // about T seconds. Returns the sand thrown; the caller puts the rest straight into the load.
   toss(vol, x, y, z, tx, ty, tz, moist, mat, to, each = 0.3, T = 0.22) {
+    // The rest stays against the cutting edge and is credited directly
+    // to the load by the caller. Damp cohesive cuts rarely scatter.
+    vol *= (.15 + .85*(GROUND[mat]?.delivery.ballistic ?? .4))*(1-.64*Math.min(1,moist));
+    if (this.sand.sample(this.sand.w,x,z)>.02) return 0;
+    T *= .78;
     const n = Math.min(3, Math.floor(vol / each + Math.random()));   // on average vol / each grains
     if (n < 1 || !(vol > 0)) return 0;
     const v = vol, vx = (tx - x) / T, vy = (ty - y) / T + 0.5 * GRAV * T, vz = (tz - z) / T;
-    for (let k = 0; k < n; k++) this.spawn(x + this.rnd(0.25), y + 0.04, z + this.rnd(0.25), vx + this.rnd(0.5), vy + this.rnd(0.4), vz + this.rnd(0.5), this.size(moist) * 0.85, v / n, moist, FLY, mat, to);
+    for (let k = 0; k < n; k++) this.spawn(x + this.rnd(.09), y + .015, z + this.rnd(.09), vx + this.rnd(.14), vy + this.rnd(.1), vz + this.rnd(.14), this.size(moist) * .46, v / n, moist, FLY, mat, to);
     return v;
   }
 
@@ -420,7 +461,7 @@ export class Grains {
     return vol;
   }
 
-  chips(x, y, z, n, moist = 0.2, speed = 1.6, mat = -1) { this.fling(x, y, z, 0, moist, n, speed, 2.6, 0, 0, mat); }
+  chips(x, y, z, n, moist = 0.2, speed = 1.6, mat = -1) { this.fling(x, y, z, 0, moist, n, speed, .78, 0, 0, mat); }
 
   roll(x, z, dirx, dirz, moist = 0.2, mat = -1) {
     const s = this.sand;
@@ -429,7 +470,15 @@ export class Grains {
     this.spawn(x, s.heightAt(x, z) + r, z, dirx * 1.1, 0, dirz * 1.1, r, 0, moist, ROLL, mat);
   }
 
+  queueHose(machine,p,y,g,wet,dt){
+    let line=this.hoses.get(machine);
+    if(!line){line={p:new THREE.Vector3(),time:0};this.hoses.set(machine,line);}
+    line.p.copy(p);line.y=y;line.g=g;line.wet=wet;line.time+=dt;line.age=0;
+  }
+
   clear() {
+    this.hoses.clear();
+    this.pour.clear();
     if (this.mpm) this.mpm.clear();
     if (this.spillers) { for (const o of this.spillers) o._spill.v = 0; this.spillers.clear(); }
     for (let i = 0; i <= this.hi; i++) if (this.st[i]) { this.release(i); this.vol[i] = 0; this.kill(i); }
@@ -455,22 +504,25 @@ export class Grains {
   land(i, x, g, z) {
     const s = this.sand, i3 = i * 3;
     this.release(i);
-    const wet = s.inside(x, z) ? s.sample(s.w, x, z) : 0;
+    const wet = s.inside(x, z) || s.far ? s.sample(s.w, x, z) : 0;
     if (this.hybrid && wet <= 0.02) {
       // (the hybrid: it lies as a grain, its sand still in it, until it melts in: see update's PILE)
-      if (this.moist[i] < 0.45 && Math.random() < 0.06) this.particles.dust({ x, y: g, z }, 1);
+      if (this.moist[i] < 0.45 && Math.random() < 0.06) this.particles.dust({ x, y: g, z }, 1, this.gm[i]);
       this.st[i] = PILE; this.still[i] = 0; this.age[i] = 0; this.p[i3 + 1] = g + this.r[i] * CR;
       return;
     }
     this.deposit(x, z, this.vol[i], wet > 0.02 ? 1 : this.moist[i], this.gm[i]);
     this.vol[i] = 0;
+    if(cohesive(this.gm[i]) || this.gm[i]===KIND.mud){
+      this.st[i]=REST;this.t[i]=.035;this.p[i3+1]=g-.04;return;
+    }
     if (wet > 0.02) {   // plop into the water: a small splash, then it sinks out of sight
       if (Math.random() < 0.35) this.particles.splash({ x, y: g + wet, z }, 2);
       if (this.particles.waterfx) this.particles.waterfx.ring(x, z, 0.06);
       this.st[i] = REST; this.t[i] = 0.25; this.p[i3 + 1] = g;
       return;
     }
-    if (this.moist[i] < 0.45 && Math.random() < 0.06) this.particles.dust({ x, y: g, z }, 1);
+    if (this.moist[i] < 0.45 && Math.random() < 0.06) this.particles.dust({ x, y: g, z }, 1, this.gm[i]);
     this.st[i] = ROLL;
     this.t[i] = 0.2 + Math.random() * 0.4 + (1 - Math.min(1, this.moist[i] * 1.5)) * 0.3;   // dry grains roll further
     this.p[i3 + 1] = g + this.r[i] * 0.7;
@@ -537,9 +589,17 @@ export class Grains {
     }
     let pts = false, bodied = false;
     if (this.mpm) { if (this.mpm.n) { this.bodies(); bodied = true; } pts = this.mpm.step(dt, this); }
-    if (!this.alive) { if (this.mesh.count) { this.mesh.count = 0; } return pts; }
+    if (!this.alive && !this.hoses.size) { if (this.pour.active){this.pour.clear();this.pour.active=false;} if (this.mesh.count) { this.mesh.count = 0; } return pts; }
+    this.pour.begin();this.pour.active=true;
+    for(const [m,line] of this.hoses){
+      if(line.age>.066 || !m.hoseOn){this.hoses.delete(m);continue;}
+      this.pour.hose(line.p,line.y,line.g,line.wet,line.time);line.age+=dt;
+    }
+    if(!this.alive){this.mesh.count=0;this.pour.finish();return true;}
     const frame = ++this.frame;
-    const P = this.p, V = this.v, lim = s.size / 2 - 0.05, e = s.dx * 1.5, ox = s.ox || 0, oz = s.oz || 0;
+    const P = this.p, V = this.v, lim = (s.far ? s.bound : s.size / 2) - 0.05, e = s.dx * 1.5;
+    // A sliding window edge is not a wall. Land grains at their world coordinates.
+    const ox = s.far ? 0 : s.ox || 0, oz = s.far ? 0 : s.oz || 0;
     let hi = -1, piles = 0, bx0 = Infinity, bx1 = -Infinity, bz0 = Infinity, bz1 = -Infinity;
     if (!bodied) this.bodies();
     const nM = this.nM;
@@ -566,24 +626,34 @@ export class Grains {
         this.ang[i] += this.spin[i] * dt;
         // on its way to a bed or a bucket: caught there, its sand goes into the load (what does not fit falls on)
         const ri = this.rc[i];
-        let caught = false;
+
         if (ri >= 0 && 3 - this.t[i] > CATCH_AGE) {
           const o = this.recv[ri];
           if (o.catchGrain(x, y, z, frame)) {
             const v = this.vol[i];
             this.release(i);
             const took = v > 0 ? o.takeGrain(v, this.moist[i], this.gm[i]) : 0;
+            const heap=o.hheap||o.heap;
+            heap?.accepted?.(took,this.moist[i],this.gm[i]);
+            if(took>0 && this.close && heap?.hasHit && (cohesive(this.gm[i])||this.gm[i]===KIND.mud)){
+              const h=heap.surfaceAt(heap.hx,heap.hz);
+              if(h> -2){
+                const p=heap.mesh.localToWorld(_cv.set(heap.hx,h+.018,heap.hz));
+                // Close the stream at the current contact, never at a previous world position.
+                this.pour.skin.drop(p.x,p.y,p.z,this.gm[i],this.moist[i],.115);
+              }
+            }
             this.vol[i] = Math.max(0, v - took);
             if (this.vol[i] <= 1e-9) {
-              // it sinks into the heap: a short rest where it landed
-              this.vol[i] = 0; this.st[i] = REST; this.t[i] = 0.18;
-              caught = true;
+              // Already merged into the heap. A world-space rest here leaves
+              // loose fragments hovering behind a moving bucket.
+              this.vol[i] = 0; this.kill(i); continue;
             }
           }
         }
-        const g = caught ? -Infinity : s.drawnAt(x, z);   // (row 67: the ground as drawn, so it lands on it, not in it)
+        const g = s.drawnAt(x, z);   // (row 67: the ground as drawn, so it lands on it, not in it)
         if (y - this.r[i] * 0.6 < g) {
-          if (!this.bounced[i] && V[i3 + 1] < -2.4 && s.sample(s.w, x, z) < 0.02) {
+          if (!this.bounced[i] && !cohesive(this.gm[i]) && this.gm[i]!==KIND.mud && V[i3 + 1] < -2.4 && s.sample(s.w, x, z) < 0.02) {
             // one hop: it skips off the sand and loses most of its speed
             this.bounced[i] = 1;
             y = g + this.r[i] * 0.6;
@@ -652,11 +722,25 @@ export class Grains {
         y -= this.r[i] * 0.8 * dt / 0.35;
       }
       P[i3] = x; P[i3 + 1] = y; P[i3 + 2] = z;
-      this._q.setFromAxisAngle(this._a.set(this.ax[i3], this.ax[i3 + 1], this.ax[i3 + 2]), this.ang[i]);
+      if(this.close && (st===ROLL || st===PILE) && this.gm[i]>=0 && this.pour.chunks.count<1800){
+        const g=this.gm[i], r=gradeRadius(g,noise(this.appearance[i]+248));
+        this.pour.chunks.put(this.appearance[i],g,this.moist[i],x,g===KIND.sand?y-.055:y-scale*.45,z,
+          r*Math.min(1,this.t[i]*9+.12),this.ang[i],i,.2);
+        this.mesh.setMatrixAt(i,HIDE);hi=i;continue;
+      }
+      if(this.close && st===FLY && this.vol[i]>0 && this.pour.sample(this.appearance[i],this.gm[i],this.moist[i],x,y,z,
+        V[i3],V[i3+1],V[i3+2],this.ang[i],scale)){
+        this.mesh.setMatrixAt(i,HIDE); hi=i; continue;
+      }
+      // Viscous parcels stretch along their trajectory instead of tumbling.
+      if (st===FLY && cohesive(this.gm[i]))
+        this._q.setFromUnitVectors(downAxis,this._a.set(V[i3],V[i3+1],V[i3+2]).normalize());
+      else this._q.setFromAxisAngle(this._a.set(this.ax[i3], this.ax[i3 + 1], this.ax[i3 + 2]), this.ang[i]);
       this._m.compose(this._pos.set(x, y, z), this._q, this._s.set(scale, scale * 0.85, scale));
       this.mesh.setMatrixAt(i, this._m);
       hi = i;
     }
+    this.pour.finish();
     this.hi = hi;
     this.pileN = piles;
     this.pb[0] = bx0; this.pb[1] = bx1; this.pb[2] = bz0; this.pb[3] = bz1;
@@ -664,7 +748,7 @@ export class Grains {
     // send the GPU only the grains in use (the pool's live end), not all 720
     const im = this.mesh.instanceMatrix;
     im.clearUpdateRanges(); im.addUpdateRange(0, (hi + 1) * 16); im.needsUpdate = true;
-    if (this.colorsDirty) { const ic = this.mesh.instanceColor; ic.clearUpdateRanges(); ic.addUpdateRange(0, (hi + 1) * 3); ic.needsUpdate = true; this.colorsDirty = false; }
+    if (this.colorsDirty) { this.mesh.geometry.attributes.recipe.needsUpdate = true; const ic = this.mesh.instanceColor; ic.clearUpdateRanges(); ic.addUpdateRange(0, (hi + 1) * 3); ic.needsUpdate = true; this.colorsDirty = false; }
     return this.alive > 0 || pts;
   }
 }

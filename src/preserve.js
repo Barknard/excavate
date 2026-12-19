@@ -2,10 +2,9 @@
 // sliding over it as a 64 x 64 window (simwindow.js), drawn in detail inside the window (windowterrain.js) and from
 // the coarse grid everywhere else (farterrain.js). The machines, hand tools and camera are the sandbox's own; this
 // file only sets the world up and does the few things the bigger world needs:
-//   - the fleet parks in two neat rows in the gravel yard, facing the camera, the tower crane between them
+//   - vehicles start scattered around the yard
 //   - the window follows the followed machine, a picked machine at work, or else the middle of the screen
-//   - machines well outside the window wait (they still drive there, riding on the coarse ground, but they dig,
-//     dump and pour only in the window), so nothing ever changes ground that the sim is not holding
+//   - real work beyond the main window runs on additional fine ground (worksites.js)
 //   - zoomed far out, machines show as big friendly icons; the whole view shows the whole map
 //   - a yard button brings the camera home; pressed again within a few seconds, the whole fleet drives home and
 //     parks in its rows (stage 4)
@@ -29,15 +28,13 @@ import { Travel, areaFeel } from './travel.js';
 import { Convoy } from './convoy.js';
 
 export const PRESERVE = typeof location !== 'undefined' && /[?&]preserve=1(&|$)/.test(location.search || '');
-export const PRESERVE_SPAN = 130;     // the widest close view (world units across the screen's short side)
+export const PRESERVE_SPAN = 1300;     // the widest close view (world units across the screen's short side)
 const ICON_SPAN = 100;                // wider than this, machines show as icons
-const BOUND = 78;                     // machines stay this far each way from the world's middle
+const BOUND = 876;                     // machines stay this far each way from the world's middle
 // row 65 (reach): a touch nearer the window's edge than REACH_EDGE slides the window (so a brush there is not cut by
 // the window's wall), up to REACH_NOW slides at once in the touch's own frame; a held touch (pin) lets the window go
 // back to following the view once the view has been dragged PIN_LOOK units on from where it was
 const REACH_EDGE = 1.5, REACH_NOW = 2, PIN_LOOK = 6;
-const OUT = 1.5;                      // a machine this far past the window's edge waits (unless it is driving)
-const DRIVING = new Set(['driving', 'parking']);
 const RESTING = new Set(['ready', 'asleep', 'sleeping']);
 const TRIP = 16;                      // a tap farther than this from the picked machine is a long drive there (not a job)
 const HOME_AGAIN = 5000;              // the yard button pressed again within this (ms): the fleet comes home too
@@ -46,7 +43,13 @@ const nowMs = () => (typeof performance !== 'undefined' ? performance.now() : Da
 // the seed this visit's world grows from: ?seed=123 in the address, else a new random one every visit
 export function preserveSeed() {
   const m = typeof location !== 'undefined' && /[?&]seed=(\d+)/.exec(location.search || '');
-  return m ? +m[1] : 1 + Math.floor(Math.random() * 2147483000);
+  if (m) return +m[1];
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+    const a = new Uint32Array(1);
+    crypto.getRandomValues(a);
+    return 1 + (a[0] % 2147483000);
+  }
+  return 1 + Math.floor(Math.random() * 2147483000);
 }
 
 export class Preserve {
@@ -67,6 +70,7 @@ export class Preserve {
     this.shown = { value: 1 };
     this.terrain = new WindowTerrain(sand, this.win, this.shown);
     this.far = new FarTerrain(this.store, groundMaterials(this.shown).material, this.terrain.waterMaterial);
+    this.terrain.far=this.far;
     this.terrain.onChunkShown = (cx, cz, on) => this.far.setHidden(cx, cz, on);
     // the plants and stones of every area (flora.js), and whether the window's ground changed under them
     this.flora = new Flora(this.store, sand);
@@ -88,42 +92,30 @@ export class Preserve {
   }
 
   // ---------------- the fleet ----------------
-  // all machines park round the edge of the yard, evenly spaced along a square well inside the gravel, each facing
-  // the yard's middle (Eddie: "space out the vehicles along the perimeter of the starting square"); the tower crane
-  // (already standing at 3, -3) stays in the middle
+  // Keep the seeded parking spots assigned by createFleet.
   setupFleet(fleet) {
     this.fleet = fleet;
     fleet.depot = this.depot;   // row 62: the crew finds the yard's piles as fleet.depot (lane C)
-    const order = ['excavator', 'bulldozer', 'loader', 'backhoe', 'skidsteer', 'dumptruck', 'grader', 'roller', 'watertruck', 'mixer', 'flatbed'];
-    const ms = fleet.filter((m) => m.kind !== 'crane' && m.root);
-    ms.sort((a, b) => (order.includes(a.kind) ? order.indexOf(a.kind) : 99) - (order.includes(b.kind) ? order.indexOf(b.kind) : 99));
-    const S = YARD - 6, per = 8 * S, gap = per / Math.max(1, ms.length);
-    // where the first one starts: the shift (less than a gap) that keeps every machine furthest from a corner, so
-    // nobody sits on a corner facing the middle askew (half a gap alone lands one on a corner for some counts)
-    let u0 = gap / 2, best = -1;
-    for (let q = 0; q < 32; q++) {
-      const s = (q + 0.5) / 32 * gap;
-      let near = Infinity;
-      for (let k = 0; k < ms.length; k++) { const c = (s + k * gap) % (2 * S); near = Math.min(near, c, 2 * S - c); }
-      if (near > best + 1e-6) { best = near; u0 = s; }
-    }
-    ms.forEach((m, k) => {
-      // walk the square from its corner nearest the camera (+x, +z)
-      let u = u0 + k * gap, x, z;
-      const side = Math.floor(u / (2 * S)), f = u - side * 2 * S - S;
-      if (side === 0) { x = -f; z = S; }
-      else if (side === 1) { x = -S; z = -f; }
-      else if (side === 2) { x = f; z = -S; }
-      else { x = S; z = f; }
-      this.park(m, x, z, Math.atan2(-x, -z));
-    });
-    // a machine outside the window waits where it is, unless it is driving
+    // Keep every machine on the same clock, even when only its map icon is drawn.
     for (const m of fleet) {
       if (m.preserveWait) continue;
       const up = m.update.bind(m);
       m.preserveWait = true;
-      m.update = (dt, time) => (this.mayRun(m) ? up(dt, time) : false);
-      // when it was last given something to do (the window follows the machine sent most recently, see focus)
+      m.update = (dt, time) => {
+        const p = m.root.position, main = this.sand;
+        if (main.inside(p.x,p.z,5) || m.sand !== main) return up(dt,time);
+        const step = m.steps?.[0];
+        const working = m.state === 'working' || m.state === 'digging' ||
+          (step && (step.k !== 'drive' || step.work)) || m.orders?.length;
+        if (!working) return up(dt,time);
+        // Prefer the point of contact when the machine straddles a chunk edge.
+        const t = m.target;
+        const at = t && Math.hypot(t.x-p.x,t.z-p.z)<6 ? t : p;
+        m.sand = this.win.sites.at(at.x,at.z,true);
+        try { return up(dt,time); }
+        finally { m.sand = main; }
+      };
+      // The overview uses the most recent order when assigning the window.
       for (const k of ['command', 'workArea']) {
         if (typeof m[k] !== 'function') continue;
         const f = m[k].bind(m);
@@ -155,20 +147,13 @@ export class Preserve {
     m.root.updateMatrixWorld(true);
   }
 
-  mayRun(m) {
-    const p = m.root.position, s = this.sand, h = s.size / 2 + OUT;
-    if (Math.abs(p.x - s.ox) < h && Math.abs(p.z - s.oz) < h) return true;
-    // on a long drive (travel.js, the convoy): waking up and setting off too, wherever it is
-    return DRIVING.has(m.state) || !!(this.travel && this.travel.driving(m));
-  }
-
   // ---------------- the camera and the screen ----------------
   attach({ scene, camera, cam, canvas, scenery, select, wake, layout, hideFar = [] }) {
     this.scene = scene; this.camera = camera; this.cam = cam; this.wake = wake; this.layout = layout;
     this.hideFar = hideFar.filter(Boolean);   // too small to see in the far views (the crew, toys, the picked machine's brackets)
-    scene.add(this.far.mesh, this.far.water, this.flora.group);
+    scene.add(this.far.mesh, this.far.water, this.far.core.mesh, this.far.core.water, this.flora.group);
     // the map is far bigger than the sandbox: the camera sees much deeper (an orthographic camera may look behind itself)
-    camera.near = -400; camera.far = 600; camera.updateProjectionMatrix();
+    camera.near = -2800; camera.far = 3000; camera.updateProjectionMatrix();
     // no wooden frame, grass ring or site props: the map has its own edges
     if (scenery) { scenery.group.visible = false; scenery.coneAt = () => null; }
     cam.target.set(1, BASE + 0.5, 1);
@@ -185,16 +170,13 @@ export class Preserve {
       this.icons.add(sp);
     }
     scene.add(this.icons);
-    // in the far views a tap on an icon picks that machine and brings the camera in to it
+    // in the far views a tap on an icon only changes the selection
     if (canvas) canvas.addEventListener('pointerdown', (e) => {
       if (!this.farView) return;
       const m = this.iconAt(e.clientX, e.clientY, canvas);
       if (!m) return;
       e.stopImmediatePropagation(); e.preventDefault();
-      if (cam.view === 'whole') cam.view = 'close';
-      cam.span = Math.min(cam.span, 48);
-      select(m);
-      if (this.layout) this.layout();
+      select(m,true);
     });
     this.homeButton(cam);
   }
@@ -254,8 +236,14 @@ export class Preserve {
     const t = nowMs();
     if (this.homeAt && t - this.homeAt < HOME_AGAIN) { this.homeAt = 0; this.fleetHome(); }
     else this.homeAt = t;
-    if (cam.view === 'whole') { cam.view = 'close'; cam.span = Math.min(cam.span, 40); if (this.layout) this.layout(); }
-    cam.follow = { root: { position: new THREE.Vector3(2, BASE, 2) } };
+    cam.view='close';cam.perspective=false;
+    const short=Math.min(innerWidth,innerHeight);
+    const usable=Math.max(.48,1-(document.getElementById('tools')?.offsetHeight || 210)/innerHeight);
+    const extent=Math.max(46,32/usable);
+    cam.span=extent/THREE.MathUtils.clamp(short/700,.62,1);
+    const offset=extent*(1-usable)*.5;
+    cam.follow={depot:true,root:{position:new THREE.Vector3(offset,BASE,offset)}};
+    this.layout?.();
     if (this.wake) this.wake();
   }
 
@@ -294,12 +282,17 @@ export class Preserve {
 
   // a tap for the picked machine (input.js): far away (outside the window, more than TRIP from it, or anywhere on
   // the whole-map view) it is a long drive there; near, the machine's own job as in the sandbox (false)
-  trip(m, w) {
+  trip(m, w, opts = {}) {
     if (!this.travel || !m || !m.root || m.kind === 'crane' || !w) return false;
     const cam = this.cam, map = cam && cam.view === 'whole';
     const p = m.root.position;
     if (!map && this.sand.inside(w.x, w.z, 0.05) && Math.hypot(w.x - p.x, w.z - p.z) < TRIP) return false;
-    if (!this.travel.go(m, w.x, w.z)) return false;
+    const then = (machine, ok) => {
+      if (!ok) return;
+      if (opts.drill) machine.command(w);
+      else if (Number.isFinite(opts.face)) machine.goTo(w, opts);
+    };
+    if (!this.travel.go(m, w.x, w.z, {kid:true, then})) return false;
     m.orderAt = nowMs();
     if (this.convoy.lead && this.convoy.lead !== m) this.convoy.stop();
     if (this.homing) this.homing.delete(m);
@@ -370,8 +363,8 @@ export class Preserve {
     v.z = THREE.MathUtils.clamp(v.z, MAP_Z0 + 8, MAP_Z1 - 8);
   }
 
-  // what the window follows: the followed machine, else a picked machine at work, else the middle of the screen;
-  // nothing in the whole view (the window stays where it is)
+  // Track explicit follow and hand tools first, then the visible ground.
+  // The most recent working machine takes priority only in the overview.
   focus() {
     const cam = this.cam, fl = this.fleet || [];
     if (!cam) return null;
@@ -386,15 +379,20 @@ export class Preserve {
       if (newer || Math.hypot(cam.target.x - pin.cx, cam.target.z - pin.cz) > PIN_LOOK) this.pin = null;
       else return pin;
     }
-    const sel = fl.find((m) => m.selected);
-    if (sel && sel.root && !RESTING.has(sel.state)) return sel.root.position;
-    // nobody followed or picked at work: the machine sent most recently, while it is still at it (so a machine working
-    // near the window's edge never freezes there, waiting for a window that is looking somewhere else)
-    let rec = null;
-    for (const m of fl) if (m.orderAt && m.root && !RESTING.has(m.state) && (!rec || m.orderAt > rec.orderAt)) rec = m;
-    if (rec) return rec.root.position;
-    if (cam.view === 'whole') return null;
-    return cam.target;
+    // Offscreen jobs own their patches. Lead a pan by up to six metres.
+    if(cam.view!=='whole' && cam.span<=ICON_SPAN){
+      const p=cam.target, last=this.lastLook || p;
+      const dx=p.x-last.x,dz=p.z-last.z, now=nowMs();
+      this.lastLook={x:p.x,z:p.z,t:now};
+      // Rapid sweeps see continuous far water. Avoid paying for every crossed chunk.
+      if(Math.hypot(dx,dz)>Math.max(.46,(now-(last.t??now))*.054))this.fastUntil=now+65;
+      if(now<this.fastUntil)return null;
+      const lead=Math.min(6/Math.max(.01,Math.hypot(dx,dz)),10);
+      return {x:p.x+dx*lead,z:p.z+dz*lead};
+    }
+    let rec=null;
+    for(const m of fl)if(m.orderAt && m.root && !RESTING.has(m.state) && (!rec || m.orderAt>rec.orderAt))rec=m;
+    return rec?.root.position || null;
   }
 
   // ---------------- row 65: is the ground under a touch ready? ----------------
@@ -421,7 +419,7 @@ export class Preserve {
     this.pin = { x, z, t: nowMs(), cx: cam ? cam.target.x : x, cz: cam ? cam.target.z : z };
     // a slide under way finishes first (it may be heading the other way: the steps below allow for it)
     let n = 0;
-    while (W.busy) { W.update(); n++; }
+    if(W.busy)return this.ready(x,z);
     const steps = [];
     let mx = W.midX, mz = W.midZ, c0x = W.cx0, c0z = W.cz0;
     const lim = s.size / 2 - REACH_EDGE;
@@ -436,6 +434,7 @@ export class Preserve {
     const far = Math.abs(x - mx) > lim + REACH_EDGE || Math.abs(z - mz) > lim + REACH_EDGE;
     if (far && !this.ready(x, z)) return false;   // too far for now: the window comes at its pace (pin)
     for (const [ax, d] of steps) W.slideNow(ax, d);
+    if (steps.length) this.riverEnds();   // the river's ends and springs belong to the new window (a stale spring pumped water into the wrong cells: the flash flood)
     if (steps.length || n) { this.floraDue = 1; if (this.wake) this.wake(); }
     return this.ready(x, z);
   }
@@ -462,7 +461,7 @@ export class Preserve {
     // (off the map's edge: it runs out there too)
     if (b === P.length - 1 && !R.lake) sink.push({ x: P[b][0], z: P[b][1], ws: R.ws[b], r: R.hw[b] });
     // (pts: its whole course, for the current drawn where it runs into the lake)
-    s.setRiver(a < 0 ? null : { sx: P[a][0], sz: P[a][1], ex: P[b][0], ez: P[b][1], pts: P, live: true, src, sink });
+    s.setRiver(a < 0 ? null : { sx: P[a][0], sz: P[a][1], ex: P[b][0], ez: P[b][1], pts: P, live: true, src, sink, current:this.store.current });
   }
 
   // every frame, before the terrain updates (main.js). Returns true while something is still changing.
@@ -486,7 +485,7 @@ export class Preserve {
       if (Math.max(Math.abs(f.x - W.midX), Math.abs(f.z - W.midZ)) > 44 && this.buildDrop) this.buildDrop();
       else f = null;
     }
-    let busy = W.update(f ? f.x : undefined, f ? f.z : undefined) || this.terrain.pending.length > 0;
+    let busy = W.update(f ? f.x : undefined, f ? f.z : undefined) || this.terrain.pending.length > 0 || !!this.terrain.cursor;
     // the frame of a slide does nothing else heavy: the new chunks' meshes and the far ground follow in the next frames
     const slid = W.stats.slides !== slides;
     // where the river comes into the window and goes out, again whenever the window has moved (see riverEnds)
@@ -499,11 +498,20 @@ export class Preserve {
       const hw = (this.camera.right - this.camera.left) / 2, hh = (this.camera.top - this.camera.bottom) / 2 / Math.sin(cam.elev || 0.7);
       const c = cam.view === 'whole' ? this.middle : cam.target;
       view = { x: c.x, z: c.z, r: Math.hypot(hw, hh) };
+      if (cam.perspective) {
+        // Close view sees well beyond the overhead footprint. Preload visible
+        // chunks up to the fog, using the actual off-axis projection.
+        this.clip ??= new THREE.Frustum();
+        this.vp ??= new THREE.Matrix4();
+        view.clip = this.clip.setFromProjectionMatrix(this.vp.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse));
+        view.r = this.scene.fog.far + 6;
+      }
     } else view = { x: this.sand.ox, z: this.sand.oz, r: 40 };
-    if (!slid && this.far.update(view, ppu)) busy = true;
+    if (slid) { if (this.far.indexDirty) { this.far.reindex(); busy = true; } }   // no one-frame hole in the far ground while the window slides
+    else if (this.far.update(view, ppu)) busy = true;
     // elevation lines fade out past the sandbox's widest zoom, where they would only darken the ground
     const span = cam ? (cam.view === 'whole' ? 1e3 : cam.span) : 16;
-    const fade = THREE.MathUtils.clamp((PRESERVE_SPAN - span) / (PRESERVE_SPAN - 96), 0, 1);
+    const fade = THREE.MathUtils.clamp((130 - span) / 34, 0, 1);
     const lines = this.terrain.contour.value * fade;
     if (lines !== this.shown.value) { this.shown.value = lines; busy = true; }
     if (this.icons) busy = this.updateIcons(span > ICON_SPAN) || busy;
@@ -568,7 +576,7 @@ export class Preserve {
     if (far) for (const o of this.hideFar) o.visible = false;
     else if (changed) for (const o of this.hideFar) if (o.isGroup && o.matrixAutoUpdate) o.visible = true;   // the brackets show again by themselves
     if (!far) return changed;
-    const size = 60 / this.cam.ppu;   // about 60 CSS pixels on screen
+    const size = Math.min(60 / this.cam.ppu,Math.max(6,24/this.cam.ppu));   // smaller in the whole-map view
     for (const sp of this.icons.children) {
       const m = sp.userData.machine, p = m.root.position;
       sp.position.set(p.x, p.y + 2.5, p.z);
@@ -604,11 +612,11 @@ export class Preserve {
     const RP = Wd.river.pts, mid = RP[Math.floor(RP.length / 2)];
     const areas = [
       { kind: 'meadow', x: -13, z: -22, r: 6 }, { kind: 'meadow', x: 13, z: 30, r: 6 },
-      { kind: 'forest', ...at('forest', -4, 2), r: 11 }, { kind: 'jungle', ...at('jungle', 0, -4), r: 10 },
-      { kind: 'mountain', ...at('mountain', 0, 13), r: 8 }, { kind: 'canyon', ...at('canyon', -2, 2), r: 10 },
-      { kind: 'desert', ...at('desert', -2, 2), r: 10 }, { kind: 'lake', x: L.x, z: L.z, r: 9 },
-      { kind: 'beach', x: L.x - L.rx * 0.82, z: L.z - L.rz * 0.82, r: 4 }, { kind: 'river', x: mid[0], z: mid[1], r: 5 },
-      { kind: 'swamp', ...at('swamp', 0, 0), r: 8 },
+      { kind: 'forest', ...at('forest', -4, 2), r: 60 }, { kind: 'jungle', ...at('jungle', 0, -4), r: 55 },
+      { kind: 'mountain', ...at('mountain', 0, 13), r: 44 }, { kind: 'canyon', ...at('canyon', -2, 2), r: 55 },
+      { kind: 'desert', ...at('desert', -2, 2), r: 55 }, { kind: 'lake', x: L.x, z: L.z, r: 55 },
+      { kind: 'beach', x: L.x - L.rx * 1.06, z: L.z - L.rz * 0.25, r: 4 }, { kind: 'river', x: mid[0], z: mid[1], r: 5 },
+      { kind: 'swamp', ...at('swamp', 0, 0), r: 48 },
     ];
     const inWin = (x, z) => s.inside(x, z, 0.3);
     const height = (x, z) => (inWin(x, z) ? s.heightAt(x, z) : st.heightAt(x, z));
@@ -630,17 +638,18 @@ export class Preserve {
   // memory the preserve keeps (bytes, CPU side), for the test report
   memory() {
     let fine = 0;
-    for (const s of this.store.fine.values()) for (const k of ['h', 'm', 'mat', 'under', 'pack', 'top', 'w']) if (s[k]) fine += s[k].byteLength;
+    for(const g of [this.store,this.store.core]) for (const s of g.fine.values()) for (const k of ['h', 'm', 'mat', 'under', 'pack', 'top', 'w','rock','shore']) if (s[k]) fine += s[k].byteLength;
     const S = this.store;
     let lattice = 0;
-    for (const k of ['H', 'R', 'K', 'U', 'M', 'P', 'S', 'Wm']) lattice += S[k].byteLength * 2;   // and its pristine copy
+    for(const g of [S,S.core])for(const [,a] of g.pristine) lattice+=a.byteLength*2;   // and its pristine copy
     let slots = 0;
-    for (const sl of this.terrain.slots) for (const k of ['pos', 'nrm', 'col', 'gmat', 'gmat2', 'gmat3', 'uv', 'wpos', 'wdep', 'wflow']) slots += sl[k].array.byteLength;
-    const g = this.far.mesh.geometry;
-    let far = 0;
-    for (const k in g.attributes) far += g.attributes[k].array.byteLength;
-    far += g.index.array.byteLength;
-    return { lattice, fineChunks: S.fine.size, fine, windowMeshes: slots, farMesh: far, flora: this.flora.memory(), marks: 1024 * 1024 * 4 };
+    for (const sl of this.terrain.slots) for (const k of ['pos', 'nrm', 'col', 'gmat', 'gmat2', 'gmat3', 'gmat4', 'uv', 'wpos', 'wdep', 'wflow','arrived','source','wsed','widx']) slots += sl[k].array.byteLength;
+    let far=0;
+    for(const region of [this.far,this.far.core])for(const {geometry:g} of [region.mesh,region.water]){
+      for(const a of Object.values(g.attributes))far+=a.array.byteLength;
+      far+=g.index.array.byteLength;
+    }
+    return { lattice, fineChunks: S.fine.size+S.core.fine.size, fine, windowMeshes: slots, farMesh: far, flora: this.flora.memory(), marks: 1024 * 1024 * 4 };
   }
 }
 
@@ -657,7 +666,7 @@ export class Preserve {
 export class Depot {
   constructor(sand, store) {
     this.sand = sand; this.store = store;
-    this.piles = (store.world.piles || []).map((p) => ({ name: p.name, kind: p.kind, x: p.x, z: p.z, r: p.r }));
+    this.piles = (store.world.piles || []).map((p) => ({ name: p.name, kind: p.kind, x: p.x, z: p.z, r: p.r, dx:p.dx, dz:p.dz }));
     this._full = new Map();
     for (const p of this.piles) this._full.set(p, this.amount(p));
   }
@@ -674,13 +683,13 @@ export class Depot {
   full(p) { return this._full.get(p) || 0; }
   // the volume above the yard's level within its reach: the live ground in the sim window, the saved ground elsewhere
   amount(p) {
-    const s = this.sand, R = p.r + 0.5;
+    const s = this.sand, R = p.r - .125;
     if (s.inside(p.x, p.z, R)) {
       const [ci, cj] = s.toCell(p.x, p.z), rc = R / s.dx, n = s.n;
       let v = 0;
       for (let j = Math.max(0, Math.floor(cj - rc)), j1 = Math.min(n - 1, Math.ceil(cj + rc)); j <= j1; j++)
         for (let i = Math.max(0, Math.floor(ci - rc)), i1 = Math.min(n - 1, Math.ceil(ci + rc)); i <= i1; i++) {
-          if ((i - ci) ** 2 + (j - cj) ** 2 > rc * rc) continue;
+          if(Math.abs(s.ox+(i+.5-n/2)*s.dx-p.x)>=R || Math.abs(s.oz+(j+.5-n/2)*s.dx-p.z)>=R) continue;
           const d = s.h[j * n + i] - BASE;
           if (d > 0) v += d;
         }
@@ -689,7 +698,7 @@ export class Depot {
     const st = 0.25;
     let v = 0;
     for (let z = p.z - R; z <= p.z + R; z += st) for (let x = p.x - R; x <= p.x + R; x += st) {
-      if ((x - p.x) ** 2 + (z - p.z) ** 2 > R * R) continue;
+      if(Math.abs(x-p.x)>=R-.15 || Math.abs(z-p.z)>=R-.15)continue;
       const d = this.store.heightAt(x, z) - BASE;
       if (d > 0) v += d;
     }
@@ -697,8 +706,11 @@ export class Depot {
   }
   scoopAt(p, x, z) {
     if (!p || this.amount(p) < 0.05 * this.full(p)) return null;
-    const dx = x - p.x, dz = z - p.z, d = Math.hypot(dx, dz) || 1;
-    return { x: p.x + dx / d * p.r * 0.6, z: p.z + dz / d * p.r * 0.6 };
+    for(let u=2.05;u>=-2;u-=.3)for(const d of [0,-.85,.85,-1.55,1.55]){
+      const x=p.x+u*p.dx+d*p.dz,z=p.z+u*p.dz-d*p.dx;
+      if(this.sand.heightAt(x,z)>BASE+.22 && this.sand.materialAt(x,z)===p.kind)return {x,z};
+    }
+    return null;
   }
 }
 

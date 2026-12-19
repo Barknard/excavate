@@ -2,6 +2,8 @@
 // that wakes up, drives, digs one scoop at a time, dumps beside itself and goes back to sleep.
 import * as THREE from 'three';
 import { strainPuff } from './machines/strain.js';
+import { payload } from './framework/fleet.js';
+import { GROUND as materialTypes } from './materials.js';
 import { VehicleLights, lampAt } from './lights.js';
 import { tailMarkers, HEFT } from './machines/kit.js';
 import { shiftPose } from './machines/shift.js';
@@ -25,13 +27,7 @@ import { aroundFixed, clearOfFixed } from './crane.js';
 import { feet, frameNo, settle, settled, takenBy, overlapAt, blocked, traffic, bump, backOff, sideStep, clearOf, askAside, takeGiveWay, passGiveWay, standoff, moved as movedNow } from './contact.js';
 
 const YELLOW = 0xf2b705, YELLOW_DK = 0xd99a00, DARK = 0x3a3e45, BLACK = 0x1f2124, STEEL = 0xd7dce3, RED = 0xc8452f;
-// count what goes into the bucket by kind of ground (call before adding vol to o.load); the load is whatever most of it is
-function loadKind(o, k, vol) {
-  const t = o.loadK || (o.loadK = new Float32Array(4));
-  if (!(o.load > 1e-6)) { t.fill(0); o.loadMat = k; }
-  t[k] += vol;
-  if (t[k] > t[o.loadMat | 0]) o.loadMat = k;
-}
+import { loadKind, beginBite, collectBite } from './materials.js';
 
 const L1 = 2.7;   // boom pin to pin
 const L2 = 1.7;   // stick pin to bucket pin
@@ -173,7 +169,8 @@ const EX_VISIT = 0.3;   // about how deep one scoop digs a spot (a deeper Dig di
 
 export class Excavator {
   static EX = EX;
-  constructor({ sand, audio, particles, home, terrain }) {
+  constructor({ sand, audio, particles, home, terrain, recipe }) {
+    this.recipe = recipe;
     this.terrain = terrain || null;
     // shared machine API (see vehicles.js)
     this.kind = 'excavator'; this.label = 'Excavator'; this.action = 'dig';
@@ -290,7 +287,10 @@ export class Excavator {
     // track shoes: instanced plates running round the loop
     const shoe = new PartBuilder();
     shoe.add(box(0.58, 0.07, 0.17), m.black);
-    shoe.add(box(0.58, 0.05, 0.035), m.black, 0, -0.05, 0.03);
+    for (const side of [-1,1]) {
+      shoe.add(box(.56,.029,.028),m.dark,0,-.047,side*.049,0,0,0,false);
+      shoe.add(pin(.026,.032),m.steel,side*.287,0,.036,0,0,0,false);
+    }
     shoe.add(box(0.06, 0.05, 0.1), m.dark, 0.12, 0.05, 0);
     shoe.add(box(0.06, 0.05, 0.1), m.dark, -0.12, 0.05, 0);
     const shoeGroup = new THREE.Group();
@@ -687,7 +687,7 @@ export class Excavator {
   // a full bucket held out leans the whole machine a little toward it (the far track just lifts), more the further out
   // it reaches; the bucket's weight also makes it heavier to drive and a touch lower on soft ground
   heftPose() {
-    const H = this.heft, p = this.pose, fr = Math.min(1, Math.max(0, this.load / CAPACITY)), S = HEFT.excavator.shift;
+    const H = this.heft, p = this.pose, fr = payload(this, materialTypes, CAPACITY), S = HEFT.excavator.shift;
     const R = Math.min(1.7, Math.max(0.5, p.r / S.reach));
     H.carry(EX.load * fr);
     shiftPose(H, S, fr, R * Math.cos(p.swing), R * Math.sin(p.swing));   // (row 99, machines/shift.js)
@@ -834,13 +834,15 @@ export class Excavator {
   }
   // a tap on the ground with the digger picked (input.js): just drive there, no digging. Digging comes only from a
   // painted patch (workArea). One move waits at a time; a move under way turns to the newer spot at once.
-  goTo(world) {
+  goTo(world, opts = null) {
     if (this.parked) return false;
     const TR = this.fleet && this.fleet.travel;
     if (TR && TR.driving && TR.driving(this)) TR.stop(this);   // the preserve: a long drive under way ends here
     if (this.helping) letGo(this);
     const p = this.clampInside(world);
     p.order = true; p.go = true;
+    const face = opts && Number.isFinite(opts.face) ? opts.face : (Number.isFinite(world.face) ? world.face : undefined);
+    if (face !== undefined) p.face = face;
     for (let i = this.orders.length - 1; i >= 0; i--) if (this.orders[i].go) this.orders.splice(i, 1);
     if (this.queued && this.queued.go) this.queued = null;
     this.idle = 0; this.napAfter = null; this.asideGoal = null;
@@ -937,6 +939,7 @@ export class Excavator {
       this.target = null; this.queued = null;
       const lim = (this.sand.bound ?? this.sand.size / 2) - 1.75;
       const spot = { x: Math.max(-lim, Math.min(lim, p.x)), z: Math.max(-lim, Math.min(lim, p.z)), go: true };
+      if (p.face !== undefined) { spot.finalHeading = p.face; spot.face = p.face; }
       clearOfFixed(this.fleet, this, spot, 2.1);   // never onto the crane's footing
       this.drive = spot; this.state = 'driving'; this.t = 0;
       return;
@@ -1071,7 +1074,9 @@ export class Excavator {
     const running = this.state !== 'asleep' && this.state !== 'sleeping';
     this.rpm += ((running ? load : 0) - this.rpm) * Math.min(1, dt * 2);
     this.audio.setEngine(this.rpm, running);
-    this.audio.setTracks(moving);
+    const atTrack=this.root.position;
+    const trackType=GROUND[this.sand.materialAt(atTrack.x,atTrack.z)];
+    this.audio.setTracks(moving,trackType.firm,this.sand.sample(this.sand.m,atTrack.x,atTrack.z));
     this.root.updateMatrixWorld(true);
     this.applyPose();
     if (this.state === 'digging' && this._ps !== undefined) {
@@ -1086,6 +1091,7 @@ export class Excavator {
       this.pose.y = this._py - dt * BUCKET_DOWN; this._ease = true; this.applyPose(false);
     } else this._ease = false;
     this._py = this.pose.y; this._ps = this.pose.swing;
+    this.audio.setLoad(running ? Math.min(1,.7*payload(this,GROUND,CAPACITY)+.3*this.strain) : 0);
     const chuffed = this.audio.setHydraulics(running ? Math.min(1, (this.jointSpeed || 0) / dt / 2.2) : 0, running ? this.strain : 0);
     strainPuff(this, running && this.state !== 'waking' ? Math.min(1, (this.strain || 0) * 1.6) : 0, !!chuffed, dt);   // row 101: digging hard, a puff with the sound's chuff (strain.js)
 
@@ -1170,6 +1176,7 @@ export class Excavator {
       else if (!gw.asked) passGiveWay(gw.from, this);   // nowhere to pull over to: the other one does
       else { const b = backOff(this, gw.dir); if (b) goal.detour = { x: b[0], z: b[1], t: 0 }; }
     }
+    if (goal.hold === true) return { moving: 0, arrived: false };   // held by the winch cable (winch.js sets a plain true; hookOff lets go)
     if (goal.hold) {
       const H = goal.hold;
       H.t += dt;
@@ -1232,7 +1239,7 @@ export class Excavator {
       }
     } else {
       this.feelTraction(dir, pv);
-      let v = Math.min(dist, dt * EX.speed * this.grip);
+      let v = Math.min(dist, dt * EX.speed * this.grip / (1 + 0.12 * payload(this, materialTypes, CAPACITY)));
       // look ahead (slow for what is in the way, or wait for a machine with a better claim), then the move rule
       v *= traffic(this, v * dir, 0, dt);
       const nh = this.heading + e * Math.min(1, dt * 4);
@@ -1348,7 +1355,7 @@ export class Excavator {
   prints(dl, dr) {
     if (!this.terrain) return;
     const pos = this.root.position, h = this.heading;
-    wade(this.sand, this.particles, pos.x, pos.z, h, TRACK_A + 0.25, TRACK_X, (dl + dr) / 2 || Math.abs(dl) * 0.5);
+    wade(this.sand, this.particles, pos.x, pos.z, h, TRACK_A + 0.25, TRACK_X, (dl + dr) / 2 || Math.abs(dl) * 0.5, this);
     const fx = Math.sin(h), fz = Math.cos(h), rx = Math.cos(h), rz = -Math.sin(h);
     const SP = 0.22; // shoe pitch
     [dl, dr].forEach((d, t) => {
@@ -1524,7 +1531,7 @@ export class Excavator {
         break;
       case 1: // drop the teeth into the sand
         p.r = lerp(f.r, pl.r + 0.6, k); p.y = lerp(f.y, pl.g + B - 0.18 * bt.depth, k); p.th = lerp(f.th, -1.35 + bt.entry, k);
-        if (!this.bitten && k > 0.85) { this.bitten = true; this.audio.clunk(0.7); this.haptic(15); this.particles.spray(this.pointOnBucket(TEETH), 8); }
+        if (!this.bitten && k > 0.85) { this.bitten = true; this.audio.clunk(0.7); this.haptic(15); }
         break;
       case 2: { // drag toward the machine while curling: the bucket fills
         p.r = lerp(f.r, Math.max(1.3, pl.r + 0.6 - 1.35 * bt.drag), k);
@@ -1533,7 +1540,7 @@ export class Excavator {
         load = 1;
         this.applyPose(false);
         const cutter = this.pointOnBucket(CUTTER), tip = this.pointOnBucket(TEETH);
-        let got = 0, mw = 0, gk = 0, km = 0;
+        const parts=beginBite(this); let got = 0, mw = 0;
         const mo = { v: 0 };
         const mid = tip.clone().lerp(cutter, 0.5);
         // what the teeth take this frame: no more than the bucket fills by in a frame, nor than it still has room for
@@ -1543,16 +1550,17 @@ export class Excavator {
         this.topOff = left < CAPACITY * bt.fill;
         const room = Math.min(Math.min(CAPACITY * bt.fill, left) - this.load - (this.incoming || 0), CAPACITY * dt / FILL_T);
         for (const q of [tip, mid, cutter]) {
-          const g = this.sand.cutBelow(q.x, q.z, 0.52, Math.max(0, cutFloor(this, q.x, q.z, q.y)), room - got, mo);
-          if (g > 0) { got += g; mw += g * mo.v; if (g > gk) { gk = g; km = mo.mat; } }
+          const g = this.sand.cutBelow(q.x, q.z, 0.52, Math.max(0, cutFloor(this, q.x, q.z, q.y)), room - got, mo, {parts});
+          if (g > 0) { got += g; mw += g * mo.v; }
         }
         if (got > 0) {
           // part of the bite rolls up over the teeth into the bucket as grains (caught there: takeGrain), the rest is in
           const C = this.pointOnBucket(LOAD_C), m = mw / got;
+          const base = this.root.position;
+          for(let k=0;k<parts.length;k++)if(parts[k]>0)
+            parts[k]=this.sand.spillEdges(mid.x,mid.z,base.x-mid.x,base.z-mid.z,.52,parts[k],m,k);
           const ty = Math.max(tip.y, this.sand.heightAt(tip.x, tip.z)) + 0.04;   // the teeth are in the ground: from its top
-          const up = this.particles.grains.toss(got * (this.particles.grains.share ? this.particles.grains.share(this, TOSS) : TOSS), tip.x, ty, tip.z, C.x, C.y + 0.1, C.z, m, km, this);
-          const rest = got - up;
-          if (rest > 0) { this.loadMoist = (this.loadMoist * this.load + m * rest) / (this.load + rest); loadKind(this, km, rest); this.load += rest; }
+          collectBite(this,parts,m,(amount,kind)=>this.particles.grains.toss(amount * (this.particles.grains.share ? this.particles.grains.share(this, TOSS) : TOSS), tip.x, ty, tip.z, C.x, C.y + 0.1, C.z, m, kind, this));
         }
         // row 67: what the teeth could not take (a full bucket, a bite the frame had no room for) is not dragged
         // through: the bucket rides up over it, no deeper in the ground than a cut
@@ -1564,7 +1572,17 @@ export class Excavator {
           p.y += lift; this.applyPose(false);
         }
         this.audio.setScrape(Math.min(1, got / (dt * 40)));
-        this.strain = Math.min(1, got / (dt * 60));
+        const km=parts.indexOf(Math.max(...parts));
+        const grain=GROUND[km];
+        this.strain = Math.min(1, got / (dt*60) * (.42+.58*grain.density/1600));
+        if (got > .03 && !(this.contactClock > 0)) {
+          const state = this.sand.groundFeel(tip.x,tip.z).state;
+          this.audio.touch(grain.name,tip.x,tip.z,this.strain,state);
+          if (state !== 'flooded' && ['gravel','cobbles','crushed stone','road base','rubble'].includes(grain.name))
+            this.audio.field.play('cut', this.strain, this.audio.mainBus);
+          this.contactClock = .24;
+        }
+        this.contactClock = Math.max(0,(this.contactClock || 0)-dt);
         if (got > 0 && Math.random() < 0.3) this.particles.spray(tip, 2, km);
         break;
       }
@@ -1572,7 +1590,7 @@ export class Excavator {
         this.audio.setScrape(0);
         this.strain = 0;
         p.r = lerp(f.r, pl.r - 0.2, k); p.y = lerp(f.y, Math.max(pl.g, this.dumpGround()) + B + 1.3, k); p.th = lerp(f.th, -2.6, k);
-        if (this.load > 1 && Math.random() < dt * 20) this.particles.trickle(this.pointOnBucket(TEETH), 1, this.loadMat);
+        // Actual lip losses are emitted by stepBucket.
         break;
       case 4: // swing round to the dump side
         p.swing = this.swingAt(f.swing, this.dump.sw, k, p, dt);
@@ -1592,7 +1610,7 @@ export class Excavator {
           // bed catches them and its heap grows as they land), else onto the ground, where they build the heap
           this.pourOut(CAPACITY * dt / (d * 0.85), lip, c, tr);   // (row 86: a slow, steady stream over most of the tip)
           this.particles.fines(lip, 2, this.loadMoist, this.loadMat);
-          if (!tr && this.loadMat !== 2 && Math.random() < dt * 10) this.particles.dust({ x: gx, y: this.ground(gx, gz) + 0.1, z: gz }, 2);
+          if (!tr && this.loadMoist < .32 && this.loadMat !== 2 && Math.random() < dt * 4) this.particles.dust({ x: gx, y: this.ground(gx, gz) + 0.1, z: gz }, 1, this.loadMat);
           this.audio.setPour(1);
         } else if (this.load <= 0) this.audio.setPour(0);
         break;
@@ -1810,7 +1828,7 @@ export class Excavator {
     const a = Math.max(0, Math.min(vol, CAPACITY - this.load));
     if (a <= 0) return 0;
     this.loadMoist = (this.loadMoist * this.load + moist * a) / (this.load + a);
-    loadKind(this, mat >= 0 && mat < 4 ? mat : this.loadMat | 0, a);
+    loadKind(this, mat >= 0 && mat < GROUND.length ? mat : this.loadMat | 0, a);
     this.load += a;
     return a;
   }

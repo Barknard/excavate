@@ -42,37 +42,38 @@
 //   mStage below this moisture its surface has dried and the rest has to wick up from below, so it dries on more and
 //          more slowly (sand dries fast on top and stays damp under, clay stays tacky a long time)
 // grain: size of its loose grains; col: terrain colours dry, damp, soaked; gcol: the same for loose grains and loads.
+import { extendGround } from './framework/earth.js';
 import { season } from './season.js';
 export const GROUND = [
   { name: 'sand', firm: 0.35, grip: 0.7, wetFirm: 0.22, wetGrip: 0.5,
     firmK: [0.35, 0.6, 0.22], gripK: [0.7, 0.82, 0.5], mMax: 1, wetName: 'soupy', packWet: [0.35, 1.6, 0.2],
-    angDry: 36, angDamp: 80, mPeak: 0.55, angSoaked: 34, angSlurry: 14, loose: [33, 53, 17], phi: [33, 42, 28], hc: [0, 0.35, 0], jit: 0.88, jitW: 0.22, sink: [0.08, 0.025, 0.16],
+    angDry: 36, angDamp: 80, mPeak: 0.55, angSoaked: 34, angSlurry: 14, loose: [32, 42, 16], phi: [33, 42, 28], hc: [0, 0.35, 0], jit: 0.88, jitW: 0.22, sink: [0.08, 0.025, 0.16],
     soak: 0.012, hold: 0.05, drain: 0.0007, dryRate: 1, erode: 1, grain: 1,
     vc: 1, settle: 1, psi: 0.3, mStage: 0.25,
     coh: 2, chunk: 0.42, roll: 0, seep: 1, slump: 0.006, lump: 0.4,
-    col: ['#efd59c', '#c29c62', '#a17c4a'], gcol: ['#e3c487', '#b48f58', '#94703f'] },
+    col: ['#e6c88a', '#b88f54', '#8e6a3c'], gcol: ['#dab979', '#aa8149', '#815e34'] },
   { name: 'soil', firm: 0.55, grip: 0.85, wetFirm: 0.22, wetGrip: 0.38,
     firmK: [0.55, 0.55, 0.22], gripK: [0.85, 0.75, 0.38], mMax: 1, wetName: 'mud', packWet: [0.6, 1.4, 0.3],
-    angDry: 50, angDamp: 74, mPeak: 0.5, angSoaked: 34, angSlurry: 18, loose: [36, 46, 27], phi: [35, 40, 22], hc: [0.12, 0.55, 0.04], jit: 0.78, jitW: 0.4, sink: [0.04, 0.05, 0.2],
+    angDry: 50, angDamp: 74, mPeak: 0.5, angSoaked: 34, angSlurry: 18, loose: [34, 41, 24], phi: [34, 39, 22], hc: [0.15, 0.5, 0.05], jit: 0.78, jitW: 0.4, sink: [0.04, 0.05, 0.2],
     soak: 0.005, hold: 0.06, drain: 0.0008, dryRate: 0.55, erode: 0.75, grain: 1.05,
     vc: 1.6, settle: 0.3, psi: 0.6, mStage: 0.45,
     coh: 6, chunk: 0.5, roll: 0, seep: 0.3, slump: 0.025, lump: 1,
-    col: ['#9a7150', '#76543a', '#5c412c'], gcol: ['#8c6546', '#6b4b33', '#533a27'] },
+    col: ['#7d5a3e', '#563b26', '#382518'], gcol: ['#705036', '#4c3421', '#312014'] },
   { name: 'gravel', firm: 0.85, grip: 0.8, wetFirm: 0.8, wetGrip: 0.75,
     firmK: [0.85, 0.85, 0.8], gripK: [0.8, 0.8, 0.75], mMax: 1, wetName: 'soaked', packWet: [1, 1, 0.8],
-    angDry: 41, angDamp: 42, mPeak: 0.5, angSoaked: 41, angSlurry: 36, loose: [39, 40, 39], phi: [39, 40, 38], hc: [0, 0.02, 0], jit: 0.8, jitW: 0.5, sink: [0.02, 0.02, 0.03],
+    angDry: 41, angDamp: 42, mPeak: 0.5, angSoaked: 41, angSlurry: 36, loose: [39, 40, 37], phi: [39, 40, 37], hc: [0, 0.02, 0], jit: 0.88, jitW: 0.16, sink: [0.02, 0.02, 0.03],
     soak: 0.04, hold: 0.025, drain: 0.045, dryRate: 3, erode: 0.12, grain: 1.35,
     vc: 3, settle: 1.5, psi: 0.1, mStage: 0.1,
-    coh: 1.2, chunk: 0.42, roll: 0.8, seep: 3, slump: 0.003, lump: 0.6,
-    col: ['#b3aea4', '#94908a', '#7d7a75'], gcol: ['#a7a298', '#8a867f', '#75716b'] },
+    coh: 1.2, chunk: 0.42, roll: 0.28, seep: 3, slump: 0.003, lump: 0.35,
+    col: ['#a8a39a', '#86827c', '#6b6863'], gcol: ['#9c978e', '#7c7872', '#625f5a'] },
   { name: 'clay', firm: 0.6, grip: 0.9, wetFirm: 0.32, wetGrip: 0.18,
     firmK: [0.6, 0.55, 0.32], gripK: [0.9, 0.55, 0.18], mMax: 0.72, wetName: 'slick', packWet: [0.5, 1.2, 0.2],
-    angDry: 72, angDamp: 86, mPeak: 0.5, angSoaked: 40, angSlurry: 30, loose: [44, 58, 22], phi: [38, 36, 22], hc: [1.4, 2.6, 0.7], jit: 0.78, jitW: 0.4, sink: [0.01, 0.03, 0.3],
+    angDry: 70, angDamp: 78, mPeak: 0.5, angSoaked: 38, angSlurry: 24, loose: [38, 44, 24], phi: [36, 34, 20], hc: [1.5, 2.2, 0.55], jit: 0.78, jitW: 0.4, sink: [0.01, 0.03, 0.3],
     soak: 0.0004, hold: 0.04, drain: 0, dryRate: 0.22, erode: 0.3, grain: 1.1,
     vc: 3, settle: 0.04, psi: 0.85, mStage: 0.6,
-    coh: 20, chunk: 0.85, roll: 0, seep: 0.02, slump: 0.04, lump: 1.25,
-    col: ['#dc9566', '#bf7346', '#a35e38'], gcol: ['#d08a5a', '#b26a40', '#97552f'] },
-  // The Nature Preserve's kinds (the sandbox never has them): snow, mud, grey rock, red rock and grass (a thin skin
+    coh: 10, chunk: 0.45, roll: 0, seep: 0.02, slump: 0.04, lump: 1.35,
+    col: ['#c45d36', '#963c1f', '#6b2912'], gcol: ['#b8542f', '#89361a', '#60230e'] },
+  // Additional materials shared by both maps include snow, mud, grey rock, red rock and grass (a thin skin
   // on soil). Rock and red rock are what the mountain and the canyon are made of (Sand.rock holds their walls up);
   // broken loose they lie like coarse rubble.
   { name: 'snow', firm: 0.45, grip: 0.55, wetFirm: 0.3, wetGrip: 0.38,
@@ -109,7 +110,7 @@ export const GROUND = [
     soak: 0.006, hold: 0.06, drain: 0.001, dryRate: 0.5, erode: 0.4, grain: 1.05,
     vc: 2, settle: 0.5, psi: 0.6, mStage: 0.45,
     coh: 6, chunk: 0.5, roll: 0, seep: 0.3, slump: 0.02, lump: 1,
-    col: ['#86b84f', '#549c35', '#468f32'], gcol: ['#7b9c45', '#66843a', '#536d30'] },   // (damp grass a deeper, lusher green)
+    col: ['#9a9b55', '#637f3e', '#425f33'], gcol: ['#7b9c45', '#66843a', '#536d30'] },   // (damp grass a deeper, lusher green)
   // Row 81, the road's top course: asphalt (hot mix laid by the crew, then rolled). Loose, fresh from the truck, it
   // piles like coarse gravel; rolled it is the hardest, grippiest ground there is, sheds water (it barely drinks, so
   // rain stands on it and runs off) and nothing washes it away. Charcoal, darker wet; loose mix a little warmer.
@@ -120,8 +121,34 @@ export const GROUND = [
     vc: 8, settle: 1.2, psi: 0, mStage: 0.05,
     coh: 8, chunk: 0.6, roll: 0.05, seep: 0.01, slump: 0.004, lump: 0.6,
     col: ['#5b5b5e', '#454548', '#3b3b3f'], gcol: ['#514d49', '#43403d', '#3a3735'] },
+  // NC Grey / Gley Clay (index 10, KIND.greyclay): dense, olive-grey mineral clay that turns slick and plastic when wet.
+  { name: 'grey clay', firm: 0.52, grip: 0.82, wetFirm: 0.16, wetGrip: 0.14,
+    firmK: [0.52, 0.42, 0.16], gripK: [0.82, 0.40, 0.14], mMax: 0.78, wetName: 'slick', packWet: [0.45, 1.0, 0.15],
+    angDry: 64, angDamp: 72, mPeak: 0.45, angSoaked: 30, angSlurry: 18, loose: [36, 42, 18], phi: [32, 28, 16], hc: [1.1, 1.5, 0.25], jit: 0.80, jitW: 0.35, sink: [0.02, 0.06, 0.36],
+    soak: 0.0002, hold: 0.045, drain: 0, dryRate: 0.16, erode: 0.25, grain: 1.05,
+    vc: 3.2, settle: 0.03, psi: 0.9, mStage: 0.65,
+    coh: 12, chunk: 0.45, roll: 0, seep: 0.01, slump: 0.05, lump: 1.15,
+    col: ['#8c918b', '#676f6b', '#464f4e'], gcol: ['#828781', '#5f6763', '#3f4847'] },
 ];
 // the kinds by name (row 81: the road's courses, and anything else that wants one by name)
+extendGround(GROUND);
+// Bucket water content, fraction released as grains, mist on submerged
+// deposition and fraction lofted by a submerged cut. Gameplay coefficients.
+const delivery = {
+  sand:[.24,.72,.07,.08], soil:[.32,.42,.12,.08], gravel:[.04,.79,.02,.02],
+  clay:[.34,.19,.12,.08], snow:[.04,.34,0,0], mud:[.94,0,.19,.12],
+  rock:[0,.43,0,0], 'red rock':[0,.43,0,0], grass:[.28,0,.025,.02],
+  asphalt:[0,.33,0,0], 'grey clay':[.37,.13,.15,.09],
+  silt:[.32,.49,.33,.16], 'coarse sand':[.12,.76,.036,.043],
+  peat:[.58,.24,.11,.065], cobbles:[.03,.87,.002,.003],
+  'crushed stone':[.05,.67,.023,.012], 'road base':[.14,.48,.055,.035],
+  concrete:[.74,0,.008,.006], rubble:[.02,.45,.015,.009],
+  'asphalt emulsion':[.04,0,0,0]
+};
+for (const g of GROUND) {
+  const [moisture,ballistic,depositCloud,cutCloud] = delivery[g.name];
+  g.delivery = {moisture,ballistic,depositCloud,cutCloud};
+}
 export const KIND = Object.fromEntries(GROUND.map((g, i) => [g.name.replace(/ /g, ''), i]));
 // Row 55 autumn (season.js): the preserve's grass skin is a carpet of fallen leaves, golden, orange and brown (the
 // terrain adds red and yellow flecks), so a blade or a bucket scrapes it up and pushes it into a pile of leaves; it lies
@@ -167,6 +194,11 @@ export function feelOf(g, wet, pack, out) {
     out.firm = Math.min(1, Math.max(0, out.firm + 0.25 * (pack - 128) / 255));
     out.sink *= 1.6 - 1.2 * pack / 255;
   }
+  if (g === KIND.asphalt && pack !== undefined) {
+    // Unrolled hot mix shifts under wheels until the drum seats it.
+    const loose = Math.max(0,1-pack/175);
+    out.firm *= 1-.56*loose; out.grip *= 1-.32*loose; out.sink += .044*loose;
+  }
   out.state = g === 5 ? 'mud' : u >= 0.8 ? G.wetName : u > 0.3 ? 'damp' : 'dry';
   return out;
 }
@@ -175,4 +207,101 @@ export function packEase(g, wet) {
   const G = GROUND[g] || GROUND[0], P = G.packWet;
   const u = wet >= G.mMax ? 1 : wet <= 0 ? 0 : wet / G.mMax, p = G.mPeak;
   return u <= p ? P[0] + (P[1] - P[0]) * u / p : P[1] + (P[2] - P[1]) * (u - p) / (1 - p);
+}
+
+// Keep older tools, thumbnails and dust on the same seasonal palette.
+for(const g of GROUND)g.gcol=g.col;
+
+// One grading per material for exposed ground, falling parcels and cargo.
+// Game metres. The radii describe visible pieces (clumps for fine powders).
+// radius, low/high multipliers, roundness, coverage, rolling resistance,
+// thickness, loose relief, footprint anisotropy, break resistance, wall yield.
+const grading = {
+  sand:             [.010,.45,1.6,.65,.012,.65,.52,.008,.18,.05,0],
+  'coarse sand':    [.016,.42,1.8,.52,.10,.64,.66,.015,.24,.13,0],
+  silt:             [.012,.30,1.7,.72,0,.72,.38,.008,.16,.04,0],
+  soil:             [.041,.32,1.85,.47,.52,.74,.72,.037,.39,.17,0],
+  grass:            [.041,.32,1.85,.47,.52,.74,.72,.037,.39,.24,0],
+  peat:             [.045,.42,1.75,.29,.44,.79,.47,.056,.55,.10,0],
+  snow:             [.055,.38,1.68,.89,.047,.67,.43,.065,.40,.03,0],
+  clay:             [.068,.44,1.62,.61,.22,.87,.43,.063,.52,.31,0],
+  'grey clay':      [.058,.52,1.65,.55,.10,.88,.44,.049,.58,.33,0],
+  mud:              [.048,.36,1.66,.83,.038,.81,.38,.032,.28,.08,.64],
+  gravel:           [.034,.43,1.6,.48,.99,.42,.78,.027,.24,.30,0],
+  cobbles:          [.09,.64,1.46,.98,.98,.29,.76,.045,.28,.58,0],
+  'crushed stone':  [.043,.39,1.68,.08,1,.66,.62,.035,.36,.42,0],
+  'road base':      [.031,.28,1.86,.20,.65,.59,.61,.026,.29,.36,0],
+  rock:             [.097,.44,1.58,.12,1,.60,.79,.068,.4,.92,0],
+  'red rock':       [.089,.33,1.79,.09,.92,.63,.52,.052,.46,.83,0],
+  rubble:           [.112,.33,1.72,.02,.91,.70,.54,.072,.56,.65,0],
+  asphalt:          [.024,.40,1.6,.23,.44,.75,.58,.021,.32,.50,0],
+  concrete:         [.021,.40,1.6,.72,0,.8,.43,.009,.11,.06,.84],
+  'asphalt emulsion':[0,1,1,1,0,.1,.1,.001,0,0,1]
+};
+export const GRADES=Object.freeze(GROUND.map(g=>{
+  const [radius,min,max,round,cover,friction,thick,relief,spread,hard,yieldShare]=grading[g.name];
+  const frequency=g.texture===2 ? 1/(28*radius) : g.texture===6||g.texture===7 ? 1/(16*radius) : 1;
+  return Object.freeze({radius,min,max,round,cover,friction,thick,relief,spread,hard,yieldShare,frequency});
+}));
+
+export function gradeRadius(g,u){
+  const p=GRADES[g];
+  return p.radius*(p.min+(p.max-p.min)*Math.min(1,Math.max(0,u)));
+}
+
+// Interpolate dry, optimum and saturated strengths in the material's
+// moisture range. Reuse the existing repose, friction and cohesion tables.
+export function strengthAt(g,values,moist){
+  const m=GROUND[g], peak=m.mPeak*m.mMax;
+  if(moist<=peak)return values[0]+(values[1]-values[0])*Math.max(0,moist)/peak;
+  return values[1]+(values[2]-values[1])*Math.min(1,(moist-peak)/Math.max(.001,m.mMax-peak));
+}
+
+// Normalised specific cutting effort. hc is an equivalent standing height,
+// not measured cohesion. The constants tune bucket response in game units.
+export function cuttingEffort(g,depth,wet,pack){
+  const m=GROUND[g],p=GRADES[g];
+  const t=Math.tan(strengthAt(g,m.phi,wet)*Math.PI/180);
+  const c=strengthAt(g,m.hc,wet)*(.12+1.76*Math.min(.5,pack));
+  const normal=(m.density/1600)*Math.min(1.5,Math.max(0,depth))*(.55+.9*pack);
+  const shear=c+normal*t;
+  return p.hard*(.55+.9*pack)+shear*.62;
+}
+
+// The display and route planner can use the leading material, but transfers
+// debit the actual inventory. Never round a minority layer into another kind.
+export function loadKind(o,k,vol){
+  if(!(vol>0))return;
+  if(!(k>=0 && k<GROUND.length))k=0;
+  const h=o.hheap||o.heap;
+  if(h)h.inbound=k;
+  const t=o.loadK??=new Float64Array(GROUND.length);
+  if(!(o.load>1e-7)){t.fill(0);o.loadMat=k;}
+  t[k]+=vol;
+  if(t[k]>t[o.loadMat|0])o.loadMat=k;
+}
+
+// Accumulate the actual layers intersected by all teeth this step.
+export function beginBite(o){
+  const parts=o.cutParts??=new Float64Array(GROUND.length);
+  parts.fill(0);
+  return parts;
+}
+export function collectBite(o,parts,wet,toss){
+  const h=o.hheap||o.heap;
+  let kinds=0;
+  for(const v of parts)if(v>1e-10)kinds++;
+  for(let k=0;k<parts.length;k++){
+    if(!(parts[k]>1e-10))continue;
+    const rest=parts[k]-toss(parts[k],k);
+    if(!(rest>0))continue;
+    o.loadMoist=(o.loadMoist*o.load+wet*rest)/(o.load+rest);
+    loadKind(o,k,rest);
+    if(kinds>1 && h){
+      // Place the sampled strata along the bite without changing the ledger.
+      h.hit((h.rnd()-.5)*h.w*.67,h.l*(.28+.44*h.rnd()));
+      h.accepted(rest,wet,k);
+    }
+    o.load+=rest;
+  }
 }

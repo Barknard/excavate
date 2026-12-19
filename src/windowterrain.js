@@ -13,9 +13,10 @@
 //
 // Interface as Terrain: mesh, water (groups), contour, waterUniforms, update(), updateAll(), updateMarks(dt),
 // clearMarks(), stamp(), line(), eraseCell(). Plus onShift() for the window and onChunkShown for the far terrain.
+import { GROUND as profiles } from './materials.js';
 import * as THREE from 'three';
 import { Sand, WATER_PACE } from './sim.js';
-import { Terrain, bendField, roughFrom, digByte } from './terrain.js';
+import { Terrain, earthEdge, bendField, roughFrom, digByte, G_SED } from './terrain.js';
 import { CHUNK, FINE, MAP_X0, MAP_Z0 } from './chunks.js';
 
 const SLOTS = 4, V = FINE + 1, GV = V * V, SK = 4 * V, NV = GV + SK;
@@ -25,7 +26,7 @@ const QUIET_FRAMES = 12;    // a barely changed block is rewritten at least this
 
 // the toon ground material of terrain.js (its own copy, from a tiny Terrain), for the window and the far terrain
 export function groundMaterials(contour) {
-  const t = new Terrain(new Sand(16, 64), { kinds: true });
+  const t = new Terrain(new Sand(16, 64), { kinds: true, noMarks: true });
   if (contour) t.contour = contour;   // the shader reads this object when it compiles (terrain.js onBeforeCompile)
   t.mesh.geometry.dispose(); t.water.geometry.dispose();
   t.mesh.material.userData.damp = t.damp; t.mesh.material.userData.dampOn = t.dampOn;   // the far ground's shower (row 42)
@@ -91,7 +92,7 @@ export class WindowTerrain {
       idx[o++] = e0; idx[o++] = e1; idx[o++] = s0; idx[o++] = e1; idx[o++] = s1; idx[o++] = s0;
     }
     this.index = new THREE.BufferAttribute(idx, 1);
-    this.waterIndex = new THREE.BufferAttribute(idx.slice(0, gridCount), 1);
+    this.waterQidx = idx.slice(0, gridCount);
 
     this.mesh = new THREE.Group(); this.mesh.name = 'window-terrain';
     this.water = new THREE.Group(); this.water.name = 'window-water';
@@ -109,23 +110,32 @@ export class WindowTerrain {
     const geo = new THREE.BufferGeometry();
     geo.setIndex(this.index);
     const dyn = (a, c, norm) => new THREE.BufferAttribute(a, c, norm).setUsage(THREE.DynamicDrawUsage);
+    const wsedArr = new Uint8Array(GV * 4);
+    for (let i = 0; i < GV; i++) { wsedArr[i * 4] = 180; wsedArr[i * 4 + 1] = 120; wsedArr[i * 4 + 2] = 80; }
     const sl = {
       cx: -1, cz: -1, built: false, prevH: new Float32Array(GV),
       ref: new Float32Array(GV),   // the ground as laid under each vertex (row 45: how deep it is dug; see place)
       pos: dyn(new Float32Array(NV * 3), 3), nrm: dyn(new Float32Array(NV * 3), 3), col: dyn(new Float32Array(NV * 3), 3),
-      gmat: dyn(new Uint8Array(NV * 4), 4, true), gmat2: dyn(new Uint8Array(NV * 4), 4, true), gmat3: dyn(new Uint8Array(NV * 4), 4, true),
+      gmat: dyn(new Uint8Array(NV * 4), 4, true), gmat2: dyn(new Uint8Array(NV * 4), 4, true), gmat3: dyn(new Uint8Array(NV * 4), 4, true), gmat4: dyn(new Uint8Array(NV * 4), 4, true),
       uv: dyn(new Float32Array(NV * 2), 2),
       wpos: dyn(new Float32Array(GV * 3), 3), wdep: dyn(new Float32Array(GV), 1), wflow: dyn(new Float32Array(GV * 2), 2),
+      source: dyn(new Float32Array(GV*4),4), arrived: dyn(new Float32Array(GV),1),
+      wsed: dyn(wsedArr, 4, true),
+      widx: dyn(new Uint32Array(this.waterQidx.length), 1),
+      wB: new Uint8Array(64), wBOn: new Uint8Array(64), wBDirty: false,
       r0: V, r1: -1, w0: V, w1: -1, full: false, rows: new Uint8Array(V), wrows: new Uint8Array(V),   // rows written since the last upload
     };
     geo.setAttribute('position', sl.pos); geo.setAttribute('normal', sl.nrm); geo.setAttribute('color', sl.col);
-    geo.setAttribute('gmat', sl.gmat); geo.setAttribute('gmat2', sl.gmat2); geo.setAttribute('gmat3', sl.gmat3); geo.setAttribute('uv', sl.uv);
+    geo.setAttribute('gmat', sl.gmat); geo.setAttribute('gmat2', sl.gmat2); geo.setAttribute('gmat3', sl.gmat3); geo.setAttribute('gmat4', sl.gmat4); geo.setAttribute('uv', sl.uv);
     geo.boundingBox = new THREE.Box3(); geo.boundingSphere = new THREE.Sphere();
     sl.mesh = new THREE.Mesh(geo, this.material);
-    sl.mesh.receiveShadow = true; sl.mesh.visible = false; sl.mesh.matrixAutoUpdate = false;
+    sl.mesh.receiveShadow = true; sl.mesh.castShadow = true; sl.mesh.visible = false; sl.mesh.matrixAutoUpdate = false;
     const wgeo = new THREE.BufferGeometry();
-    wgeo.setIndex(this.waterIndex);
-    wgeo.setAttribute('position', sl.wpos); wgeo.setAttribute('depth', sl.wdep); wgeo.setAttribute('flow', sl.wflow);
+    wgeo.setAttribute('sourceWater',sl.source);
+    wgeo.setAttribute('arrived',sl.arrived);
+    wgeo.setIndex(sl.widx);
+    wgeo.setDrawRange(0, 0);
+    wgeo.setAttribute('position', sl.wpos); wgeo.setAttribute('depth', sl.wdep); wgeo.setAttribute('flow', sl.wflow); wgeo.setAttribute('wsed', sl.wsed);
     wgeo.boundingSphere = geo.boundingSphere;
     sl.water = new THREE.Mesh(wgeo, this.waterMaterial);
     sl.water.renderOrder = 2; sl.water.visible = false; sl.water.matrixAutoUpdate = false;
@@ -148,6 +158,7 @@ export class WindowTerrain {
   setChunk(sl, cx, cz) {
     if (sl.built && this.onChunkShown) this.onChunkShown(sl.cx, sl.cz, false);
     sl.cx = cx; sl.cz = cz; sl.built = false; sl.placed = false;
+    sl.wBOn.fill(0); sl.wBDirty = false; sl.water.geometry.setDrawRange(0, 0);
     sl.mesh.visible = false; sl.water.visible = false;
   }
 
@@ -172,6 +183,11 @@ export class WindowTerrain {
 
   // after the window slid (simwindow.js onShift): recycle the slots of the chunks that left
   onShift(ax, d) {
+    if(ax==='jump'){
+      this.clearMarks();this.assignAll();
+      this.pending.sort((a,b)=>Math.hypot(a.cx-this.win.cx0-1.5,a.cz-this.win.cz0-1.5)-Math.hypot(b.cx-this.win.cx0-1.5,b.cz-this.win.cz0-1.5));
+      return;
+    }
     const W = this.win, free = [], keep = new Map();
     for (const sl of this.slots) {
       const sx = sl.cx - W.cx0, sz = sl.cz - W.cz0;
@@ -272,13 +288,18 @@ export class WindowTerrain {
       if (sf >= 0 && sf <= hk) { wy = sf; wdv = sf - hk; wetv = true; }
     }
     const fx = s.vx ? s.vx[k] * WATER_PACE : 0, fz = s.vz ? s.vz[k] * WATER_PACE : 0;
-    let nx = 0, ny = 1, nz = 0, mo = 0, fl = 0, q = 0, pk = 128, rough = 0, over = 255;
+    const sk = s.sed && s.sed[k] ? s.sed[k] : 0, sq = sk > 0 && s.sedMat ? (s.fine[k] > sk*0.5 ? s.fineMat[k] : s.sedMat[k]) : 0;
+    const q3 = sq * 3 < G_SED.length ? sq * 3 : 0;
+    const sr = sk > 0 ? G_SED[q3] : 180, sg = sk > 0 ? G_SED[q3 + 1] : 120, sb = sk > 0 ? G_SED[q3 + 2] : 80;
+    const sa = sk > 0 ? Math.min(255, Math.max(0, Math.round(sk * 255 / 0.032))) : 0;
+    let nx = 0, ny = 1, nz = 0, mo = 0, fl = 0, q = 0, pk = 128, rough = 0, over = 255, cavity = 0;
     if (!waterOnly) {
       over = s.rock ? digByte(hk - s.rock[k]) : 255;   // row 45: the loose ground left over the rock
       const hl = h[i > 0 ? k - 1 : k], hr = h[i < n - 1 ? k + 1 : k], hd = h[j > 0 ? k - n : k], hu = h[j < n - 1 ? k + n : k];
+      cavity = earthEdge(s,k,n,(hl+hr+hu+hd-4*hk)*160/s.dx);
       nx = hl - hr; ny = 2 * s.dx; nz = hd - hu;
       const l = Math.sqrt(nx * nx + ny * ny + nz * nz); nx /= l; ny /= l; nz /= l;
-      mo = s.m[k]; fl = hk < 0.06 ? 1 - hk / 0.06 : 0; q = s.mat[k]; pk = s.pack ? s.pack[k] : 128;
+      mo = s.m[k]; fl = hk < 0.06 ? 1 - hk / 0.06 : 0; q = profiles[s.mat[k]].texture; pk = s.pack ? s.pack[k] : 128;
       rough = roughFrom(this.bend, n, i, j);
     }
     const X1 = i >> 7, A1 = i & 127, X2 = A1 === 0 && i > 0 ? X1 - 1 : i === n - 1 ? X1 : -1;
@@ -302,13 +323,18 @@ export class WindowTerrain {
           const v4 = v * 4;
           ga[v4] = q === 1 ? 255 : 0; ga[v4 + 1] = q === 2 ? 255 : 0; ga[v4 + 2] = q === 3 ? 255 : 0; ga[v4 + 3] = pk;
           g2[v4] = q === 4 ? 255 : 0; g2[v4 + 1] = q === 5 ? 255 : 0; g2[v4 + 2] = q === 6 ? 255 : 0; g2[v4 + 3] = q === 7 ? 255 : 0;
-          const g3 = sl.gmat3.array;
+          const g3 = sl.gmat3.array, g4 = sl.gmat4.array;
           g3[v4] = q === 8 ? 255 : 0; g3[v4 + 1] = rough; g3[v4 + 2] = digByte(sl.ref[v] - hk); g3[v4 + 3] = over;
+          g4[v4+3] = cavity;
+          g4[v4+2] = s.mat[k] > 10 ? s.mat[k] : 0;
+          g4[v4] = q === 9 ? 255 : 0; g4[v4 + 1] = q === 10 ? 255 : 0;
           if (b < sl.r0) sl.r0 = b; if (b > sl.r1) sl.r1 = b; sl.rows[b] = 1;
         }
         sl.wpos.array[v * 3 + 1] = wy; sl.wdep.array[v] = wdv;
         if (wetv) sl.wet = true;   // this chunk has water to draw (it stays drawn until the chunk is built again)
         sl.wflow.array[v * 2] = fx; sl.wflow.array[v * 2 + 1] = fz;
+        const ws = sl.wsed.array, w4 = v * 4;
+        ws[w4] = sr; ws[w4 + 1] = sg; ws[w4 + 2] = sb; ws[w4 + 3] = sa;
         if (b < sl.w0) sl.w0 = b; if (b > sl.w1) sl.w1 = b; sl.wrows[b] = 1;
       }
     }
@@ -321,16 +347,18 @@ export class WindowTerrain {
     const sl = this.grid[(j0 >> 7) * SLOTS + (i0 >> 7)];   // a block lies inside one chunk
     if (!sl || !sl.built) return 3;
     let mv = sandToo ? 0 : 1;
-    const h = s.h, w = s.w, m = s.m, vx = s.vx, vz = s.vz;
-    const pos = sl.pos.array, col = sl.col.array, wdep = sl.wdep.array, wfl = sl.wflow.array;
+    const h = s.h, w = s.w, m = s.m, vx = s.vx, vz = s.vz, sed = s.sed;
+    const pos = sl.pos.array, col = sl.col.array, wdep = sl.wdep.array, wfl = sl.wflow.array, wsed = sl.wsed.array;
     for (let j = j0; j < j0 + B; j++) {
       for (let i = i0, k = j * n + i0, v = (j & 127) * V + (i0 & 127); i < i0 + B; i++, k++, v++) {
         // the sand moved: the whole block is written again, so its water need not be looked at (update)
         if (!(mv & 1) && (Math.abs(h[k] - pos[v * 3 + 1]) > 0.004 || Math.abs(m[k] - col[v * 3]) > 0.04)) return 3;
         if (mv & 2) continue;
         const wk = w[k], wv = wdep[v];
+        const sa = sed && sed[k] ? Math.min(255, Math.round(sed[k] * 255 / 0.032)) : 0;
         if (((wk > 0.004 || wv > 0.004) && Math.abs(wk - wv) > 0.005) ||
-          (vx && (Math.abs(vx[k] * WATER_PACE - wfl[v * 2]) > 0.06 || Math.abs(vz[k] * WATER_PACE - wfl[v * 2 + 1]) > 0.06))) { mv |= 2; if (mv === 3) return 3; }
+          (vx && (Math.abs(vx[k] * WATER_PACE - wfl[v * 2]) > 0.06 || Math.abs(vz[k] * WATER_PACE - wfl[v * 2 + 1]) > 0.06)) ||
+          Math.abs(sa - wsed[v * 4 + 3]) > 3) { mv |= 2; if (mv === 3) return 3; }
       }
     }
     return sandToo ? mv : mv & 2;
@@ -357,7 +385,7 @@ export class WindowTerrain {
   // the skirts copy the edge vertices, 3 units lower. Only the edge vertices in rows written since the last copy
   // (r0..r1, every row when full): the rest have not changed (row 76)
   skirts(sl) {
-    const pos = sl.pos.array, nrm = sl.nrm.array, col = sl.col.array, ga = sl.gmat.array, uv = sl.uv.array, g2 = sl.gmat2.array, g3 = sl.gmat3.array;
+    const pos = sl.pos.array, nrm = sl.nrm.array, col = sl.col.array, ga = sl.gmat.array, uv = sl.uv.array, g2 = sl.gmat2.array, g3 = sl.gmat3.array, g4 = sl.gmat4.array;
     const r0 = sl.full ? 0 : sl.r0, r1 = sl.full ? V - 1 : sl.r1;
     for (let side = 0; side < 4; side++) {
       // sides 0 and 1 are whole rows (0 and V - 1); sides 2 and 3 are columns, one vertex in each row
@@ -369,7 +397,7 @@ export class WindowTerrain {
       pos[s * 3] = pos[e * 3]; pos[s * 3 + 1] = pos[e * 3 + 1] - SKIRT; pos[s * 3 + 2] = pos[e * 3 + 2];
       nrm[s * 3] = nrm[e * 3]; nrm[s * 3 + 1] = nrm[e * 3 + 1]; nrm[s * 3 + 2] = nrm[e * 3 + 2];
       col[s * 3] = col[e * 3]; col[s * 3 + 1] = col[e * 3 + 1]; col[s * 3 + 2] = col[e * 3 + 2];
-      for (let u = 0; u < 4; u++) { ga[s * 4 + u] = ga[e * 4 + u]; g2[s * 4 + u] = g2[e * 4 + u]; g3[s * 4 + u] = g3[e * 4 + u]; }
+      for (let u = 0; u < 4; u++) { ga[s * 4 + u] = ga[e * 4 + u]; g2[s * 4 + u] = g2[e * 4 + u]; g3[s * 4 + u] = g3[e * 4 + u]; g4[s * 4 + u] = g4[e * 4 + u]; }
       uv[s * 2] = uv[e * 2]; uv[s * 2 + 1] = uv[e * 2 + 1];
       }
     }
@@ -377,6 +405,7 @@ export class WindowTerrain {
 
   // build one waiting chunk mesh from the sim
   build(sl) {
+    this.far?.capture(sl,this.waterUniforms.uTime.value);
     const t0 = now(), W = this.win, n = this.sand.n;
     const sx = sl.cx - W.cx0, sz = sl.cz - W.cz0;
     if (sx < 0 || sz < 0 || sx >= SLOTS || sz >= SLOTS) return;   // slid away again before its turn
@@ -385,11 +414,66 @@ export class WindowTerrain {
     sl.wet = false;
     bendField(this.sand.h, n, i0 - 2, i0 + FINE + 2, j0 - 2, j0 + FINE + 2, this.bend);
     for (let j = j0; j <= j0 + FINE; j++) for (let i = i0; i <= i0 + FINE; i++) this.writeCell(Math.min(i, n - 1), Math.min(j, n - 1));
-    sl.full = true; sl.built = true;
+    sl.full = true; sl.built = true; sl.wBDirty = true;
     sl.mesh.visible = true;
     if (this.onChunkShown) this.onChunkShown(sl.cx, sl.cz, true);
     const ms = now() - t0;
     this.stats.builds++; this.stats.buildMs += ms; this.stats.maxBuildMs = Math.max(this.stats.maxBuildMs, ms);
+  }
+
+  updateSlotWater(sl, force = false) {
+    const fading=sl.arrived.array[0]>0 && this.waterUniforms.uTime.value-sl.arrived.array[0]<.48;
+    if (!sl.wBDirty && !force && !(sl.fading && !fading)) return;
+    sl.fading=fading;
+    sl.wBDirty = false;
+    const wdep = sl.wdep.array, wB = sl.wB;
+    wB.fill(0);
+    for (let bz = 0; bz < 8; bz++) {
+      const b0 = bz * 16, b1 = b0 + 16;
+      for (let bx = 0; bx < 8; bx++) {
+        const a0 = bx * 16, a1 = a0 + 16;
+        let has = 0;
+        for (let b = b0; b <= b1 && !has; b++) {
+          const row = b * V;
+          for (let a = a0; a <= a1; a++) if (wdep[row + a] > 0.004 || fading && sl.source.array[(row+a)*4+1]>.004) { has = 1; break; }
+        }
+        wB[bz * 8 + bx] = has;
+      }
+    }
+    let diff = force ? 1 : 0;
+    for (let bz = 0; bz < 8; bz++) for (let bx = 0; bx < 8; bx++) {
+      let on = 0;
+      for (let dz = -1; dz <= 1 && !on; dz++) {
+        const nz = bz + dz; if (nz < 0 || nz >= 8) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = bx + dx; if (nx < 0 || nx >= 8) continue;
+          if (wB[nz * 8 + nx]) { on = 1; break; }
+        }
+      }
+      const idx = bz * 8 + bx;
+      WB_ON[idx] = on;
+      if (on !== sl.wBOn[idx]) diff = 1;
+    }
+    if (!diff) return;
+    sl.wBOn.set(WB_ON);
+    const src = this.waterQidx, dst = sl.widx.array;
+    let o = 0;
+    for (let bz = 0; bz < 8; bz++) for (let bx = 0; bx < 8; bx++) {
+      if (!WB_ON[bz * 8 + bx]) continue;
+      const r0 = bz * 16, r1 = r0 + 16, c0 = bx * 16;
+      for (let r = r0; r < r1; r++) {
+        const base = (r * FINE + c0) * 6;
+        dst.set(src.subarray(base, base + 16 * 6), o);
+        o += 16 * 6;
+      }
+    }
+    if (o > 0) {
+      sl.widx.clearUpdateRanges();
+      sl.widx.addUpdateRange(0, o);
+      sl.widx.needsUpdate = true;
+    }
+    sl.water.geometry.setDrawRange(0, o);
+    sl.wet = o > 0;
   }
 
   updateAll() {
@@ -408,10 +492,21 @@ export class WindowTerrain {
     }
     const d = s.dirty, wd = s.wdirty;
     const age = this.blockAge && this.blockAge.length === nb * nb ? this.blockAge : (this.blockAge = new Uint8Array(nb * nb));
-    for (let bj = 0; bj < nb; bj++) for (let bi = 0; bi < nb; bi++) {
-      const bk = bj * nb + bi;
+    const offset=force ? 0 : this.cursor||0;
+    let written=0;
+    this.cursor=0;
+    for(let q=0;q<nb*nb;q++){
+      const bk=(q+offset)%(nb*nb),bi=bk%nb,bj=(bk/nb)|0;
       const sandToo = d[bk] || force;
       if (!sandToo && !(wd && wd[bk])) continue;
+      // A waiting tile gets a full write in build(). Avoid rebuilding the
+      // entire incoming strip twice on the very frame the window shifts.
+      const tile=this.grid[(bj>>3)*SLOTS+(bi>>3)];
+      if(!force && (!tile.built || tile.full)){
+        d[bk]=0;if(wd)wd[bk]=0;age[bk]=0;
+        continue;
+      }
+      if(!force && written>=96){this.cursor=bk;break;}
       // a block that has barely changed since it was drawn (a river's slow wear on its bed, its steady flow, ground
       // drying) waits, its flags left up, until the change shows or QUIET_FRAMES frames have gone by: a scan of its
       // cells instead of rewriting them every frame
@@ -422,11 +517,11 @@ export class WindowTerrain {
         if (!(mv & 1)) {
           // the sand waits (its flag left up); moving water alone is written now
           age[bk]++;
-          if (mv & 2) { if (wd) wd[bk] = 0; changed = true; for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) this.writeCell(i, j, true); }
+          if (mv & 2) { written++; if (wd) wd[bk] = 0; changed = true; for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) this.writeCell(i, j, true); }
           continue;
         }
       }
-      age[bk] = 0;
+      written++; age[bk] = 0;
       d[bk] = 0; if (wd) wd[bk] = 0;
       changed = true;
       if (sandToo) bendField(s.h, n, bi * B - 4, (bi + 1) * B + 3, bj * B - 4, (bj + 1) * B + 3, this.bend);
@@ -449,7 +544,7 @@ export class WindowTerrain {
         // only the runs of rows written (scattered blocks of a slowly wearing river would otherwise send the whole chunk)
         const runs = sl.full ? null : rowRuns(sl.rows, sl.r0, sl.r1, 3);
         this.skirts(sl);
-        for (const [a, c] of [[sl.pos, 3], [sl.nrm, 3], [sl.col, 3], [sl.gmat, 4], [sl.gmat2, 4], [sl.gmat3, 4]]) {
+        for (const [a, c] of [[sl.pos, 3], [sl.nrm, 3], [sl.col, 3], [sl.gmat, 4], [sl.gmat2, 4], [sl.gmat3, 4], [sl.gmat4, 4]]) {
           if (sl.full) { a.clearUpdateRanges(); queueRange(a, 0, NV * c); }
           else { for (let q = 0; q < runs.length; q += 2) queueRange(a, runs[q] * V * c, (runs[q + 1] - runs[q] + 1) * V * c); queueRange(a, GV * c, SK * c); }
         }
@@ -457,20 +552,23 @@ export class WindowTerrain {
       }
       if (sl.w1 >= sl.w0 && !(wet || sl.full || sl.water.visible)) sl.waterStale = true;
       else if (sl.w1 >= sl.w0) {
+        sl.wBDirty = true;
         const wruns = sl.full || sl.wfull ? null : rowRuns(sl.wrows, sl.w0, sl.w1, 3);
-        for (const [a, c] of [[sl.wpos, 3], [sl.wdep, 1], [sl.wflow, 2]]) {
+        for (const [a, c] of [[sl.wpos, 3], [sl.wdep, 1], [sl.wflow, 2], [sl.wsed, 4]]) {
           if (a.updateRanges.length > 8 || sl.full || sl.wfull) { a.clearUpdateRanges(); a.addUpdateRange(0, a.array.length); }
           else for (let q = 0; q < wruns.length; q += 2) a.addUpdateRange(wruns[q] * V * c, (wruns[q + 1] - wruns[q] + 1) * V * c);
           a.needsUpdate = true;
         }
       }
+      this.updateSlotWater(sl, sl.full || sl.wfull);
       sl.r0 = sl.w0 = V; sl.r1 = sl.w1 = -1; sl.full = false; sl.wfull = false; sl.rows.fill(0); sl.wrows.fill(0);
-      sl.water.visible = sl.built && wet && sl.wet;
+      sl.water.visible = sl.built && (wet || sl.fading) && sl.wet;
     }
     return changed;
   }
 }
 
+const WB_ON = new Uint8Array(64);
 // the runs of marked rows between r0 and r1 as [first, last, first, last, ...], gaps of up to `gap` rows bridged and at
 // most 3 runs (the closest ones merged), so a few calls send what changed
 const RUNS = [];

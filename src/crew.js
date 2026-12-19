@@ -2,14 +2,12 @@
 // work. One carries a clipboard (and jots notes while he watches), one has a walkie-talkie he raises to his ear when the
 // machines chat on the radio nearby (and he answers the crane), one carries a traffic cone and one a shovel.
 //
-//  - they stroll calmly between spots on screen, round the edge of the sandbox and out to watch a busy machine from a
+//  - they stroll between nearby spots, round the edge of the sandbox and out to watch a busy machine from a
 //    safe way off, stop a while, then go on; tap one and he waves
 //  - they keep well clear of the machines: a machine heading their way (judged from where it is going, a second or so
 //    ahead) makes them step briskly aside; the machines never have to steer round them
 //  - they never walk into water or down into a steep hole, and walk out of one dug or flooded under their feet
-//  - they only walk while something on the site is busy (a machine moving, or for a few seconds after the last one
-//    stops). When everything is still they finish their step and stand, and update() returns false, so the picture
-//    can go quiet and the battery rests. A tap still gets a wave.
+//  - activity follows the game clock and nearby machines, independent of the camera
 //
 // Cheap: each worker is five rigid parts (body, two legs, two arms) of one vertex-coloured mesh plus outline each, and
 // all four are then drawn as one mesh, one outline and one shadow (merge.js; each part still swings on its own). The
@@ -28,11 +26,21 @@ const AZ = Math.PI / 4;
 const TO_CAM = [Math.sin(AZ), Math.cos(AZ)];      // on the ground, toward the viewer
 const TAU = Math.PI * 2;
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+function onGround(s, x, z, margin) {
+  return s.far ? Math.max(Math.abs(x), Math.abs(z)) < s.bound - margin : s.inside(x, z, margin);
+}
+function winBounds(s, m) {
+  if (s.far) { const b = s.bound - m; return [-b, b, -b, b]; }
+  const ox = s.ox || 0, oz = s.oz || 0, hw = s.size / 2 - m;
+  if (s.bound == null) return [ox - hw, ox + hw, oz - hw, oz + hw];
+  const hb = s.bound - m;
+  return [Math.max(-hb, ox - hw), Math.min(hb, ox + hw), Math.max(-hb, oz - hw), Math.min(hb, oz + hw)];
+}
 const rnd = (a, b) => a + Math.random() * (b - a);
 const WALK = 1.05;           // strolling speed, units a second
 const SIDESTEP = 2.4;        // stepping out of a machine's way
 const KEEP = 2.6;            // how far from a machine's edge they like to stand
-const LIVELY = 6;            // seconds they keep strolling after the last machine stops
+
 
 // ------------------------------------------------------------------ the little people
 let VC = null;
@@ -135,11 +143,9 @@ export class Crew {
       };
     });
     mergeRig(this.group);   // all four drawn in one mesh and one outline, each arm and leg still swinging (merge.js)
-    this.feet = new Float32Array(4 * 48); this.nFeet = 0;   // x, z, r, machine index
+    this.feet = new Float32Array(4 * 64); this.nFeet = 0;   // x, z, r, machine index
     this.vel = new Map();                                     // machine -> { x, z, vx, vz }
     this.velT = 0;
-    this.lively = 0;
-    this.siteBusy = false;
   }
 
   walkie() { const p = this.people[1]; return p && p.placed ? p : null; }
@@ -175,8 +181,8 @@ export class Crew {
       const m = this.fleet[mi];
       const p = m.root.position, h = m.heading || 0, s = Math.sin(h), c = Math.cos(h);
       if (m.root.userData.busy && m.state !== 'asleep' && m.state !== 'sleeping' && !m.parked) busy = true;   // not a sleeping machine settling
-      if (m.discs) for (const [zb, rb] of m.discs) { if (n < 48) { f[n * 4] = p.x + s * zb; f[n * 4 + 1] = p.z + c * zb; f[n * 4 + 2] = rb; f[n * 4 + 3] = mi; n++; } }
-      else if (n < 48) { f[n * 4] = p.x; f[n * 4 + 1] = p.z; f[n * 4 + 2] = m.radius ?? 1.9; f[n * 4 + 3] = mi; n++; }
+      if (m.discs) for (const [zb, rb] of m.discs) { if (n < 64) { f[n * 4] = p.x + s * zb; f[n * 4 + 1] = p.z + c * zb; f[n * 4 + 2] = rb; f[n * 4 + 3] = mi; n++; } }
+      else if (n < 64) { f[n * 4] = p.x; f[n * 4 + 1] = p.z; f[n * 4 + 2] = m.radius ?? 1.9; f[n * 4 + 3] = mi; n++; }
       if (upd) {
         let v = this.vel.get(m);
         if (!v) { v = { x: p.x, z: p.z, vx: 0, vz: 0 }; this.vel.set(m, v); }
@@ -225,7 +231,7 @@ export class Crew {
   // ---- ground: no water, no steep holes ----
   okAt(x, z) {
     const s = this.sand;
-    return s.inside(x, z, 1.4) && s.sample(s.w, x, z) < 0.015;
+    return onGround(s, x, z, 1.4) && s.sample(s.w, x, z) < 0.015;
   }
   // can a worker standing at (x, z) step toward (ux, uz)? looks half a unit ahead
   stepOk(x, z, ux, uz) {
@@ -254,10 +260,10 @@ export class Crew {
   }
 
   place(p, v) {
-    const lim = this.sand.size / 2 - 2;
+    const [minX, maxX, minZ, maxZ] = winBounds(this.sand, 2);
     for (let t = 0; t < 30; t++) {
       const a = (p.i / this.people.length) * TAU + rnd(-0.6, 0.6), r = v.r * rnd(0.45, 0.85);
-      const x = clamp(v.x + Math.sin(a) * r, -lim, lim), z = clamp(v.z + Math.cos(a) * r, -lim, lim);
+      const x = clamp(v.x + Math.sin(a) * r, minX, maxX), z = clamp(v.z + Math.cos(a) * r, minZ, maxZ);
       if (t < 25 && !this.goodSpot(x, z, p)) continue;
       p.x = x; p.z = z; p.y = this.sand.heightAt(x, z); p.yaw = Math.atan2(v.x - x, v.z - z);
       p.placed = true; p.root.visible = true;
@@ -266,9 +272,11 @@ export class Crew {
     return false;
   }
 
-  // where to go next: out to watch a busy machine, or a stroll somewhere on screen (often near the sandbox's edge)
-  choose(p, v) {
-    const s = this.sand, lim = s.size / 2 - 1.8;
+  // Choose destinations relative to the worker so panning never moves a worksite.
+  choose(p) {
+    const v = { x: p.x, z: p.z, r: 9 };
+    const s = this.sand, [minX, maxX, minZ, maxZ] = winBounds(s, 1.8);
+    const bLim = (s.bound ?? s.size / 2) - 1.8, bx = s.bound != null ? 0 : (s.ox || 0), bz = s.bound != null ? 0 : (s.oz || 0);
     const busy = this.fleet.filter((m) => m.root.userData.busy && m.state !== 'asleep' && !m.parked && m.kind !== 'crane' && Math.hypot(m.root.position.x - v.x, m.root.position.z - v.z) < v.r + 4);
     const watchy = { clip: 0.75, walkie: 0.55, cone: 0.35, shovel: 0.45 }[p.role];
     for (let t = 0; t < 8; t++) {
@@ -280,17 +288,17 @@ export class Crew {
         if (t > 3) a = rnd(0, TAU);
         const r = (look.radius || 2) + KEEP + rnd(1, 2.5);
         x = mp.x + Math.sin(a) * r; z = mp.z + Math.cos(a) * r;
-      } else if (Math.random() < 0.35 && (Math.abs(v.x) + v.r > lim || Math.abs(v.z) + v.r > lim)) {
+      } else if (Math.random() < 0.35 && (Math.abs(v.x - bx) + v.r > bLim || Math.abs(v.z - bz) + v.r > bLim)) {
         // along the edge of the sandbox that is on screen
-        const alongX = Math.abs(v.z) + v.r > lim;
-        const e = alongX ? Math.sign(v.z || 1) * (lim - 0.4) : Math.sign(v.x || 1) * (lim - 0.4);
+        const alongX = Math.abs(v.z - bz) + v.r > bLim;
+        const e = alongX ? bz + Math.sign((v.z - bz) || 1) * (bLim - 0.4) : bx + Math.sign((v.x - bx) || 1) * (bLim - 0.4);
         const o = (alongX ? v.x : v.z) + rnd(-0.8, 0.8) * v.r;
         x = alongX ? o : e; z = alongX ? e : o;
       } else {
         const a = rnd(0, TAU), r = v.r * Math.sqrt(rnd(0.05, 0.75));
         x = v.x + Math.sin(a) * r; z = v.z + Math.cos(a) * r;
       }
-      x = clamp(x, -lim, lim); z = clamp(z, -lim, lim);
+      x = clamp(x, minX, maxX); z = clamp(z, minZ, maxZ);
       if (Math.hypot(x - p.x, z - p.z) < 1.5 || !this.goodSpot(x, z, p)) continue;
       p.tx = x; p.tz = z; p.look = look; p.mode = 'walk';
       p.stay = look ? rnd(4, 9) : rnd(2, 6);
@@ -301,21 +309,13 @@ export class Crew {
 
   update(dt, time) {
     dt = Math.min(dt, 0.1);
-    const siteBusy = this.gather(dt);
-    const playing = this.playing();
-    if (siteBusy && playing) this.lively = LIVELY; else this.lively = Math.max(0, this.lively - dt);
-    const active = playing && this.lively > 0;
+    this.gather(dt);
+    const active = this.playing();
     const v = this.view();
     const s = this.sand;
     let busy = false;
     for (const p of this.people) {
       if (!p.placed) { if (!this.place(p, v)) continue; busy = true; }
-      // well out of sight while the site is busy: slip round to just past the edge of the screen and walk in from there
-      if (active && p.flee <= 0 && Math.hypot(p.x - v.x, p.z - v.z) > v.r + 12) {
-        const a = Math.atan2(p.x - v.x, p.z - v.z), lim = s.size / 2 - 2;
-        const x = clamp(v.x + Math.sin(a) * (v.r + 3), -lim, lim), z = clamp(v.z + Math.cos(a) * (v.r + 3), -lim, lim);
-        if (this.okAt(x, z) && this.clearance(x, z) > KEEP) { p.x = x; p.z = z; p.y = s.heightAt(x, z); p.tx = null; p.mode = 'stand'; p.think = 0; }
-      }
       let ux = 0, uz = 0, want = 0;
       // 1. safety first, even when the site is quiet: out of a machine's way, out of water or a hole
       const clr = this.clearance(p.x, p.z, 0, _d);
@@ -326,7 +326,7 @@ export class Crew {
         let bs = -1e9;
         for (let k = 0; k < 8; k++) {
           const a = k / 8 * TAU, x = p.x + Math.sin(a) * 1.2, z = p.z + Math.cos(a) * 1.2;
-          const sc = s.heightAt(x, z) - s.sample(s.w, x, z) * 20 - (s.inside(x, z, 1.4) ? 0 : 50);
+          const sc = s.heightAt(x, z) - s.sample(s.w, x, z) * 20 - (onGround(s, x, z, 1.4) ? 0 : 50);
           if (sc > bs) { bs = sc; p.fx = Math.sin(a); p.fz = Math.cos(a); }
         }
         p.flee = 0.3;
@@ -354,7 +354,7 @@ export class Crew {
           }
         } else if ((p.think -= dt) <= 0) {
           p.think = rnd(1.5, 3);
-          if (!this.choose(p, v)) p.mode = 'stand';
+          if (!this.choose(p)) p.mode = 'stand';
         }
       } else if (p.mode === 'walk') { p.mode = 'stand'; p.tx = null; p.think = rnd(0.5, 2); }
       // 3. move: ease the speed, take the step if the ground allows
@@ -363,7 +363,7 @@ export class Crew {
       if (p.sp > 0) {
         if (want > 0) { p.vx = ux; p.vz = uz; }
         const nx = p.x + p.vx * p.sp * dt, nz = p.z + p.vz * p.sp * dt;
-        if (p.flee > 0 ? s.inside(nx, nz, 1.2) && s.sample(s.w, nx, nz) < 0.04 : this.okAt(nx, nz)) { p.x = nx; p.z = nz; }
+        if (p.flee > 0 ? onGround(s, nx, nz, 1.2) && s.sample(s.w, nx, nz) < 0.04 : this.okAt(nx, nz)) { p.x = nx; p.z = nz; }
         p.yaw = turn(p.yaw, Math.atan2(p.vx, p.vz), dt * 8);
         p.walk += dt * p.sp * 6.5;
         busy = true;

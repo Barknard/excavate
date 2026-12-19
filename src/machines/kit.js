@@ -75,13 +75,7 @@ export function loadLook(k) {
   if (!LOOKS) LOOKS = [mats().sand, ...GROUND.slice(1).map((g) => toon(g.gcol[0]))];
   return LOOKS[k] || LOOKS[0];
 }
-// count what goes into a load by kind (call before adding vol to o.load); the load is whatever most of it is
-export function loadKind(o, k, vol) {
-  const t = o.loadK || (o.loadK = new Float32Array(4));
-  if (!(o.load > 1e-6)) { t.fill(0); o.loadMat = k; }
-  t[k] += vol;
-  if (t[k] > t[o.loadMat | 0]) o.loadMat = k;
-}
+export { loadKind } from '../materials.js';
 
 // Collects pieces for one rigid part (detail.js): one toon mesh on the shared atlas (glass, hazard and grille pictures
 // folded in), one outline, one fine-detail mesh drawn only up close, and a mesh for clear glass.
@@ -103,8 +97,11 @@ function wheel(b, r, w, sx = 1, rim = Y, { x = 0, y = 0, z = 0, lugs = 14, dual 
   b.add(tyre, RB, x, y, z);
   for (let k = 0; k < lugs; k++) {
     const a = k / lugs * TAU;
-    const side = k % 2 ? 1 : -1;
-    b.add(box(w * 0.46, 0.055, r * 0.22), BK, x + side * w * 0.2, y + Math.cos(a) * r, z + Math.sin(a) * r, a, side * 0.35, 0, false);
+    for (const side of [-1,1]) {
+      const t = a + side*.24/lugs;
+      b.add(box(w*.51, Math.min(.06,r*.15), r*2.65/lugs), k%3 ? BK : 0x26292b,
+        x+side*w*.236, y+Math.cos(t)*r, z+Math.sin(t)*r, t, side*.42, 0, false);
+    }
   }
   const face = sx * w * 0.42;
   b.add(cyl(r * 0.6, w * 0.86, 18).rotateZ(Math.PI / 2), rim, x, y, z);                  // rim barrel
@@ -147,6 +144,13 @@ export function cab(b, { x = 0, y, z, w, h, d, frame = Y, roof = Y, mirror = 1, 
   b.add(box(0.07, 0.07, d), frame, x - w / 2 + 0.02, y + 0.04, z);
   b.add(rbox(w + 0.1, 0.09, d + 0.12, 0.035), roof, x, y + h + 0.045, z);                    // roof
   b.add(box(w, 0.025, 0.07), DK, x, y + h + 0.03, z + d / 2 + 0.07, 0.1, 0, 0);               // sun visor (short, so the driver shows)
+  D.roofKit(b,x,y+h+.09,z,w,d,roof);
+  for (const side of [-1,1]) {
+    const px = x + side*(w*.5+.017);
+    b.add(box(.052,.063,d*.98),DK,px,g0,z,0,0,0,false);
+    b.add(box(.036,gh,.045),BK,px,gy,z-d*.23,0,0,0,false);
+    D.grab(b,[px+side*.035,g0+.04,z+d*.34],[px+side*.035,g0+gh*.55,z+d*.34],frame,.018);
+  }
   // door frame and hinges on the left side, a gutter strip round the roof, an aerial with a ball on top
   D.seam(b, x + w / 2, gy - 0.02, z + 0.02, d - 0.2, gh + 0.06, 'x', frame === Y ? YD : DK, 0.03);
   D.boltLine(b, [x + w / 2 + 0.01, gy + gh * 0.32, z + d / 2 - 0.09], [x + w / 2 + 0.01, gy - gh * 0.32, z + d / 2 - 0.09], 2, 'x', 1.6, DK);
@@ -305,6 +309,8 @@ export const gridInside = (reg, spacing, cap) => reg.cover(spacing, cap, 0.6);
 // row 92: how long after a tap wakes a machine that has an order it starts to move (its start-up finishes on the way)
 export const WAKE_GO = 0.35;
 export const HEFT = {
+  cabover:{mass:1.76,load:1.58,spread:1.42,heavy:true,ruts:true,plants:true,shift:{p:.024,y:.05,at:-1}},
+  longnose:{mass:1.98,load:1.68,spread:1.47,heavy:true,ruts:true,plants:true,shift:{p:.022,y:.05,at:-1}},
   bulldozer: { mass: 1.7, spread: 2.4, track: true, bounce: 0.3, lean: 0.03, freq: 1.9, damp: 0.7, heavy: true,
     shift: { p: 0.006, y: 0.015, at: 2.2 } },   // the heap against a full blade dips its nose a touch
   grader: { mass: 1.25, spread: 1.15, bounce: 0.85, lean: 0.12, freq: 2.5, damp: 0.33, ruts: true },
@@ -328,10 +334,16 @@ export const HEFT = {
     shift: { p: 0.022, y: 0.04, at: -1 } },
   rockbreaker: { mass: 1.1, spread: 2.0, track: true, bounce: 0.35, lean: 0.04, freq: 2.4, damp: 0.45,
     shift: { p: 0.012, tool: 1, reach: 2, max: 0.02 } },   // the hammer is heavy: it leans toward it, more the further out
+  driller: { mass: 1.45, spread: 2.1, track: true, bounce: 0.3, lean: 0.04, freq: 2.3, damp: 0.5 },
   snowplow: { mass: 1.2, spread: 1.15, bounce: 1.0, lean: 0.13, freq: 2.6, damp: 0.3, ruts: true },
   // the excavator (excavator.js): a full bucket held out leans it toward the bucket, more the further out
   excavator: { mass: 2.2, load: 0.35, spread: 2.4, track: true, bounce: 0.3, lean: 0.03, freq: 2.2, damp: 0.42,
     shift: { p: 0.028, tool: 0.143, y: 0.01, reach: 2.7, max: 0.04 } },
+  padfoot: { mass:2.2, spread:1.45, bounce:.22, lean:.04, freq:2.5, damp:.78 },
+  reclaimer: { mass:2.05, spread:1.25, bounce:.45, lean:.07, freq:2.32, damp:.55, ruts:true },
+  bramble: { mass:.2, spread:2, bounce:.05, lean:.01, freq:2.4, damp:.86 },
+  strata: { mass:.85, spread:2, bounce:.1, lean:.02, freq:2.4, damp:.86 },
+  spreader: { mass:1.42, spread:1.2, bounce:.58, lean:.11, freq:2.5, damp:.40, ruts:true },
   roller: { mass: 1.9, spread: 1.5, bounce: 0.25, lean: 0.04, freq: 2.3, damp: 0.75 },
 };
 
@@ -349,6 +361,7 @@ export function steerWheel(root, name, x, r, w, z, sx, rim, opts = {}) {
 // an axle: both wheels in one spinning group named `name`
 export function axle(root, name, xs, r, w, z, rim, opts = {}) {
   const g = new THREE.Group(); g.name = name; g.position.set(0, r, z);
+  g.rotation.order = 'ZXY'; // suspension roll outside wheel spin
   g.userData.contact = { r, xs: [Math.max(...xs), Math.min(...xs)] };
   const b = new CB();
   for (const x of xs) wheel(b, r, w, Math.sign(x), rim, { ...opts, x });
@@ -430,4 +443,3 @@ export function poseStep(dur, target, during) {
     return (during && during.call(this, k, dt, s)) || 0.55;
   } };
 }
-

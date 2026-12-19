@@ -37,7 +37,7 @@ export function vibTan(g, wet) {
   return Math.tan(ang * VIB.settle * Math.PI / 180);
 }
 // the kinds of ground a shaking drum makes slide (loose grains; clay, mud, rock, turf, snow and road hold)
-const VIB_LOOSE = new Set([KIND.sand, KIND.soil, KIND.gravel]);
+const VIB_LOOSE = new Set([KIND.sand, KIND.soil, KIND.gravel, KIND.coarsesand, KIND.crushedstone, KIND.roadbase, KIND.rubble]);
 // (the shiver and the dancing grains are only for show: they draw on their own dice, so shaking never changes what else
 // happens in the game; where to look for a slide uses them too, so a slide lands the same way each run)
 let dice = 2654435769;
@@ -45,7 +45,7 @@ const ownDice = () => { dice ^= dice << 13; dice ^= dice >>> 17; dice ^= dice <<
 
 export class RoadRoller extends Machine {
   static SPEC = ROLLER;
-  constructor(o) { super(o, ROLLER); this.rollAcc = 0; this.vib = 0; this.vibOn = 0; this.vibT = 0; this.hopT = 0; }
+  constructor(o) { super(o, new.target.SPEC); this.rollAcc = 0; this.vib = 0; this.vibOn = 0; this.vibT = 0; this.hopT = 0; }
 
   static buildTemplate() {
     const root = new THREE.Group();
@@ -83,7 +83,7 @@ export class RoadRoller extends Machine {
     // front frame with the steel drum in its yoke
     const front = new THREE.Group(); front.name = 'front';
     front.position.set(0, 0, 0.15);
-    front.userData.contact = { r: 0.55, xs: [0.95, -0.95], hub: [0, 0.55, 0.65] };   // the drum's yoke rocks over ridges
+    front.userData.contact = { r: 0.55, xs: [0.95, -0.95], hub: [0, 0.55, 0.8] };   // the drum's yoke rocks over ridges
     const f = new CB();
     for (const sx of [-1, 1]) {
       f.add(box(0.08, 0.72, 0.95), Y, sx * 1.04, 0.72, 0.8);

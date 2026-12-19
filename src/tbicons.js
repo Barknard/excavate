@@ -161,6 +161,23 @@ export const TRAY = {
     <path d="M2 40 L62 40" stroke-width="3.2"/>
     ${wheel(13, 47, 8)}${wheel(30, 47, 8)}${wheel(51, 47, 8)}`),
 
+  padfoot: wrap(`<path fill="#e78722" d="M5 44V28H34V44ZM12 27V10H32V27Z"/><path fill="#a5dcee" d="M15 26V13H29V26Z"/>
+    <circle cx="45" cy="42" r="14" fill="#686d70" stroke-width="6" stroke-dasharray="5 4"/><circle cx="45" cy="42" r="6" fill="#ffd049"/>${wheel(15,48,9)}`),
+  reclaimer: wrap(`<path fill="#ef852f" d="M4 42V23H30V9H49V24H60V42Z"/><path fill="#b7e2ec" d="M33 22V12H46V22Z"/>
+    <circle cx="32" cy="48" r="9" fill="#868b90" stroke-dasharray="3 2" stroke-width="5"/>${wheel(12,47,9)}${wheel(53,47,9)}`),
+  cabover: wrap(`<path fill="#078587" d="M3 38h38V17h17l4 10v17H3Z"/><path d="M46 20h10l3 10H46z" fill="#bde4fb"/><path d="M4 35h34M5 39h32" stroke="#eca537"/>${beacon(50,16)}${wheel(10,45,5)}${wheel(21,45,5)}${wheel(36,45,5)}${wheel(55,45,6)}`),
+  longnose: wrap(`<path fill="#bd3b21" d="M3 37h31V18h14v11l13 3v12H3Z"/><path d="M38 21h7v9h-7z" fill="#bde4fb"/><path d="M30 34V14" stroke-width="4"/><path d="M4 35h23" stroke="#eca537"/>${beacon(40,17)}${wheel(10,45,5)}${wheel(21,45,5)}${wheel(33,45,5)}${wheel(54,45,6)}`),
+  bramble: wrap(`<path d="M6 52L12 31L25 41M58 52L52 31L39 41M16 58L23 40M48 58L41 40" fill="none" stroke-width="7" stroke-linecap="round"/>
+    <path d="M14 33A18 22 0 0 1 50 33Z" fill="#a5f4e7"/>
+    <path d="M32 32Q14 26 22 17Q31 16 32 32Q32 12 44 15Q43 28 32 32" fill="#80c529"/>
+    <rect x="10" y="30" width="44" height="16" rx="8" fill="#ff8724"/>
+    <rect x="22" y="37" width="20" height="13" rx="6" fill="#293337"/>
+    <path d="M27 42h2m6 0h2" stroke="#94fada" stroke-width="4"/>`),
+  strata: wrap(`<path d="M5 44H59V51H5Z" fill="#ffab32"/><path d="M16 43L9 29L24 33H41L55 29L48 43Z" fill="#783dc7"/>
+    <path d="M32 6L42 16L37 29H26L21 16Z" fill="#ff9226"/><ellipse cx="32" cy="19" rx="21" ry="8" transform="rotate(-27 32 19)" stroke="#149eaa" stroke-width="3" fill="none"/>
+    <ellipse cx="13" cy="36" rx="10" ry="6" fill="#4dfff3"/><ellipse cx="51" cy="36" rx="10" ry="6" fill="#4dfff3"/><path d="M8 55Q31 61 56 55" stroke="#823dcc" fill="none" stroke-width="3"/>`),
+  spreader: wrap(`<path fill="#159b92" d="M4 43V26H9V10H28V25H32L39 37H53V43Z"/><path fill="#b7e2ec" d="M12 23V13H25V23Z"/>
+    <path fill="#8e8a7a" d="M33 20L42 12L54 15L60 21Z"/><path fill="#36bcaa" d="M30 20H61L54 36H38Z"/>${wheel(13,47,10)}${wheel(48,47,8)}`),
   roller: wrap(`
     <path d="M7 42 L7 31 Q7 28 10 28 L40 28 L42 42 Z" fill="${Y}"/>
     <path d="M10 31 L10 39 M14 31 L14 39" stroke="${YD}" stroke-width="1.6"/>
@@ -270,14 +287,38 @@ export const TRAY = {
     <path d="M2 41 L52 41" stroke-width="3.2"/>
     ${wheel(13, 48, 8)}${wheel(26, 48, 8)}${wheel(44, 48, 8)}`),
 
+  // the well driller: a yellow tracked drill rig with upright mast, spiral auger, and blue water splash
+  driller: wrap(`
+    ${track(3, 35, 48, 58)}
+    <path d="M5 48 L7 42 L33 42 L35 48 Z" fill="${YD}"/>
+    <rect x="4" y="31" width="32" height="11" rx="2.5" fill="${Y}"/>
+    <rect x="6" y="21" width="12" height="10" rx="2" fill="${YD}"/>
+    <rect x="8" y="14" width="3" height="7" rx="1" fill="${STEEL}"/>
+    <path d="M19 31 L19 16 Q19 14 21 14 L30 14 Q33 14 34 17 L35 31 Z" fill="${Y}"/>
+    ${glass('M22 17 L29.5 17 Q31.5 17 32 19 L32.5 28 L22 28 Z')}${shine(25, 19, 23.5, 25)}
+    ${beacon(26, 14)}
+    <path d="M36 42 L36 57 M33 57 L39 57" stroke="${STEEL}" stroke-width="2.6"/>
+    <rect x="43" y="5" width="7" height="39" rx="1.5" fill="${Y}"/>
+    <path d="M43 12 L50 16 M50 20 L43 24 M43 28 L50 32" stroke-width="1.6"/>
+    <rect x="41" y="17" width="11" height="8" rx="1.5" fill="#3a3e45"/><path d="M41 20 L52 20" stroke="#c8452f" stroke-width="2"/>
+    <path d="M46.5 25 L46.5 54" stroke-width="3.6"/><path d="M46.5 25 L46.5 54" stroke="${STEEL}" stroke-width="1.6"/>
+    <path d="M43.5 29 L49.5 32 M43.5 35 L49.5 38 M43.5 41 L49.5 44 M43.5 47 L49.5 50" stroke-width="1.8"/>
+    <path d="M40 58 Q46.5 52 53 58 Z" fill="#3d8fd1"/>
+    <path d="M39 52 Q35 47 38 43 M54 52 Q58 47 55 43" fill="none" stroke="#7cc4f2" stroke-width="2.2"/>
+    <circle cx="37" cy="40" r="1.5" fill="#e4f4ff" stroke-width="1.2"/><circle cx="56" cy="40" r="1.5" fill="#e4f4ff" stroke-width="1.2"/>`),
+
   // ---------------------------------------------------------------- hand tools
+  // remove dirt (subtractor): downward steel blade carving earth away with a red-orange minus badge
   shovel: wrap(`
-    <path d="M57 6 L29 34" stroke-width="7"/><path d="M57 6 L29 34" stroke="#c98d4f" stroke-width="4"/>
-    <path d="M53 11 L33 31" stroke="#e8b47a" stroke-width="1.4"/>
-    <path d="M51 5 Q55 0 60 4 Q64 9 59 13 L55 9 Z" fill="${Y}"/>
-    <path d="M30 26 L38 34 L24 52 Q16 60 6 58 Q4 48 12 40 Z" fill="#b9c3cc"/>
-    <path d="M27 36 L14 50" stroke="#eef2f5" stroke-width="2.4"/>
-    <path d="M7 57 Q10 48 18 49 Q22 52 19 57 Z" fill="${SAND}" stroke="${SANDD}" stroke-width="1.6"/>`),
+    <path d="M3 57 Q11 45 20 49 L25 58 L39 58 L44 49 Q53 45 61 57 L61 61 L3 61 Z" fill="${SAND}" stroke="${SANDD}" stroke-width="1.8"/>
+    <path d="M22 50 L26 57 L38 57 L42 50" fill="none" stroke="${SANDD}" stroke-width="2"/>
+    <path d="M16 14 L25 27" stroke-width="6.4"/><path d="M16 14 L25 27" stroke="#c98d4f" stroke-width="3.6"/>
+    <path d="M11 8 Q15 4 20 8 Q22 12 18 15 L14 14 Z" fill="${Y}"/>
+    <path d="M21 28 L31 21 L40 37 Q41 47 33 53 Q23 48 20 38 Z" fill="#b9c3cc"/>
+    <path d="M28 29 L34 45" stroke="#eef2f5" stroke-width="2.2"/>
+    <path d="M15 41 L12 35 M44 42 L48 36" stroke="#d96b38" stroke-width="2.2"/>
+    <circle cx="48" cy="16" r="11" fill="#e8573c"/>
+    <path d="M42.5 16 H53.5" stroke="#ffffff" stroke-width="3.6"/>`),
 
   // the hand: lifting a grey rock off the sand, its soft shadow on the ground below
   push: wrap(`
@@ -341,10 +382,11 @@ export const TRAY_TINT = {
 // The ground picker shows a heap of the kind the bucket pours (0 sand, 1 soil, 2 gravel, 3 clay, 6 rock: indices into
 // GROUND in sim.js), with a little dot for each kind underneath, the chosen one big, so it reads as "one of five" even
 // before anyone can read. Colours, heaps and icons are keyed by the kind; GROUND_PICK is the order a tap steps through.
-export const GROUND_PICK = [0, 1, 2, 3, 6];
-export const GROUND_COLORS = { 0: ['#e8c58a', '#c99d5a'], 1: ['#8a5a3a', '#5e3a22'], 2: ['#b8b3aa', '#7f7b75'], 3: ['#e08a55', '#b0582e'], 6: ['#8f8b86', '#55514c'] };
+import { GROUND as soils } from './materials.js';
+export const GROUND_PICK = [0, 12, 1, 11, 13, 5, 3, 10, 4, 8, 2, 14, 6, 7, 15, 16, 9, 19, 17, 18];
+export const GROUND_COLORS = Object.fromEntries(GROUND_PICK.map(k => [k,soils[k].col]));
 const HEAP = 'M4 52 Q10 33 22 29 Q32 24 42 29 Q54 33 60 52 Z';
-const dots = (k) => GROUND_PICK.map((q, i) => `<circle cx="${12 + i * 10}" cy="58.5" r="${q === k ? 4.4 : 2.6}" fill="${GROUND_COLORS[q][0]}" stroke-width="${q === k ? 2 : 1.4}"/>`).join('');
+
 const HEAPS = {
   // sand: a smooth soft heap with a few grains
   0: `<path d="${HEAP}" fill="#e8c58a"/><path d="M14 40 Q20 33 28 31" fill="none" stroke="#fff3d6" stroke-width="2.4"/>
@@ -374,7 +416,17 @@ const HEAPS = {
    <path d="M33 36 L37 26 L46 29 L48 39 L41 40 Z" fill="#8b8781" stroke-width="1.8"/>
    <path d="M30 40 L33 44 L31 48" fill="none" stroke-width="1.5"/><path d="M27 39 L31 38" stroke="#ffffff" stroke-width="1.4"/><path d="M18 31 L22 30" stroke="#ffffff" stroke-width="1.4"/>`,
 };
-export const GROUND_ICONS = Object.fromEntries(GROUND_PICK.map((k) => [k, wrap(HEAPS[k] + dots(k))]));
+function pileIcon(k) {
+  if(k===8) return wrap('<path fill="#815232" d="M6 36L39 27L58 36V45L25 55L6 47Z"/><path fill="#76a844" d="M6 36L16 25L26 29L42 20L58 36L25 46Z"/>');
+  if(k===19) return wrap('<ellipse cx="32" cy="49" rx="28" ry="8" fill="#483932"/><path fill="#392b27" d="M32 6Q5 44 32 44Q59 44 32 6Z"/><path d="M26 27L24 33" stroke="white"/>');
+  const [light,mid,dark] = soils[k].col;
+  const chips = Array.from({length:9}, (_,i) => {
+    const x = 14 + (i*13)%36, y = 46 - Math.sin((x-9)/46*Math.PI)*(3+(i*7)%16);
+    return '<circle cx="'+x+'" cy="'+y+'" r="'+Math.min(4,1.2*soils[k].grain)+'" fill="'+dark+'" stroke="none"/>';
+  });
+  return wrap('<path d="M4 51Q12 38 23 23Q31 12 42 27L60 51Z" fill="'+light+'"/><path d="M34 21L59 50H22Z" fill="'+mid+'" stroke="none"/>'+chips.join(''));
+}
+export const GROUND_ICONS = Object.fromEntries(GROUND_PICK.map(k => [k,HEAPS[k] ? wrap(HEAPS[k]) : pileIcon(k)]));
 // the bucket full of the chosen kind
 export const bucketIcon = (k) => { const [c, d] = GROUND_COLORS[k] || GROUND_COLORS[0]; return TRAY.bucket.split(SAND).join(c).split(SANDD).join(d); };
 

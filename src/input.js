@@ -45,7 +45,7 @@
 // Palms and the bottom edge (where iPad gestures live) are ignored.
 import * as THREE from 'three';
 import { cursorFor, machineCursorId } from './cursors.js';
-import { GROUND } from './sim.js';
+import { GROUND, KIND } from './materials.js';
 import { PAINT_R, DEEP_STEP } from './region.js';   // DEEP_STEP: each level past the first digs this much deeper (row 41)
 import { DepthGauge, LEVELS } from './depthgauge.js';
 import { Airbrush, STEP as AIR_STEP } from './airbrush.js';
@@ -70,9 +70,8 @@ const ASSIST_MS = 600;   // crew hook: a press on another machine held this long
 const WAIT_MS = 1500, DROP_GAP = 300;
 const HOLD_START_MS = 600;   // (row 89) a still press on the sand this long with a digger picked starts airbrushing
 const TAP_MS = 450, TAP_PX = 12, HOLD_MS = 2000, CORNER_PX = 140, EDGE_PX = 34, PALM_PX = 75;
-const SAND_COLOR = new THREE.Color(0xe3c286), WET_COLOR = new THREE.Color(0xb08f5c);
-// the shovel's load, dry and wet, for each kind of ground (sand, soil, gravel, clay, and the rest of GROUND)
-const LOAD_COLOR = GROUND.map((g, q) => q === 0 ? [SAND_COLOR, WET_COLOR] : [new THREE.Color(g.gcol[0]), new THREE.Color(g.gcol[2])]);
+import {LoadHeap} from './loadheap.js';
+import {inBank} from './biomes.js';
 // the hand: how high what it holds is lifted, and how long setting it down takes (seconds)
 const HAND_LIFT = 0.5, HAND_DOWN = 0.2;
 // the hand's toss (toss-research.md): the finger's last 100 ms on the ground, a pause over 40 ms before the lift is a
@@ -100,7 +99,8 @@ const WHEEL_NOTCH = 50;    // wheel travel (pixels) for one level
 // the finger has to be to the thing, from its foot to its top
 const WORK_LOOK = 5, WORK_PX = 34;
 // the order log's few words for each job (orderlog.js): a painted patch, by the job lit on the ring or the machine's own
-const JOB_WORDS = { dig: 'dig here', load: 'load up here', fill: 'fill in here', dump: 'dump here', drop: 'unload spot here',
+const JOB_WORDS = { move: 'drive here', drill: 'drill well here', work: 'work here',
+  dig: 'dig here', load: 'load up here', fill: 'fill in here', dump: 'dump here', drop: 'unload spot here',
   fell: 'cut the trees here', stack: 'stack the logs here', push: 'push here', grade: 'grade here', roll: 'roll here',
   spray: 'wet here', scoop: 'scoop here', break: 'break the rock here', plow: 'plow here', logs: 'fetch the logs here',
   haul: 'haul from here', carry: 'carry from here', survey: 'look over here' };
@@ -114,8 +114,8 @@ const DIG_KINDS = new Set(['bulldozer', 'grader', 'snowplow']);
 const LATER_NEAR = 16;
 
 export class Input {
-  constructor({ canvas, camera, sand, fleet, scenery, audio, marker, particles, hooks }) {
-    Object.assign(this, { canvas, camera, sand, fleet, scenery, audio, marker, particles, hooks });
+  constructor({ canvas, camera, sand, fleet, scenery, hose, audio, marker, particles, hooks }) {
+    Object.assign(this, { canvas, camera, sand, fleet, scenery, hose, audio, marker, particles, hooks });
     this.pinch = null;
     this.ptrs = new Map();
     this.ray = new THREE.Raycaster();
@@ -139,7 +139,7 @@ export class Input {
     this.carry = 0; this.carryMoist = 0; this.carryAt = null;
     // kind of ground on the shovel, and the kind the bucket pours (0 sand, 1 soil, 2 gravel, 3 clay, 6 rock); carryK:
     // how much of each kind the shovel holds (every kind, so the preserve's snow or a scoop of rock counts too)
-    this.carryMat = 0; this.bucketMat = 0; this.carryK = new Float32Array(GROUND.length);
+    this.carryMat = 0; this.bucketMat = 0; this.carryK = new Float64Array(GROUND.length);
     this.load = this.makeLoad();
     // the hand: what it holds (a prop: extras.js toys and the preserve's logs and rocks, fell.js), where it is taking
     // it, how far it is lifted (0..1) and, while it is being set down, how far down (-1: not setting it down)
@@ -211,7 +211,7 @@ export class Input {
     // march down the ray from just above the tallest sand until it goes under the surface
     const yTop = this.sand.yTop || 12.0;   // yTop: the preserve's tallest ground (sim.js leaves it unset)
     if (d.y >= -1e-4) return null;
-    let t = (o.y - yTop) / -d.y;
+    let t = Math.max(0,(o.y - yTop) / -d.y);
     // a dune taller than yTop: start the march higher up the ray, above it
     for (let k = 0; k < 8 && t > 0; k++) {
       const q = this.v3 || (this.v3 = new THREE.Vector3());
@@ -273,9 +273,19 @@ export class Input {
   get tool() { return typeof this.sel === 'string' ? this.sel : null; }
   get machine() { return typeof this.sel === 'string' ? null : this.sel; }
 
+  isMoveMode(m) { return !!(m && this.jobs && typeof this.jobs.isMoveMode === 'function' && this.jobs.isMoveMode(m)); }
+  isDrillMode(m) { return !!(m && this.jobs && typeof this.jobs.isDrillMode === 'function' && this.jobs.isDrillMode(m)); }
+
   setSelection(s) {
-    if (this.machine && s !== this.sel) this.marker.cancel();
+    if (this.machine && s !== this.sel) {
+      this.marker.cancel();
+      if (this.marker.clearMovePreview) this.marker.clearMovePreview();
+      if (this.jobs && typeof this.jobs.clearDriller === 'function') this.jobs.clearDriller(typeof s === 'string' ? null : s);
+    } else if (typeof s === 'string' && this.jobs && typeof this.jobs.clearDriller === 'function') {
+      this.jobs.clearDriller(null);
+    }
     if (this.driver.m && s !== this.driver.m) this.driver.release();   // (row 107) put down: its own job carries on
+    if(s!=='shovel' && this.carry>0)this.putDownAll();
     if (s !== 'push') this.letGo();   // the hand puts down what it holds
     this.sel = s;
     this.workHint = null; this.craneHint = null; this.wheelAcc = 0;
@@ -303,10 +313,11 @@ export class Input {
   // painted patch gives it a job (areaOrder: the one lit on its job ring, or its own job without a ring).
   tapOrder(m, w) {
     if (this.driver.m === m) this.driver.release();   // (row 107) a new order: no longer driven by hand
-    const drop = this.dropLit(m), ok = drop ? this.jobs.tap(m, w) : m.goTo ? m.goTo(w) : m.command(w);
+    const drop = this.dropLit(m), drill = this.isDrillMode(m);
+    const ok = (drop || drill) ? this.jobs.tap(m, w) : m.goTo ? m.goTo(w) : m.command(w);
     if (ok && !drop) this.dropLater(m);   // a move: the patches it had waiting are forgotten
     if (ok) { this.audio.tock(); this.hooks.wake(); }   // (row 92) heard at once, with the target ring (marker.js) on the spot
-    if (ok) logOrder(m, drop ? 'unload spot here' : m.kind === 'crane' ? 'swing over here' : 'drive here');
+    if (ok) logOrder(m, drop ? 'unload spot here' : drill ? 'drill well here' : m.kind === 'crane' ? 'swing over here' : 'drive here');
     return ok;
   }
   // the Drop spot flag is lit on its ring (jobring.js): the next tap plants the team's unload flag there, near or far
@@ -314,7 +325,7 @@ export class Input {
   // a machine that can only work some ground (the feller buncher: trees and logs; the rock breaker: rock) judges each
   // painted cell as the brush goes over it (region.js judge, paint.js shows the cells it can't work in grey)
   judgeFor(m) {
-    if (!m || typeof m.canWorkAt !== 'function' || this.dropLit(m)) return null;
+    if (!m || typeof m.canWorkAt !== 'function' || this.dropLit(m) || this.isMoveMode(m) || this.isDrillMode(m)) return null;
     const job = this.jobs && this.jobs.job ? this.jobs.job(m) : undefined;   // the job lit on its ring (feller: Cut or Stack)
     return (x, z) => m.canWorkAt(x, z, job);
   }
@@ -402,7 +413,7 @@ export class Input {
     const m = this.machine, judge = !over && w && this.onMap(w) && this.judgeFor(m);
     this.hover = w && (this.sand.inside(w.x, w.z) || judge) ? w : null;
     this.workHint = judge ? !!judge(w.x, w.z) : null;   // null: no hint (a hand tool, or a machine that works anywhere)
-    this.craneHint = !over && w && m && typeof m.hookHint === 'function' ? m.hookHint(w.x, w.z) : null;
+    this.craneHint = !over && w && m && !this.isMoveMode(m) && typeof m.hookHint === 'function' ? m.hookHint(w.x, w.z) : null;
     this.updateCursor(over);
     if (this.hover && this.carry > 0 && this.ptrs.size === 0) this.carryAt = this.hover.clone();
     // the hand's catch follows the mouse (on the preserve's whole map, not only the sim window)
@@ -429,21 +440,43 @@ export class Input {
     // a second finger: pinch to zoom and drag to look around. Whatever the first finger was doing stops.
     if (this.ptrs.size === 2) {
       const [a, b] = [...this.ptrs.values()];
-      for (const q of [a, b]) { if (q.mode === 'machine') this.marker.cancel(); if (q.mode === 'road') this.roadEnd(true); q.mode = 'pan2'; }
+      for (const q of [a, b]) {
+        if (q.mode === 'machine') { this.marker.cancel(); if (this.marker.clearMovePreview) this.marker.clearMovePreview(); }
+        if (q.mode === 'road') this.roadEnd(true);
+        q.mode = 'pan2';
+      }
       this.pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 };
       this.checkCornerHold();
       return;
     }
     if (this.ptrs.size > 2) return this.dropped('many-fingers', e);
-    // the mouse's right or middle button looks around
-    if (e.pointerType === 'mouse' && (e.button === 1 || e.button === 2)) { p.mode = 'pan'; p.rightUp = e.button === 2; if (e.button === 2 && this.machine && !this.asleep) p.assistTo = this.machineAt(p.x, p.y); return; }   // (crew hook: assistPick)
+    // the mouse's right or middle button looks around (right click on another machine teams; on empty ground/self deselects)
+    if (e.pointerType === 'mouse' && (e.button === 1 || e.button === 2)) {
+      p.mode = 'pan'; p.rightUp = e.button === 2;
+      if (e.button === 2 && this.machine && !this.asleep) {
+        const hitM = this.machineAt(p.x, p.y);
+        p.assistTo = hitM && hitM !== this.machine ? hitM : null;
+      }
+      return;
+    }
     if (this.asleep) return this.dropped('asleep', e);
     if (this.hooks.place && this.hooks.place.placing) { p.mode = 'place'; p.grab = this.hooks.place.grab(p.x, p.y); return; }   // a quick-build plan waiting to be placed (buildjob.js)
     p.machine = this.machineAt(p.x, p.y);
     if (p.machine) return;
     const w = this.worldAt(p.x, p.y);
     p.cur = w && this.sand.inside(w.x, w.z, 0.05) ? w : null;
-    if (this.machine) { p.mode = 'machine'; return; }
+    if (this.machine) {
+      p.mode = 'machine';
+      if (this.isMoveMode(this.machine)) {
+        p.moveOrigin = w && this.onMap(w) ? w.clone() : null;
+        p.moveFace = undefined;
+        if (p.moveOrigin && this.marker && this.marker.setMovePreview) {
+          this.marker.setMovePreview(p.moveOrigin, undefined);
+          this.hooks.wake();
+        }
+      }
+      return;
+    }
     p.mode = this.tool;
     if (p.mode === 'push') { if (w) this.reach(w); this.handPress(p, w && this.onMap(w) ? w : null); this.checkCornerHold(); return; }
     if (p.mode === 'road') { this.roadBegin(w); this.checkCornerHold(); return; }
@@ -459,7 +492,12 @@ export class Input {
   }
   toolStart(p) {
     p.last = p.cur.clone();
-    if (p.mode === 'shovel' && this.carry <= 0) { this.scoop(p.cur); p.scooped = true; }
+    if(p.mode==='shovel'){
+      p.transfer=this.carry>0 || inBank(p.cur.x,p.cur.z);
+      if(this.carry>0)this.dump(p.cur);
+      else if(p.transfer)this.scoop(p.cur);
+      else {this.digRemove(p.cur,.65);this.chunk(.06);p.dug=true;}
+    }
     if (p.mode === 'water') this.pourWater(p.cur, 0.05, true);
   }
 
@@ -540,7 +578,8 @@ export class Input {
     }
     if (p.mode === 'pan') { this.hooks.panBy(p.x - px, p.y - py); return; }
     if (p.mode === 'place') { if (p.grab) this.hooks.place.dragTo(p.x, p.y); else if (p.moved && this.ptrs.size === 1) this.hooks.panBy(p.x - px, p.y - py); this.hooks.wake(); return; }
-    if (!p.moved || p.machine || this.asleep || this.ptrs.size > 1 || !p.mode) return;
+    const moveDrag = p.mode === 'machine' && this.isMoveMode(this.machine);
+    if ((!p.moved && !moveDrag) || p.machine || this.asleep || this.ptrs.size > 1 || !p.mode) return;
     if (p.mode === 'road') { this.roadMove(this.worldAt(p.x, p.y)); return; }
     if (p.mode === 'push') { if (this.preserveApi()) { const q = this.worldAt(p.x, p.y); if (q && this.onMap(q)) this.reach(q); } this.handMove(p); return; }
     const w = this.worldAt(p.x, p.y);
@@ -550,6 +589,16 @@ export class Input {
     // a machine's paint may go anywhere on the ground (the preserve: beyond the sim window too, see onMap)
     if (!inWin && !(p.mode === 'machine' && this.onMap(w))) return;
     if (p.mode === 'machine') {
+      if (moveDrag) {
+        if (p.moveOrigin && w) {
+          const dist = Math.hypot(w.x - p.moveOrigin.x, w.z - p.moveOrigin.z);
+          p.moveFace = dist >= 0.35 ? Math.atan2(w.x - p.moveOrigin.x, w.z - p.moveOrigin.z) : undefined;
+          if (this.marker && this.marker.setMovePreview) this.marker.setMovePreview(p.moveOrigin, p.moveFace);
+          this.hooks.wake();
+        }
+        return;
+      }
+      if (this.isDrillMode(this.machine)) return;
       // the tower crane paints nothing: a drag is its job where the finger lifts (machineUp)
       if (this.machine && this.machine.kind === 'crane') return;
       // paint the work patch: a fat stroke of orange marking paint, about as wide as the machine works
@@ -565,8 +614,12 @@ export class Input {
     if (!p.last) { p.last = w.clone(); return; }
     const d = Math.hypot(w.x - p.last.x, w.z - p.last.z);
     if (d < this.sand.dx * 0.8) return;
-    if (p.mode === 'shovel') this.shovelDrag(p, w);
-    else if (p.mode === 'bucket') this.bucketDrag(w, d);
+    if (p.mode === 'shovel') {if(!p.transfer)this.shovelDrag(p,w,d);else if(this.carry>0)this.carryAt=w.clone();}
+    else if (p.mode === 'bucket') {
+      // Resample coalesced pointer events, dividing the same volume along the path.
+      const steps=Math.min(48,Math.ceil(d/Math.max(.12,this.brushR*.52)));
+      for(let i=1;i<=steps;i++)this.bucketDrag(p.last.clone().lerp(w,i/steps),d/steps);
+    }
     else if (p.mode === 'water') this.pourWater(w, d * 0.35, false);
     p.last = w.clone();
   }
@@ -580,8 +633,8 @@ export class Input {
     if (this.ptrs.size < 2) this.pinch = null;
     if (p.mode === 'pan' || p.mode === 'pan2') {
       if (p.assistTo && !p.moved) this.assistPick(p.assistTo);   // (crew hook: assistPick)
-      // (row 93) a right click on empty ground with a machine picked puts it down (a right drag still looks around)
-      else if (p.rightUp && !p.moved && !p.assistTo && this.machine && !this.machineAt(p.x, p.y)) this.hooks.select(null);
+      // (row 93) a right click on empty ground (or self) with a machine picked puts it down (a right drag still looks around)
+      else if (p.rightUp && !p.moved && !p.assistTo && this.machine) this.hooks.select(null);
       return;
     }
     const quick = performance.now() - p.t0 < TAP_MS && !p.moved;
@@ -598,18 +651,15 @@ export class Input {
     // (not with the crane picked: then a tap on a toy, rock or stick is for the hook)
     const craneTap = p.mode === 'machine' && this.machine && this.machine.kind === 'crane';
     // (row 40) nor on a rock or a log the picked rock breaker or feller is about to work (workTap)
-    const workPick = quick && p.cur && p.mode === 'machine' && !!this.pickWork(this.machine, p.cur, p.x, p.y);
+    const workPick = quick && p.cur && p.mode === 'machine' && !this.isMoveMode(this.machine) && !this.isDrillMode(this.machine) && !!this.pickWork(this.machine, p.cur, p.x, p.y);
     const poked = quick && p.cur && this.hooks.poke && !craneTap && !workPick ? this.hooks.poke(p.cur) : false;
     if (p.mode === 'machine') { this.machineUp(p, quick); return; }
     if (p.mode === 'shovel') {
-      // what this press dug (a tap's scoop, a drag's trench) stays on the shovel, and so does a load dragged along;
-      // only a tap with a load on (no drag) puts it down, there
-      if (p.scooped || p.dug || p.moved) { if (p.cur && this.carry > 0) this.carryAt = p.cur.clone(); return; }
-      if (p.hadLoad && p.cur && this.carry > 0) this.dump(p.cur);
+      if (quick && !p.cur) this.tapScenery(p.x, p.y);
       return;
     }
     if (p.mode === 'bucket' && quick && p.cur) {
-      if (poked) return;
+      if (poked || this.tapHose(p.x, p.y)) return;
       // on wet sand the bucket turns out a sandcastle; dry sand just slumps into a heap
       if (this.hooks.stamp && this.hooks.stamp(p.cur, this.brushR)) { this.hooks.wake(); return; }
       this.tower(p.cur); return;
@@ -619,7 +669,7 @@ export class Input {
 
   cancel(e) {
     const p = this.ptrs.get(e.pointerId);
-    if (p && p.mode === 'machine') this.marker.cancel();
+    if (p && p.mode === 'machine') { this.marker.cancel(); if (this.marker.clearMovePreview) this.marker.clearMovePreview(); }
     if (p && p.hand) this.letGo();
     this.ptrs.delete(e.pointerId); this.clearHold();
     if (this.ptrs.size < 2) this.pinch = null;
@@ -649,7 +699,21 @@ export class Input {
     this.hooks.wake();
   }
 
+  tapHose(px, py) {
+    if (!this.hose) return false;
+    for (const p of this.hose.hitPoints()) {
+      const [sx, sy] = this.screenOf(p);
+      if (Math.hypot(sx - px, sy - py) < 42) {
+        this.hose.tap();
+        this.hooks.wake();
+        return true;
+      }
+    }
+    return false;
+  }
+
   tapScenery(px, py) {
+    if (this.tapHose(px, py)) return;
     const w = this.worldAt(px, py);
     if (!w) return;
     const cone = this.scenery.coneAt && this.scenery.coneAt(w, 0.7);
@@ -706,6 +770,51 @@ export class Input {
   machineUp(p, quick) {
     const m = this.machine;
     if (!m) return;
+    if (p.moveOrigin !== undefined && this.marker && this.marker.clearMovePreview) this.marker.clearMovePreview();
+    if (this.isMoveMode(m)) {
+      if (!p.moved && quick && this.tapHose(p.x, p.y)) return;
+      const targetW = p.moveOrigin || p.cur || this.worldAt(p.x, p.y);
+      if (!targetW || !this.onMap(targetW)) { if (quick) this.tapScenery(p.x, p.y); return; }
+      const face = Number.isFinite(p.moveFace) ? p.moveFace : undefined;
+      const goTarget = face !== undefined ? Object.assign(targetW.clone(), { face }) : targetW;
+      const opts = face !== undefined ? { face } : undefined;
+      if (this.driver.m === m) this.driver.release();
+
+      this.particles.tapPuff(goTarget);
+      if (this.hooks.trip && this.hooks.trip(m, goTarget, opts)) {
+        this.dropLater(m); this.audio.tock(); this.hooks.commanded(m); logOrder(m, 'long drive there'); return;
+      }
+      const ok = m.goTo ? m.goTo(goTarget, opts) : m.command(goTarget);
+      if (ok) {
+        this.dropLater(m);
+        this.audio.tock();
+        this.hooks.commanded(m);
+        this.hooks.wake();
+        logOrder(m, m.kind === 'crane' ? 'swing over here' : 'drive here');
+      }
+      return;
+    }
+    if (this.isDrillMode(m)) {
+      if (!p.moved && quick && this.tapHose(p.x, p.y)) return;
+      const w = p.cur || this.worldAt(p.x, p.y);
+      if (!w || !this.onMap(w)) { if (quick) this.tapScenery(p.x, p.y); return; }
+      if (this.driver.m === m) this.driver.release();
+      this.particles.tapPuff(w);
+      if (this.hooks.trip && this.hooks.trip(m, w, {drill:true})) {
+        this.dropLater(m); this.audio.tock(); this.hooks.commanded(m);
+        if (this.jobs && this.jobs.drilled) this.jobs.drilled(m, true);
+        logOrder(m, 'drill well here');
+        return;
+      }
+      const ok = this.jobs.tap(m, w);
+      if (ok) {
+        this.dropLater(m);
+        this.hooks.commanded(m);
+        this.hooks.wake();
+        logOrder(m, 'drill well here');
+      }
+      return;
+    }
     const P = this.marker.paint;
     const s = P.painting ? P.end() : null;
     const dwelt = this.air.dwelt; this.air.stop();
@@ -751,9 +860,10 @@ export class Input {
       if (m.command(p.cur)) { this.audio.tock(); this.hooks.commanded(m); logOrder(m, 'hook or set down here'); }
       return;
     }
+    if (!p.moved && quick && this.tapHose(p.x, p.y)) return;
     if (!p.cur) {
       // the Nature Preserve: a tap beyond the sim window (or on the whole map) sends the machine on a long drive there
-      if (quick && this.hooks.trip && !this.dropLit(m)) {
+      if ((!p.moved || quick) && this.hooks.trip && !this.dropLit(m)) {
         const w = this.worldAt(p.x, p.y);
         if (w && this.onMap(w) && this.workTap(m, w, p.x, p.y)) return;   // (row 40) a tree or a rock out there
         if (w && this.hooks.trip(m, w)) { this.dropLater(m); this.particles.tapPuff(w); this.audio.tock(); this.hooks.commanded(m); logOrder(m, 'long drive there'); return; }
@@ -776,17 +886,20 @@ export class Input {
     const room = this.capacity() - this.carry;
     if (room <= 0) return 0;
     const ground = this.sand.heightAt(w.x, w.z);
-    const got = this.sand.cutBelow(w.x, w.z, r, Math.max(0, ground - r * 0.45), room, mo);
+    const parts=new Float64Array(GROUND.length);
+    const got = this.sand.cutBelow(w.x, w.z, r, Math.max(0, ground - r * 0.45), room, mo, {parts});
     if (got > 0) {
-      // a quarter of the bite flies off the shovel as big grains that land around the hole
-      const fly = got * 0.25, keep = got - fly;
-      this.carryMoist = (this.carryMoist * this.carry + mo.v * keep) / (this.carry + keep);
-      this.carryKind(mo.mat, keep);
-      this.carry += keep;
-      this.carryAt = w.clone();
-      this.particles.spill({ x: w.x, y: ground + 0.1, z: w.z }, fly, mo.v, 10 + Math.round(r * 8), 1.6 + r, 3.2, 0, 0, mo.mat);
-      this.particles.spray({ x: w.x, y: ground, z: w.z }, 3 + Math.round(r * 2), mo.mat);
-      if (mo.v < 0.5) this.particles.dust({ x: w.x, y: ground, z: w.z }, 1);
+      for(const [k,vol] of parts.entries()){
+        if(vol<=0)continue;
+        const fly=vol*.045*GROUND[k].delivery.ballistic*(1-mo.v*.75),keep=vol-fly;
+        this.carryMoist=(this.carryMoist*this.carry+mo.v*keep)/(this.carry+keep);
+        this.carryKind(k,keep);
+        this.carry+=keep;
+        this.handHeap.sync(this.carry/this.capacity(),this.carryMoist,k);
+        if(fly>0)this.particles.spill({x:w.x,y:ground+.06,z:w.z},fly,mo.v,Math.ceil(6*vol/got),.46+r*.27,.72,0,0,k);
+      }
+      this.carryAt=w.clone();
+      if(mo.v<.18 && GROUND[mo.mat].delivery.cutCloud>.02)this.particles.dust({x:w.x,y:ground,z:w.z},1);
       this.scrapeLevel = 1;
       this.chunk(0.07);
     } else this.particles.tapPuff(w);
@@ -794,24 +907,26 @@ export class Input {
     return got;
   }
 
-  shovelDrag(p, w) {
-    // keep digging until the shovel is full (a part load is topped up), then just carry the load along
-    if (this.carry < this.capacity() * 0.97) {
-      const r = this.brushR, mo = { v: 0 };
-      const ground = this.sand.heightAt(w.x, w.z);
-      const got = this.sand.cutBelow(w.x, w.z, r * 0.8, Math.max(0, ground - r * 0.3), this.capacity() - this.carry, mo);
-      if (got > 0) {
-        // dragging the shovel throws a little of the sand up beside the furrow
-        const fly = Math.random() < 0.5 ? got * 0.15 : 0, keep = got - fly;
-        this.carryMoist = (this.carryMoist * this.carry + mo.v * keep) / (this.carry + keep);
-        this.carryKind(mo.mat, keep);
-        this.carry += keep;
-        p.dug = true;
-        this.scrapeLevel = Math.min(1, this.scrapeLevel + 0.4);
-        if (fly > 0) this.particles.spill({ x: w.x, y: ground + 0.08, z: w.z }, fly, mo.v, 3, 1.4, 2.6, 0, 0, mo.mat);
-      }
+  digRemove(w, scale = 1) {
+    const r = this.brushR, mo = { v: 0 };
+    const ground = this.sand.heightAt(w.x, w.z);
+    const depthStep = Math.min(r * 0.35, 0.22 * Math.max(0.25, Math.min(1.2, scale)));
+    const vol = Math.PI * r * r * depthStep * 0.95 / this.dx2;
+    const got = this.sand.cutBelow(w.x, w.z, r, Math.max(0, ground - depthStep), vol, mo, { steep: true, bevel: 0.32 });
+    if (got > 0) {
+      const {cutCloud}=GROUND[mo.mat].delivery;
+      if (mo.v < .2 && Math.random() < Math.min(.25,cutCloud*scale*3)) this.particles.dust({ x: w.x, y: ground, z: w.z }, 1);
+      this.scrapeLevel = 1;
     }
-    this.carryAt = w.clone();
+    this.hooks.wake();
+    return got;
+  }
+
+  shovelDrag(p, w, d = 0.25) {
+    this.digRemove(w, Math.min(0.65, Math.max(0.18, d * 0.45)));
+    p.dug = true;
+    p.cur = w;
+    this.updateCursor(null);
     this.hooks.wake();
   }
 
@@ -820,11 +935,14 @@ export class Input {
     const r = this.brushR;
     const g = this.sand.heightAt(w.x, w.z);
     // most lands at once; the rest pours down as a stream of grains that piles on top
-    const fall = this.carry * 0.4, k = this.carryMat;
-    this.sand.addMound(w.x, w.z, r * 0.95, this.carry - fall, this.carryMoist, k);
-    this.particles.drop({ x: w.x, y: g + 0.7, z: w.z }, fall, this.carryMoist, 16 + Math.round(r * 10), r * 0.9, k);
-    this.particles.pour({ x: w.x, y: g + 0.6, z: w.z }, g, 4 + Math.round(r * 3), this.carryMoist, k);
-    if (this.carryMoist < 0.5 && k !== 2) this.particles.dust({ x: w.x, y: g, z: w.z }, 2);
+    for(const [k,vol] of this.carryK.entries()){
+      if(vol<=0)continue;
+      const fall=vol*GROUND[k].delivery.ballistic*.48;
+      this.sand.addMound(w.x,w.z,r*.95,vol-fall,this.carryMoist,k);
+      if(fall>0)this.particles.drop({x:w.x,y:g+.58,z:w.z},fall,this.carryMoist,Math.ceil((14+r*7)*vol/this.carry),r*.82,k);
+      this.particles.pour({x:w.x,y:g+.5,z:w.z},g,Math.ceil(6*vol/this.carry),this.carryMoist,k);
+    }
+    this.handHeap.sync(0,0,0);
     this.carry = 0; this.carryAt = null; this.carryK.fill(0);
     this.pourLevel = 1;
     this.chunk(0.1);
@@ -852,7 +970,8 @@ export class Input {
   // the order log's line for a painted patch: its job, and how deep or high when set past the first level
   logArea(m, reg, far) {
     const job = this.jobs && this.jobs.job ? this.jobs.job(m) : null, kind = this.levelKind(m);
-    let words = JOB_WORDS[job || m.action] || ((job || m.action || 'work') + ' here');
+    const key = job === 'work' ? m.action : (job || m.action);
+    let words = JOB_WORDS[key] || ((key || 'work') + ' here');
     const L = kind ? Math.max(this.levelOf(m, kind), reg && reg.topLevel ? reg.topLevel() : 1) : 1;
     if (L > 1) words += kind === 'dig' ? `, ${L} deep` : `, ${L} high`;
     if (far) words += ' (driving there)';
@@ -958,8 +1077,9 @@ export class Input {
     if (p.hand === 'grab' && quick) { this.hooks.wake(); return; }   // a tap picks it up and keeps holding it
     if (p.hand) { this.handMove(p); if (!this.toss()) this.letGo(); return; }
     // nothing held: a tap still says hello (toys hop, crabs hide, the worker waves) or knocks a cone
-    if (quick && p.cur && this.hooks.poke) this.hooks.poke(p.cur);
-    else if (quick && !p.cur) this.tapScenery(p.x, p.y);
+    if (quick && p.cur && this.hooks.poke && this.hooks.poke(p.cur)) return;
+    if (quick && this.tapHose(p.x, p.y)) return;
+    if (quick && !p.cur) this.tapScenery(p.x, p.y);
   }
   grab(t) {
     this.props.hold(t);
@@ -1191,6 +1311,8 @@ export class Input {
   levelKind(m) {
     if (!m || m.parked) return null;
     const job = this.jobs && this.jobs.job ? this.jobs.job(m) : null;
+    if (job === 'move' || job === 'drill') return null;
+    if (job === 'work') return DIG_KINDS.has(m.kind) ? 'dig' : null;
     if (job) return DIG_JOBS.has(job) ? 'dig' : BUILD_JOBS.has(job) ? 'build' : null;
     return DIG_KINDS.has(m.kind) ? 'dig' : null;
   }
@@ -1290,11 +1412,13 @@ export class Input {
 
   pourSand(w, vol) {
     const r = this.brushR, g = this.sand.heightAt(w.x, w.z), k = this.bucketMat;
-    // more than half of it pours down as grains and piles up where they land
-    const fall = vol * 0.6;
-    this.sand.addMound(w.x, w.z, r * 0.85, vol - fall, 0.25, k);
-    this.particles.drop({ x: w.x, y: g + 1.0, z: w.z }, fall, 0.25, 3 + Math.round(r * 3), r * 0.8, k);
-    if (Math.random() < 0.4) this.particles.pour({ x: w.x, y: g + 0.9, z: w.z }, g, 2, 0.25, k);
+    if (k===KIND.grass || k===KIND.asphaltemulsion) {
+      this.sand.treat(w.x,w.z,r,k,vol); this.hooks.wake(); return;
+    }
+    const {moisture,ballistic} = GROUND[k].delivery, fall = vol * ballistic;
+    this.sand.addMound(w.x, w.z, r * (fall ? .85 : 1.12), vol - fall, moisture, k, !fall);
+    if (fall) this.particles.drop({ x: w.x, y: g + 1.0, z: w.z }, fall, moisture, 3 + Math.round(r * 3), r * 0.8, k);
+    if (fall && Math.random() < 0.4) this.particles.pour({ x: w.x, y: g + 0.9, z: w.z }, g, 2, moisture, k);
     this.pourLevel = Math.min(1, this.pourLevel + 0.3);
     this.hooks.wake();
   }
@@ -1304,9 +1428,19 @@ export class Input {
   tower(w) {
     // a bucket of damp sand turned upside down: a steep little tower that slumps a bit
     const r = this.brushR * 0.8, v = Math.PI * r * r * r * 1.4 / this.dx2, k = this.bucketMat;
-    this.sand.addMound(w.x, w.z, r, v * 0.5, 0.85, k);
-    this.sand.addMound(w.x, w.z, r * 0.7, v * 0.3, 0.85, k);
-    this.sand.addMound(w.x, w.z, r * 0.45, v * 0.2, 0.85, k);
+    if (k===KIND.grass || k===KIND.asphaltemulsion) {
+      this.sand.treat(w.x,w.z,r,k,v); this.hooks.wake(); return;
+    }
+    // Slurry leaves a low broad pool. Only damp moulding sand gets a tamp.
+    if (!GROUND[k].delivery.ballistic) {
+      this.pourSand(w, v*.35);
+      return;
+    }
+    const moist = k===KIND.sand ? GROUND[k].mPeak : GROUND[k].delivery.moisture;
+    this.sand.addMound(w.x, w.z, r, v * 0.5, moist, k);
+    this.sand.addMound(w.x, w.z, r * 0.7, v * 0.3, moist, k);
+    this.sand.addMound(w.x, w.z, r * 0.45, v * 0.2, moist, k);
+    if (k===KIND.sand) this.sand.packAt(w.x, w.z, r * 0.75, 115 / 255, 2);
     const g = this.sand.heightAt(w.x, w.z);
     this.particles.trickle({ x: w.x, y: g, z: w.z }, 5, k);
     this.chunk(0.12);
@@ -1334,31 +1468,19 @@ export class Input {
 
   // ---------- the shovel's load ----------
   makeLoad() {
-    const geo = new THREE.IcosahedronGeometry(1, 2);
-    const pos = geo.attributes.position;
-    for (let k = 0; k < pos.count; k++) {
-      const y = pos.getY(k);
-      const n = 1 + 0.08 * Math.sin(pos.getX(k) * 7.1 + pos.getZ(k) * 5.3);
-      pos.setXYZ(k, pos.getX(k) * n, (y < 0 ? y * 0.35 : y * 0.75) * n, pos.getZ(k) * n);
-    }
-    geo.computeVertexNormals();
-    const mat = new THREE.MeshToonMaterial({ color: SAND_COLOR.clone() });
-    const mesh = new THREE.Mesh(geo, mat);
-    mesh.castShadow = true;
-    mesh.visible = false;
-    return mesh;
+    const group=new THREE.Group();
+    this.handHeap=new LoadHeap({w:1.05,l:1.12,nx:14,nz:15,cap:1,fullH:.32,wallH:.62});
+    this.handHeap.mesh.position.z=-.56;
+    group.add(this.handHeap.mesh);group.visible=false;
+    return group;
   }
-
   updateLoad(time) {
-    const m = this.load;
-    if (this.carry <= 0 || !this.carryAt || this.asleep) { const was = m.visible; m.visible = false; return was; }
-    const size = Math.cbrt(this.carry * this.dx2) * 0.62;
-    const a = this.carryAt, g = this.sand.heightAt(a.x, a.z);
-    m.visible = true;
-    m.scale.setScalar(size);
-    m.position.set(a.x, g + 0.35 + size * 0.5 + Math.sin(time * 2.2) * 0.04, a.z);
-    const lc = LOAD_COLOR[this.carryMat] || LOAD_COLOR[0];
-    m.material.color.copy(lc[0]).lerp(lc[1], Math.min(1, this.carryMoist * 1.3));
+    const m=this.load;
+    if(this.carry<=0 || !this.carryAt || this.asleep){const was=m.visible;m.visible=false;return was;}
+    const a=this.carryAt;
+    m.visible=true;
+    m.position.set(a.x,this.sand.heightAt(a.x,a.z)+.3,a.z);
+    this.handHeap.draw();
     return true;
   }
 
@@ -1451,6 +1573,9 @@ export class Input {
       if (p.cur && p.mode === 'water') { this.pourWater(p.cur, dt * 0.9, false); busy = true; }
       if (p.cur && p.mode === 'bucket' && held > TAP_MS && (!p.moved || this.pourLevel < 0.5)) {
         this.pourSand(p.cur, Math.PI * this.brushR * this.brushR * 0.35 * dt / this.dx2); busy = true;
+      }
+      if (p.cur && p.mode === 'shovel' && !p.transfer && held > 120) {
+        this.digRemove(p.cur, dt * 1.15); busy = true;
       }
     }
     // looking around with the keyboard (WASD; the arrows too with no machine picked), and (row 107) the arrows drive

@@ -9,10 +9,11 @@ const KEY = 'excavate.v1';
 
 export class Store {
   constructor() {
-    this.data = { minutes: 10, volume: 0.55, view: 'close', brush: 'L', contours: true, weather: 'sunny', season: 'calendar', sand: null };
+    this.data = { minutes: 0, volume: 0.55, view: 'close', brush: 'L', contours: true, reduced: false, quality: 'auto', sunlight: 'auto', weather: 'sunny', season: 'calendar', sand: null };
     try {
       const raw = localStorage.getItem(KEY);
       if (raw) Object.assign(this.data, JSON.parse(raw));
+      if (!this.data.timerOptional) { this.data.minutes = 0; this.data.timerOptional = true; }   // one-time: the old 10-minute default is gone; a timer is only ever set on purpose
     } catch (e) { /* private mode or storage off: play without saving */ }
   }
   save() {
@@ -51,11 +52,17 @@ export class ParentPanel {
       <h2>Grown-ups</h2>
       <p class="sub">Settings save on this device. Tap outside to go back to the sandbox. On a keyboard, [ and ] change the tool size, arrow keys look around.</p>
       <div class="row"><div class="lbl">Play time before sunset</div><div class="seg" data-k="minutes">
-        <button data-v="5">5 min</button><button data-v="10">10 min</button><button data-v="15">15 min</button></div></div>
+        <button data-v="0">Off</button><button data-v="5">5 min</button><button data-v="10">10 min</button><button data-v="15">15 min</button></div></div>
       <div class="row"><div class="lbl">View</div><div class="seg" data-k="view">
         <button data-v="close">Close up, follows the picked machine</button><button data-v="whole">Whole site on one screen</button></div></div>
+      <div class="row"><div class="lbl">Warning lights</div><div class="seg" data-k="reduced">
+        <button data-v="false">Normal</button><button data-v="true">Reduced flashing</button></div></div>
+      <div class="row"><div class="lbl">Graphics</div><div class="seg" data-k="quality">
+        <button data-v="auto">Auto</button><button data-v="0">Performance</button><button data-v="1">Balanced</button><button data-v="2">Ultra</button></div></div>
       <div class="row"><div class="lbl">Elevation lines on the sand</div><div class="seg" data-k="contours">
         <button data-v="true">On</button><button data-v="false">Off</button></div></div>
+      <div class="row"><div class="lbl">Sunlight</div><div class="seg" data-k="sunlight">
+        <button data-v="auto">Moves slowly</button><button data-v="morning">Morning</button><button data-v="noon">Noon</button><button data-v="afternoon">Afternoon</button><button data-v="dusk">Dusk</button></div></div>
       <div class="row" data-weather><div class="lbl">Weather</div><div class="seg" data-k="weather">
         <button data-v="sunny">Sunny</button><button data-v="random">Changes through the day</button><button data-v="cloudy">Cloudy</button><button data-v="rain">Rain</button></div></div>
       <div class="row" data-season><div class="lbl">Season</div><div class="seg" data-k="season">
@@ -72,15 +79,15 @@ export class ParentPanel {
         <button class="wide done" data-a="close">Back to the sandbox</button>
       </div>
       <p class="note">No ads, no accounts, nothing sent anywhere. All sounds are made in code. Uses three.js (MIT licence).
-      Tip: iPad Guided Access (Settings, Accessibility) keeps little hands inside the game.</p>
+      Tip: iPad Guided Access (Settings, Accessibility) keeps little hands inside the game.<span data-build-info style="display:block;margin-top:6px;font-weight:600"></span></p>
     </div>`;
     document.body.appendChild(el);
     el.addEventListener('pointerdown', (e) => { if (e.target === el) this.close(); });
     el.querySelectorAll('.seg').forEach((seg) => seg.addEventListener('click', (e) => {
       const b = e.target.closest('button'); if (!b) return;
       const k = seg.dataset.k; let v = b.dataset.v;
-      if (k === 'contours') v = v === 'true';
-      else if (k !== 'view' && k !== 'brush' && k !== 'weather' && k !== 'season') v = Number(v);
+      if (k === 'contours' || k === 'reduced') v = v === 'true';
+      else if (k !== 'quality' && k !== 'view' && k !== 'brush' && k !== 'sunlight' && k !== 'weather' && k !== 'season') v = Number(v);
       if (k === 'weather' && !this.setWeather(v)) return;
       this.store.data[k] = v; this.store.save();
       this.actions.setting(k, v);
@@ -95,6 +102,12 @@ export class ParentPanel {
       this.actions[a]();
       this.close();
     }));
+    this.buildInfoLine();
+  }
+
+  buildInfoLine() {
+    const bi = this.el.querySelector('[data-build-info]');
+    if (bi) bi.textContent = this.actions && this.actions.buildInfo ? this.actions.buildInfo() : '';
   }
 
   refresh() {
@@ -104,7 +117,7 @@ export class ParentPanel {
     });
     const s = this.el.querySelector('[data-a="smooth"]');
     delete s.dataset.sure; s.textContent = 'Smooth all the sand flat again';
-    this.logLine(); this.logReset(); this.weatherRow(); this.seasonNote();
+    this.logLine(); this.logReset(); this.weatherRow(); this.seasonNote(); this.buildInfoLine();
   }
 
   // Row 54: the weather mode (weather.js, Lane N: weather.setMode(mode), weather.mode, WEATHER_MODES). The row shows only

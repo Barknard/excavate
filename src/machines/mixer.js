@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { GROUND } from '../sim.js';
+import { LoadHeap } from '../loadheap.js';
+import { GROUND, KIND } from '../materials.js';
 import { toon, addOutlineNormals, outlineMaterial } from '../toon.js';
 import * as D from '../detail.js';
 import * as FD from '../fleetdetail.js';
@@ -26,7 +27,9 @@ const MIXER = {
 // kind of ground (the same volume, damp), stacking on top of whatever is there. water pours water from the truck's own
 // tank (the one added from nowhere, as the water truck's is) and leaves the drum's load as it is.
 // col: the band round the drum and the heap in its hopper for that pour (null: the plain drum)
+import { BATCHES } from '../pourpick.js';
 export const MIX_POURS = {
+  ...Object.fromEntries(BATCHES.map(([key,k])=>[key,{mat:k,moist:GROUND[k].delivery.moisture,col:GROUND[k].gcol[0]}])),
   cement: { mat: -1, moist: 1, col: null },
   sand: { mat: 0, moist: 0.45, col: GROUND[0].gcol[0] },
   soil: { mat: 1, moist: 0.45, col: GROUND[1].gcol[0] },
@@ -43,12 +46,11 @@ const WATER_DEPTH = 0.1;   // water poured on each cell (height), from the truck
 const POUR_SET = 0.6;      // how packed a poured layer settles (sim.js pack: 0 loose .. 1 rolled hard)
 const SCREED = 0.4;        // how fast a fresh pour levels itself over its cell (flattenRect strength at 10 frames a second)
 const EDGE_IN = -0.2;      // on the shape's edge a quarter's part goes this far toward the cell's middle (1: none)
-let MIXLOOK = null;   // shared: the band and hopper heap geometry, their outlines, and a toon colour per pour
+let MIXLOOK = null;   // The drum band still identifies the selected recipe.
 function mixLook(kind) {
   if (!MIXLOOK) {
     const belt = new THREE.CylinderGeometry(0.785, 0.785, 0.55, 28, 1, true).rotateX(Math.PI / 2).translate(0, 0, 0.16);
-    const heap = new THREE.SphereGeometry(0.3, 14, 6, 0, TAU, 0, Math.PI / 2).scale(1, 0.42, 1).translate(0, 2.38, -2.08);
-    MIXLOOK = { belt, heap, beltOl: addOutlineNormals(belt.clone()), heapOl: addOutlineNormals(heap.clone()), mats: {} };
+    MIXLOOK = { belt, beltOl: addOutlineNormals(belt.clone()), mats: {} };
   }
   if (kind && !MIXLOOK.mats[kind]) MIXLOOK.mats[kind] = toon(MIX_POURS[kind].col);
   return MIXLOOK;
@@ -72,7 +74,21 @@ export class MixerTruck extends TruckBase {
   showPour(kind) {
     const on = MIX_POURS[kind].col != null;
     for (const m of this.looks) m.visible = on;
-    if (on) this.looks[0].material = this.looks[1].material = mixLook(kind).mats[kind];
+    if (on) this.looks[0].material = mixLook(kind).mats[kind];
+    this.mixRecipe=MIX_POURS[kind];
+    this.refreshHopper();
+  }
+  refreshHopper(){
+    const h=this.hopper,p=this.mixRecipe;
+    if(!h || !p)return;
+    const mat=p.mat>=0?p.mat:KIND.concrete;
+    if(this.hopperMat!==mat){
+      h.sync(0,0,0);this.hopperMat=mat;
+    }
+    const fill=p.water ? 0 : Math.max(0,this.load||0);
+    if(!fill && !h.total){h.mesh.visible=false;return;}
+    h.sync(fill,p.mat>=0?p.moist:PUMP_WET,mat);
+    h.draw();
   }
 
   static buildTemplate() {
@@ -148,11 +164,14 @@ export class MixerTruck extends TruckBase {
     this._ra = new THREE.Vector3(); this._rb = new THREE.Vector3();
     // the pour's colour: a band round the drum and a heap in the hopper (hidden for the plain cement mix)
     const L = mixLook();
-    const belt = new THREE.Mesh(L.belt), heap = new THREE.Mesh(L.heap);
-    const bo = new THREE.Mesh(L.beltOl, outlineMaterial(0.02)), ho = new THREE.Mesh(L.heapOl, outlineMaterial(0.02));
-    belt.castShadow = heap.castShadow = false; bo.renderOrder = ho.renderOrder = -1;
-    this.drumSpin.add(belt, bo); this.model.add(heap, ho);
-    this.looks = [belt, heap, bo, ho];
+    const belt = new THREE.Mesh(L.belt);
+    const bo = new THREE.Mesh(L.beltOl, outlineMaterial(0.02));
+    belt.castShadow = false; bo.renderOrder = -1;
+    this.drumSpin.add(belt, bo);
+    this.hopper=new LoadHeap({w:.58,l:.58,nx:10,nz:10,cap:MIX_CAP,fullH:.089,wallH:.035});
+    this.hopper.mesh.position.set(0,2.391,-2.37);
+    this.model.add(this.hopper.mesh);
+    this.looks = [belt,bo];
     for (const m of this.looks) m.visible = false;
     this.applyBoom();
   }
@@ -336,13 +355,12 @@ export class MixerTruck extends TruckBase {
     for (let pass = 0; pass < 3 && got < vol - 0.01; pass++) {
       const per = (vol - got) / pts.length;
       for (const [x, z] of pts) {
-        const g = this.sand.cutBelow(x, z, 0.3, Math.max(0.03, this.ground(x, z) - 0.06), per, mo);
-        got += g; mw += g * mo.v; kv[mo.mat] += g;
+        const g = this.sand.cutBelow(x, z, 0.3, Math.max(0.03, this.ground(x, z) - 0.06), per, mo, {parts:kv});
+        got += g; mw += g * mo.v;
       }
     }
     this.loadMoist = (this.loadMoist * this.load + mw) / Math.max(1e-6, this.load + got);
-    if (got > 0) loadKind(this, kv.indexOf(Math.max(...kv)), got);
-    this.load += got;
+    for(let k=0;k<kv.length;k++)if(kv[k]>0){loadKind(this,k,kv[k]);this.load+=kv[k];}
     return got;
   }
 
@@ -458,29 +476,29 @@ export class MixerTruck extends TruckBase {
       if (this.sand.inside(x, z, 0.1)) {
         if (P.water) this.sand.addWater(x, z, 0.2, amt);
         else {
-          const mat = mat0 >= 0 ? mat0 : this.loadMat;
+          const mat = mat0 >= 0 ? mat0 : o.build ? this.loadMat : KIND.concrete;
           this.sand.addMound(x, z, 0.2, amt, mat0 >= 0 ? P.moist : PUMP_WET, mat, true);
           // the layer settles as it lands (a pour sets, it is not a loose heap), so its edges keep the brushed shape
-          this.sand.packAt(x, z, 0.26, POUR_SET, 1);
+          if(mat===KIND.concrete)this.sand.packAt(x, z, 0.26, POUR_SET, 1);
           // and levels out over its cell as it comes (concrete finds its own level), so no peak is left to slide off
-          if ((s.flatDt = (s.flatDt || 0) + dt) >= 0.1) { this.sand.flattenRect(cx, cz, 1, 0, CELL * 0.5, CELL * 0.5, SCREED * Math.min(1, s.flatDt * 10)); s.flatDt = 0; }
+          if (mat===KIND.concrete && (s.flatDt = (s.flatDt || 0) + dt) >= 0.1) { this.sand.flattenRect(cx, cz, 1, 0, CELL * 0.5, CELL * 0.5, SCREED * Math.min(1, s.flatDt * 10)); s.flatDt = 0; }
           this.load = Math.max(0, this.load - amt);
         }
       }
       J.got.set(c, got + amt);
-      if (got + amt >= J.per - 1e-6) { J.done.add(c); A.doneCells([c]); s.i++; if (!P.water) markFresh(cx, cz); }   // no-drive till it sets
+      if (got + amt >= J.per - 1e-6) { J.done.add(c); A.doneCells([c]); s.i++; if (!P.water && mat0<0 && !o.build) markFresh(cx, cz); }   // no-drive till it sets
       // the hose sweeps over the cell, the boom after it
       const e = Math.min(1, dt * 9);
       H.x += (x - H.x) * e; H.z += (z - H.z) * e;
       this.easeBoom(this.poseFor(H.x, H.z, this._pose), Math.min(1, dt * 12));
       this.drumSpeed = P.water ? 1.2 : -2.5;
-      this.pourFx(P, dt, x, z);
+      this.pourFx(P, dt, x, z, o.build ? this.loadMat : KIND.concrete);
       return 0.8;
     } };
   }
   // what comes out of the hose's mouth: grains of the pour falling (just for show; the pour itself is laid above), or
   // a stream of water
-  pourFx(P, dt, x, z) {
+  pourFx(P, dt, x, z, material) {
     const M = this.hoseL;
     M.updateWorldMatrix(true, false);
     const T = _v.set(0, -1, 0).applyMatrix4(M.matrixWorld);
@@ -490,7 +508,9 @@ export class MixerTruck extends TruckBase {
       if (Math.random() < dt * 4) this.particles.splash({ x, z }, 2);
       return;
     }
-    if (Math.random() < 0.6) this.particles.pour(T, g, 2, P.mat >= 0 ? P.moist : PUMP_WET, P.mat >= 0 ? P.mat : this.loadMat);
+    const kind=P.mat>=0 ? P.mat : material, wet=P.mat>=0 ? P.moist : PUMP_WET;
+    this.particles.grains.queueHose(this,T,g,kind,wet,dt);
+    if(Math.random()<.6)this.particles.touch(GROUND[kind]?.name||'concrete',T.x,T.z,.2,wet>.3?'damp':'dry');
   }
   // the stop sign or a drive (making way for a friend) while the boom is out: it folds up first
   update(dt, time) {
@@ -502,6 +522,7 @@ export class MixerTruck extends TruckBase {
   }
   dropLoad() {}
   animateMore(dt) {
+    this.refreshHopper();
     const running = this.state !== 'asleep' && this.state !== 'sleeping';
     const want = running ? (this.state === 'working' ? this.drumSpeed : 1.2) : 0;
     this.drumV = lerp(this.drumV || 0, want, Math.min(1, dt * 1.5));

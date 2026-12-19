@@ -17,6 +17,12 @@
   html, body { margin: 0; height: 100%; overflow: hidden; background: #e9cf96; overscroll-behavior: none; }
   body { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
   canvas#game { position: fixed; inset: 0; display: block; touch-action: none; outline: none; }
+  #cameraBtn{position:fixed;left:calc(env(safe-area-inset-left,0px) + 198px);top:calc(env(safe-area-inset-top,0px) + 12px);z-index:6;
+    width:56px;height:56px;background:#fff8ecdf;border:3px solid #2a2118;border-radius:18px;box-shadow:0 4px #2a2118;cursor:pointer;display:grid;place-content:center;touch-action:manipulation}
+  #cameraBtn[aria-pressed=true]{background:#ffc21a}
+  #cameraBtn.inPreserve{left:calc(env(safe-area-inset-left,0px) + 266px)}
+  #cameraBtn:active{transform:translateY(3px);box-shadow:none}
+  @media(max-height:540px),(max-width:560px){#cameraBtn{width:46px;height:46px;left:calc(env(safe-area-inset-left,0px) + 142px);top:calc(env(safe-area-inset-top,0px) + 8px);border-radius:15px} #cameraBtn.inPreserve{left:calc(env(safe-area-inset-left,0px) + 198px)} #build-badge{display:none}}
   #parent { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); box-sizing: border-box; }
   /* title screen: the letters of EXCAVATE drop in one by one, bounce and puff a little dust, then it all fades off.
      It doubles as the loading screen and stays until the sandbox is ready. A tap skips it once the game is ready. */
@@ -153,7 +159,20 @@
   if (/[?&]grow=1(&|$)/.test(location.search)) document.documentElement.className += ' grow';
 </script>
 <script type="importmap">{ "imports": { "three": "./vendor/three.min.js" } }</script>
-</head>
+<style>
+#bins{position:fixed;z-index:6;top:calc(env(safe-area-inset-top,0px) + 13px);left:calc(env(safe-area-inset-left,0px) + 339px);background:#ffc442;color:#302618;border:3px solid #302618;border-radius:16px;box-shadow:0 3px #302618;font:800 17px system-ui;min-height:48px;padding:0 10px;cursor:pointer}
+#stockyard div{grid-template-columns:repeat(4,1fr)}
+#stockyard button{gap:4px}
+@media(max-width:750px),(max-height:540px){#bins{left:calc(env(safe-area-inset-left,0px) + 12px);top:calc(env(safe-area-inset-top,0px) + 84px)}#stockyard button{font-size:12px}#stockyard{padding:10px}}
+:is(.materials,.bin-list){box-sizing:border-box;width:min(680px,94vw);max-height:80dvh;background:#fff5dd;color:#302618;border:3px solid #302618;border-radius:24px;box-shadow:0 8px 0 #302618;padding:16px;font-family:system-ui}
+:is(.materials,.bin-list)::backdrop{background:#251d1666}
+:is(.materials,.bin-list) h2{display:flex;align-items:center;justify-content:space-between;margin:0 0 12px;font-size:21px}
+:is(.materials,.bin-list) div{display:grid;grid-template-columns:repeat(auto-fit,minmax(92px,1fr));gap:8px}
+:is(.materials,.bin-list) button{min-height:44px;min-width:44px;display:grid;place-items:center;border:2px solid #c3af8f;background:#fffaf0;color:inherit;font:700 14px system-ui;text-transform:capitalize;border-radius:15px;padding:5px;cursor:pointer}
+:is(.materials,.bin-list) h2 button{font-size:24px}
+:is(.materials,.bin-list) button:hover,:is(.materials,.bin-list) button[aria-pressed=true]{border-color:#362717;background:#ffd05a}
+:is(.materials,.bin-list) img{width:54px;height:54px}
+</style></head>
 <body>
 <canvas id="game"></canvas>
 <div id="title" aria-label="Excavate"><h1 aria-hidden="true"><span style="--i:0;--c:#ffc21a;--r:-14deg;--rr:-3deg">E</span><span style="--i:1;--c:#ff8a3d;--r:10deg;--rr:2deg">X</span><span style="--i:2;--c:#ff6f61;--r:-8deg;--rr:-2deg">C</span><span style="--i:3;--c:#7fd18f;--r:12deg;--rr:3deg">A</span><span style="--i:4;--c:#5fb8f0;--r:-10deg;--rr:-2deg">V</span><span style="--i:5;--c:#b69cf0;--r:9deg;--rr:2deg">A</span><span style="--i:6;--c:#ffc21a;--r:-12deg;--rr:-3deg">T</span><span style="--i:7;--c:#ff8a3d;--r:8deg;--rr:2deg">E</span></h1><div class="bar"><i></i></div><div class="pick">
@@ -212,7 +231,7 @@
   </g>
 </svg></span><b>Nature Preserve</b></span></button>
 </div></div>
-<div id="intro"><video id="introVid" src="media/intro.mp4" playsinline preload="auto"></video><button class="play" aria-label="Play"><svg viewBox="0 0 10 10"><path d="M2 1.2 Q2 .6 2.6 .9 L9 4.5 Q9.5 5 9 5.5 L2.6 9.1 Q2 9.4 2 8.8 Z" fill="#fff"/></svg></button></div>
+<div id="intro"><video id="introVid" data-src="media/intro.mp4" playsinline preload="auto"></video><button class="play" aria-label="Play"><svg viewBox="0 0 10 10"><path d="M2 1.2 Q2 .6 2.6 .9 L9 4.5 Q9.5 5 9 5.5 L2.6 9.1 Q2 9.4 2 8.8 Z" fill="#fff"/></svg></button></div>
 <div class="turnme early"><svg viewBox="0 0 320 300" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
   <path class="arrow" d="M238 70 A 105 105 0 0 0 112 44" fill="none" stroke="#2a2118" stroke-width="9" stroke-linecap="round"/>
   <path class="arrow" d="M120 26 L100 46 L126 58 Z" fill="#2a2118" stroke="#2a2118" stroke-width="5" stroke-linejoin="round"/>
@@ -256,7 +275,7 @@
     } catch (e) { var tick = setInterval(function () { set(prog + 0.02); if (prog > 0.7) clearInterval(tick); }, 200); }
   })();
   (function () {
-    try { var c = document.createElement('canvas'); if (!c.getContext('webgl2')) throw 0; }
+    try { var c = document.createElement('canvas'), g = c.getContext('webgl2'); if (!g) throw 0; var lx = g.getExtension('WEBGL_lose_context'); if (lx) lx.loseContext(); }   // free the probe's GL context at once (iPad Safari allows only a few)
     catch (e) { document.getElementById('nogl').style.display = 'flex'; document.getElementById('title').style.display = 'none'; document.getElementById('intro').style.display = 'none'; }
   })();
   // the title stays for at least 3.6 s (letters land, the stripe slides in) and until the sandbox is ready. Then the letters
@@ -376,7 +395,7 @@
       // the preserve is a different world, built when the page loads: open it fresh, skipping the studio intro and the
       // title this time (?grow=1: the new page opens on this grown picture and loads behind it)
       closeSnd();
-      growCard(nat, function () { location.href = 'index.html?preserve=1&skip=1&grow=1'; });
+      growCard(nat, function () { location.href = 'index.html?preserve=1&skip=1&grow=1' + (/[?&]look=old(&|$)/.test(location.search) ? '&look=old' : ''); });
     });
     nat.addEventListener('animationend', function (e) { if (e.animationName === 'tl-wob') nat.classList.remove('wob'); });
     // a tap on the title once the game is ready skips straight to the choice
@@ -486,7 +505,8 @@
       setTimeout(function () { finish(false); }, 15000);               // stalled partway: move on
     }
     // coming from the Nature Preserve card or the five-tap home button: no second studio intro (the card: no title either)
-    if (/[?&]skip=1(&|$)/.test(location.search)) { done = true; box.style.display = 'none'; window.startTitle(null); setTimeout(function () { box.remove(); }, 0); return; }
+    if (navigator.onLine === false || /[?&]skip=1(&|$)/.test(location.search)) { done = true; box.style.display = 'none'; window.startTitle(null); setTimeout(function () { box.remove(); }, 0); return; }
+    v.src = v.dataset.src;
     box.addEventListener('click', function (e) { e.preventDefault(); start(); });   // click, not pointerdown: a touch only counts as a real tap (sound allowed) once the finger lifts
   })();
   // safety net: if the game fails while starting, say so in plain words instead of leaving the title up forever
@@ -502,6 +522,15 @@
       var it = document.getElementById('intro'); if (it) it.style.display = 'none';
       var gr = document.getElementById('grow'); if (gr) gr.style.display = 'none';
     }
+    // a flaky connection (or a site update landing mid-load) can fail the game's script once: try again twice before giving up
+    var retries = 0;
+    window.addEventListener('error', function (e) {
+      var t = e.target;
+      if (t && t.tagName === 'SCRIPT' && /src\/main\.js/.test(t.src || '') && retries < 2) {
+        retries++; e.stopImmediatePropagation();
+        setTimeout(function () { var s2 = document.createElement('script'); s2.type = 'module'; s2.src = './src/main.js?retry=' + retries + '-' + Date.now(); document.body.appendChild(s2); }, 1500 * retries);
+      }
+    }, true);
     window.addEventListener('error', function (e) { fail(e.message || (e.target && e.target.src ? 'could not load ' + e.target.src : '')); }, true);
     window.addEventListener('unhandledrejection', function (e) { fail(e.reason && e.reason.message); });
     setTimeout(function () { fail('still loading after 30 seconds'); }, 30000);
