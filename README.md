@@ -1,6 +1,8 @@
 # Excavate
 
-[Play the main game](https://barknard.github.io/excavate/)  /  [Start at the depot](https://barknard.github.io/excavate/index.html?preserve=1&skip=1&grow=1&depot=1&haulers=1)
+[Watch the extended Windows gameplay trailer](https://barknard.github.io/excavate/)
+
+Development has moved to Unity for Windows. The browser edition is retired. The source and guides below describe the archived browser game.
 
 ## Build 19
 

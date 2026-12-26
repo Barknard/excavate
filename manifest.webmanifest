@@ -1,6 +1,7 @@
 {
   "name": "Excavate",
   "short_name": "Excavate",
+  "id": "./",
   "start_url": "./",
   "scope": "./",
   "display": "fullscreen",
