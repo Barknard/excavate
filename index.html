@@ -64,6 +64,9 @@
     figure { min-width: 0; grid-column: 1; grid-row: 1; scroll-margin-top: 1.5rem }
     video { display: block; aspect-ratio: 16/9; width: 100%; background: black }
     video::cue { color: white; background: #000e }
+    #contact { color:var(--gold); scroll-margin-top:22vh }
+    #contact:hover { color:var(--paper) }
+    #digging .contact-caption { font-size:.95rem; margin-top:.4rem }
     #digging details { margin-top:1.3rem }
     #digging summary { cursor:pointer; color:var(--gold); font-weight:650 }
     #film,#cycle,#ground { border-radius: 8px }
@@ -220,6 +223,8 @@
       <h2 id="dig-title">Five cuts.<br> <em>One hole.</em></h2>
       <p>The first pass cuts 40 cm into level ground. After the fifth pass, the floor settles 84 cm below the starting surface. Watch the bucket curl, the cab swing and the truck collect all 1,928 litres.</p>
       <p>Jump to 0:28 for the deepest cut at half speed. Follow the teeth below the rim, then watch the last 285 litres fall into the truck.</p>
+      <a id="contact" aria-haspopup="dialog" href="film/contact-d72853308c.mp4">Follow a scoop of gravel ↗</a>
+      <p class="contact-caption">20 seconds · Silent. A newer test build tracks the first 494 litres from the teeth to the truck, then jumps to the fifth cut.</p>
       <details>
         <summary>How we measured it</summary>
         <p>Recorded in a newer Windows test build with Moving soil enabled. This footage is newer than the downloadable playtest. We staged the machines on the Preserve map and replayed the same controls from different angles. Depth is the largest drop along a line through the cut. Volumes are rounded separately. Of the 47 litres of loose gravel that fell from the bank, the bucket caught 2 litres. The rest landed on the ground.</p>
@@ -285,6 +290,14 @@
   <span>Excavate · Steep Ridge Contracting</span>
   <a href="https://github.com/Barknard/excavate/releases/tag/aurora-e5889c30">Build notes &amp; checksum</a>
 </footer>
+<dialog id="study" aria-labelledby="study-title">
+  <div class="bar">
+    <strong id="study-title">Excavate · Packed gravel</strong>
+    <button type="button" autofocus>Close ✕</button>
+  </div>
+  <video controls muted playsinline preload="none" src="film/contact-d72853308c.mp4" aria-label="Silent gameplay showing the 313 digging, lifting and pouring gravel into a truck. Counters show the bucket, material in flight, truck and depth."></video>
+  <p hidden>Playback stopped. <a href="film/contact-d72853308c.mp4">Open the clip directly</a>.</p>
+</dialog>
 <dialog id="screen" aria-labelledby="clipTitle">
   <div class="bar">
     <strong id="clipTitle">Excavate · Fieldwork</strong>
@@ -384,6 +397,23 @@
   cycle.addEventListener('ended',()=>{if (repeating>=0) startCycle(repeating)});
   cycle.addEventListener('playing',()=>{message.textContent='';film.pause();clip.pause()});
   for(const v of [film,clip]) v.addEventListener('play',()=>cycle.pause());
+  const contact = document.querySelector('#contact');
+  const study = document.querySelector('#study');
+  const gravel = study.querySelector('video');
+  const studyFallback = study.querySelector('p');
+  contact.addEventListener('click', event => {
+    if (!study.showModal || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    for (const video of document.querySelectorAll('video')) if (video !== gravel) video.pause();
+    study.showModal();
+    if (gravel.ended) gravel.currentTime = 0;
+    gravel.play().catch(() => { if (study.open) studyFallback.hidden = false; });
+  });
+  study.querySelector('button').addEventListener('click', () => study.close());
+  study.addEventListener('close', () => gravel.pause());
+  gravel.addEventListener('playing', () => { studyFallback.hidden = true; });
+  gravel.addEventListener('error', () => { studyFallback.hidden = false; });
+
   const ground = document.querySelector('#ground');
   const digs = [...document.querySelectorAll('[data-dig]')];
   const digSlow = document.querySelector('#dig-slow');
