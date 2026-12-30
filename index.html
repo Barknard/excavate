@@ -2,510 +2,174 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <title>Excavate · Steep Ridge Contracting</title>
-  <meta name="description" content="Dig, haul and build your own road through Steep Ridge. Watch the gameplay trailer and download the Excavate playtest for Windows.">
-  <meta name="theme-color" content="#16161b">
+  <meta name="description" content="Dig, haul and build your own road through Steep Ridge. Watch the Excavate trailer or download the Windows playtest.">
+  <meta name="theme-color" content="#181519">
   <link rel="icon" type="image/png" href="icons/icon-192.png">
   <link rel="canonical" href="https://barknard.github.io/excavate/">
   <meta property="og:title" content="Excavate · Steep Ridge Contracting">
-  <meta property="og:description" content="Watch the gameplay trailer and download the Windows playtest of Excavate, an earthmoving sandbox.">
+  <meta property="og:description" content="Watch the trailer and download the Windows playtest of Excavate, an earthmoving sandbox.">
   <meta property="og:url" content="https://barknard.github.io/excavate/">
   <meta property="og:image" content="https://barknard.github.io/excavate/film/yard-3cfcb58c.jpg">
-  <meta property="og:image:alt" content="The gold Excavate logo above the equipment yard at dusk.">
+  <meta property="og:image:alt" content="The gold Excavate logo above the Steep Ridge equipment yard at dusk.">
   <style>
     * { box-sizing: border-box }
-    :root { color-scheme: dark; --gold: #ffca42; --ink: #151514; --paper: #fff6e1; --dim: #c9c4b7 }
-    body { margin: 0; color: var(--paper); background: var(--ink); font: 1rem/1.55 "Segoe UI", system-ui, sans-serif }
-    h1,h2,p,figure { margin: 0 }
-    a { color: inherit; text-underline-offset: .24em; text-decoration-color: #928975 }
-    button,summary { font: inherit; cursor: pointer; color: inherit }
-    a:hover,summary:hover { color: var(--gold) }
-    :focus-visible { outline: 3px solid white; outline-offset: 4px }
-    .frame { width: min(90%, 1260px); margin-inline: auto }
-    .hero { position: relative; isolation: isolate; overflow: hidden; text-align: center;
-      background: #16161b; padding: 33.4vw 0 max(2.65vw, 32px) }
-    h1 { position: absolute; inset: 0; z-index: -2 }
-    h1 img { display: block; position: absolute; width: 100%; height: auto; left: 50%; top: -6.8vw;
-      transform: translateX(-50%); mask-image: linear-gradient(#000 82%,transparent 100%) }
-    .hero::before { content: ""; position: absolute; inset: 0; z-index: -1;
-      background: linear-gradient(#09090de0, transparent 25%, transparent 63%, #100f14cb 90%, var(--ink)) }
-    header,nav,.brand,.actions,.btn,.links,.bar,footer { display: flex; align-items: center }
-    header { position: absolute; top: clamp(18px,2vw,38px); left: 0; right: 0; justify-content: space-between;
-      text-shadow: 0 2px 5px #000; font-size: .95rem; font-weight: 650 }
-    .brand,.kicker,.label { text-transform: uppercase; font-weight: 800; font-size: .8rem; letter-spacing: .13em }
-    .brand::before,.kicker::before { content: ""; display: inline-block; width: 30px; height: 16px; margin-right: 12px;
-      transform: skew(-24deg); background: repeating-linear-gradient(90deg,var(--gold) 0 7px,transparent 7px 11px); vertical-align: -.16em }
-    nav { gap: 2rem }
-    nav a,.btn,.brand { text-decoration: none }
-    .actions { justify-content: center; gap: 1.25rem; flex-wrap: wrap }
-    .action { display: grid; gap: .85rem }
-    .btn { gap: .7rem; min-height: 58px; padding: .8rem 1.45rem; justify-content: center;
-      background: #211e1af2; border: 2px solid #fce8be; border-radius: 40px; text-decoration: none;
-      font-size: 1.12rem; line-height: 1.2; font-weight: 800; box-shadow: 0 4px 0 #100d09,0 6px 20px #0007 }
-    .play { background: linear-gradient(#ffdc64,#ffb725); color: #211a0e; border-color: #241908; box-shadow: 0 4px 0 #160f06,0 6px 20px #0007 }
-    .play::before { content: ""; border: .42em solid transparent; border-right: 0; border-left: .67em solid currentColor }
-    .play span { border-left: 1px solid #64481680; font-size: .92rem; padding-left: .8rem; font-weight: 700 }
-    .btn:hover { filter: brightness(1.12); background-color: #332e25; color: white }
-    .play:hover { color: #211a0e }
-    .btn:active { transform: translateY(2px) }
-    .action small { font-size: .86rem; font-weight: 500; text-shadow: 0 1px 4px black }
-    .more { display: flex; flex-wrap: wrap; justify-content: center; gap: .65rem 1.8rem; margin-top: 1.1rem }
-    .long { display: inline-block; font-weight: 650; text-shadow: 0 1px 4px black }
-    .stripe { height: 7px; background: repeating-linear-gradient(-60deg,#f9b927 0 14px,#1f1e1a 14px 28px) }
-    .story { padding-block: clamp(34px,4.5vw,75px); display: grid; grid-template-columns: minmax(0,1.55fr) minmax(290px,1fr);
-      gap: 5%; align-items: start }
-    .copy { padding-top: 1vw; grid-column: 2 }
-    h2 { font: 400 clamp(2.6rem,4.2vw,4.5rem)/1 Impact,"Arial Black",sans-serif; text-transform: uppercase; letter-spacing: .01em }
-    h2 em { white-space: nowrap; font-style: normal; color: var(--gold) }
-    .label { font-family: inherit; line-height: 1.45 }
-    .kicker,.label { color: var(--gold); margin-bottom: 1rem }
-    .copy p:not(.kicker) { color: var(--dim); font-size: clamp(1rem,1.28vw,1.16rem); margin-top: 1.2rem; max-width: 42ch }
-    .copy a { display: inline-block; margin-top: 1.1rem; font-weight: 700 }
-    figure { min-width: 0; grid-column: 1; grid-row: 1; scroll-margin-top: 1.5rem }
-    video { display: block; aspect-ratio: 16/9; width: 100%; background: black }
-    video::cue { color: white; background: #000e }
-    #contact { color:var(--gold); scroll-margin-top:22vh }
-    #contact:hover { color:var(--paper) }
-    #digging .contact-caption { font-size:.95rem; margin-top:.4rem }
-    #digging details { margin-top:1.3rem }
-    #digging summary { cursor:pointer; color:var(--gold); font-weight:650 }
-    #next,#film,#cycle,#ground { border-radius: 8px }
-    .story + .story { border-top: 1px solid #49463f; scroll-margin-top: 0 }
-    .story .experiments { grid-template-columns: repeat(2,minmax(0,1fr)); margin-top: .6rem }
-    .story .experiments button { display:flex;gap:.65rem;align-items:center }
-    .experiments [aria-current=true],.experiments [aria-pressed=true] { color: var(--gold); background: #352c19; box-shadow: inset 3px 0 var(--gold) }
-    .rates button { font-weight:700; border:1px solid #b9ab90; border-radius:30px; padding:.6rem 1rem; background:none }
-    .rates button[aria-pressed=true] { background: var(--gold); border-color:var(--gold); color:var(--ink) }
-    .rates button:hover { border-color:var(--gold) }
-    .bar,.links,footer { justify-content: space-between; gap: .6rem; flex-wrap: wrap }
-    figcaption { padding: .9rem 0; border-bottom: 1px solid #49463f }
-    figcaption strong { font-size: 1.1rem }
-    .links,figcaption span,footer { color: var(--dim); font-size: .9rem }
-    .links { padding: .7rem 0; gap: 1rem; justify-content: flex-start }
-    details { border-bottom: 1px solid #49463f }
-    summary { padding: .8rem 0; font-weight: 700 }
-    summary::marker { color: var(--gold) }
-    .scenes { display: grid; grid-template-columns: 1fr 1fr; padding-bottom: .75rem }
-    .scenes button { background: none; border: none; text-align: left; padding: .72rem .55rem;
-      line-height: 1.3; font-size: .95rem; display: flex; align-items: baseline; gap: .85rem }
-    time { color: var(--gold); font: .85rem Consolas,monospace }
-    .scenes button:hover { background: #2c2a26 }
-    .scenes [aria-current=true] { color: var(--gold); background: #352c19; box-shadow: inset 3px 0 var(--gold) }
-    #install { padding: 2rem 0; border-block: 1px solid #49463f; display: grid; gap: 1.5rem; grid-template-columns: 1fr 1fr }
-    #install p { max-width: 58ch; color: var(--dim) }
-    #install strong { color: var(--paper) }
-    #install a { display: inline-block; margin-top: .7rem }
-    footer { padding-block: 1.6rem }
-    dialog { padding: 0; border: 1px solid #696353; border-radius: 10px; background: var(--ink);
-      width: min(96vw,1500px,max(300px,calc((100dvh - 108px)*16/9))); max-width: 96vw; color: var(--paper) }
-    dialog::backdrop { background: #070709eb }
-    dialog .bar { padding: .45rem .85rem }
-    dialog button { background: transparent; border: none; padding: .45rem; font-weight: 700 }
-    dialog button:hover { color: var(--gold) }
-    dialog p { padding: .75rem }
-    @media(max-width:900px) {
-      .story { grid-template-columns: 1fr; gap: 1.7rem }
-      .copy,figure { grid-column: 1; grid-row: auto }
-      .copy p:not(.kicker) { max-width: none }
-      .copy h2 br { display: none }
-      .hero { padding-top: calc(36vw + 30px) }
-      h1 img { top: -2vw; width: 106% }
-      nav { gap: 1rem }
-      .brand { font-size: .72rem; letter-spacing: .08em }
+    :root { color-scheme: dark; --gold: #ffca38; --paper: #fff9ec }
+    body { margin: 0; background: #181519; color: var(--paper); font: 1rem/1.35 "Segoe UI", system-ui, sans-serif }
+    a,button { color: inherit; font: inherit; cursor: pointer; text-underline-offset: .22em }
+    :focus-visible { outline: 3px solid white; outline-offset: 5px }
+    main {
+      --art: min(135vw, max(100vw, 178vh), 243vh);
+      --art: min(135vw, max(100vw, 178dvh), 243dvh);
+      position: relative; isolation: isolate; overflow: hidden; display: grid;
+      grid-template-rows: auto 1fr auto; min-height: 100vh; min-height: 100dvh;
+      padding: max(2.7vh, env(safe-area-inset-top)) max(5vw, env(safe-area-inset-right))
+               max(7.5vh, env(safe-area-inset-bottom)) max(5vw, env(safe-area-inset-left));
     }
-    @media(max-width:660px) {
-      header { justify-content: center; top: 16px }
-      header nav { display: none }
-      .hero { padding: calc(48vw + 36px) 0 26px }
-      h1 img { width: 132%; top: 10px }
-      .hero::before { background: linear-gradient(#16161b 10px,transparent 18vw,transparent 47vw,#16161b 75vw) }
-      .actions { flex-direction: column; gap: 1rem }
-      .action { width: min(88%,310px); gap: .55rem }
-      .btn { min-height: 51px; font-size: 1.05rem }
-      .action small { font-size: .83rem }
-      .story { padding-block: 28px }
-      .label,.kicker { margin-bottom: .7rem }
-      .copy h2 { font-size: clamp(1.75rem,8.8vw,3rem) }
-      .copy p:not(.kicker),.copy a { margin-top: .8rem }
-      .scenes,#install { grid-template-columns: 1fr }
-      figcaption.bar { gap: .2rem }
-      dialog .bar { font-size: .9rem }
+    main::before,main::after { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none }
+    main::before {
+      background: url("film/yard-3cfcb58c.jpg") center/cover;
+      filter: blur(35px) brightness(.41); transform: scale(1.15); z-index: -3
     }
+    main::after { background: linear-gradient(#0d0b13aa, transparent 23%, transparent 62%, #0d090fbf 92%, #0d090fdb) }
+    header,.brand,#archive,.actions,.button,.bar,button { display: flex; align-items: center }
+    header,.bar { justify-content: space-between; gap: .7rem }
+    header { text-shadow: 0 2px 5px #100d13 }
+    .brand { gap: .8rem; text-transform: uppercase; font-weight: 800; font-size: clamp(.75rem, 1vw, 1rem); letter-spacing: .13em }
+    .brand::before {
+      content: ""; flex: none; width: 2.2em; height: 1.16em; transform: skew(-24deg);
+      background: repeating-linear-gradient(90deg,var(--gold) 0 .55em, transparent .55em .82em)
+    }
+    #archive { gap: .55em; min-height: 44px; text-decoration: none; font-weight: 650; white-space: nowrap }
+    #archive:hover,button:hover { color: var(--gold) }
+    h1 { margin: 0; position: relative; min-height: calc(var(--art) * .218); z-index: -2 }
+    h1 img {
+      display: block; width: var(--art); height: auto; position: absolute; left: 50%; top: 50%;
+      transform: translate(-50%,-48%); mask-image: linear-gradient(transparent,black 16%,black 83%,transparent)
+    }
+    .actions { justify-content: center; align-items: start; gap: clamp(1rem,2.1vw,2.2rem); text-align: center }
+    .action { display: grid; gap: clamp(.62rem,1.45vh,1rem); width: min(21rem,43vw) }
+    .button {
+      justify-content: center; gap: .65em; padding: .8em 1em; min-height: 3.3em;
+      font-weight: 750; font-size: clamp(1rem,1.39vw,1.32rem); line-height: 1.2; text-decoration: none;
+      border-radius: 5em; border: 2px solid #fff5dc; background: #171315dc;
+      box-shadow: 0 4px 0 #100e11, 0 8px 25px #0007; transition: transform .16s ease
+    }
+    .button svg,#archive svg { width: 1.2em; height: 1.2em; flex: none }
+    #watch { color: #231b0d; border-color: #ffcf57; background: linear-gradient(#ffdc65,#ffb71e); box-shadow: 0 4px 0 #7b4009, 0 8px 25px #0007 }
+    .button:hover { transform: translateY(-2px); filter: brightness(1.12) }
+    .button:active { transform: translateY(1px) }
+    small { font-size: clamp(.8rem,1vw,.96rem); text-shadow: 0 1px 4px #000, 0 2px 9px #000; font-weight: 500 }
+    dialog {
+      color: var(--paper); background: #100f12; border: 1px solid #645b4d; padding: 0;
+      width: min(96vw, calc((100vh - 5rem) * 16 / 9)); width: min(96vw, calc((100dvh - 5rem) * 16 / 9));
+      min-width: min(92vw,15rem); max-width: 96vw; border-radius: .65rem
+    }
+    dialog::backdrop { background: #08070aeb }
+    .bar { min-height: 3rem; padding-inline: 1rem .4rem }
+    button { padding: .4rem .6rem; background: transparent; border: none; font-weight: 650; gap: .5rem; min-height: 44px }
+    video { display: block; width: 100%; aspect-ratio: 16 / 9; background: #000 }
+    video::cue { background: #000d; color: white }
+    #problem { margin: .8rem }
+    @media(max-width: 640px) and (orientation: portrait), (max-width: 400px) {
+      header { flex-wrap: wrap; justify-content: space-between; gap: .5em }
+      .brand { font-size: .685rem; gap: .55em; letter-spacing: .08em }
+      #archive { font-size: .83rem }
+      .actions { flex-direction: column; align-items: center; gap: 1.25rem }
+      .action { width: min(19rem,100%) }
+      .button { padding: .85em .6em }
+    }
+    @media(max-height: 520px) and (orientation: landscape) {
+      main { padding-top: max(.2rem,env(safe-area-inset-top)); padding-bottom: max(4vh,env(safe-area-inset-bottom)) }
+      .brand { font-size: .72rem }
+      #archive { font-size: .875rem }
+      .action { gap: .45rem }
+      .button { font-size: .95rem; padding: .5em; min-height: 44px }
+      small { font-size: .76rem }
+    }
+    @media(max-width: 540px) and (orientation: landscape) {
+      .button { font-size: .85rem; gap: .45em; padding-inline: .35em }
+    }
+    @media(min-aspect-ratio: 243/100) {
+      h1 img { mask-image: linear-gradient(90deg, transparent, black 14%, black 86%, transparent) }
+    }
+    @media (prefers-reduced-motion: reduce) { .button { transition: none } }
   </style>
 </head>
 <body>
-<main>
-  <section class="hero" aria-labelledby="title">
-    <header class="frame">
-      <div class="brand">Steep Ridge Contracting</div>
-      <nav aria-label="On this page">
-        <a href="#next">Chapters</a>
-        <a href="#bucket">Bucket demo</a>
-        <a href="#install">Installation</a>
-      </nav>
-    </header>
-    <h1 id="title"><img fetchpriority="high" src="film/yard-3cfcb58c.jpg" width="1920" height="1080" alt="Excavate — Earthmoving Sandbox"></h1>
-    <div class="actions">
-      <div class="action">
-        <a class="btn play" id="watch" aria-haspopup="dialog" href="film/next-cut-bf51a4560a.mp4" aria-describedby="warning">Play trailer <span>0:54</span></a>
-        <small id="warning">The Next Cut · Bright flashes</small>
-      </div>
-      <div class="action">
-        <a class="btn" id="download" href="https://github.com/Barknard/excavate/releases/download/aurora-e5889c30/Excavate-Aurora-e5889c30.zip" aria-describedby="size">
-          <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M3 15v5h18v-5"/></svg>
-          Download for Windows
-        </a>
-        <small id="size">64-bit playtest · ZIP · 180 MB</small>
-      </div>
+<main aria-labelledby="title">
+  <header>
+    <div class="brand">Steep Ridge Contracting</div>
+    <a id="archive" href="archive.html">Archive
+      <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12h17m-7-7 7 7-7 7"/></svg>
+    </a>
+  </header>
+  <h1 id="title"><img src="film/yard-3cfcb58c.jpg" width="1920" height="1080" fetchpriority="high" alt="Excavate — Earthmoving Sandbox"></h1>
+  <div class="actions">
+    <div class="action">
+      <a id="watch" class="button" href="film/steam-9c3e30c876.mp4" aria-haspopup="dialog" aria-describedby="warning">
+        <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M5 3.8a1.3 1.3 0 0 1 2-1.1l14 8.2a1.3 1.3 0 0 1 0 2.2L7 21.3a1.3 1.3 0 0 1-2-1.1Z"/></svg>
+        Play trailer
+      </a>
+      <small id="warning">1:26 · Bright flashes</small>
     </div>
-    <div class="more frame">
-      <a class="long" id="fieldwork" href="#film">Fieldwork · Extended cut · 4:52</a>
-      <a class="long" href="#digging">Watch the deeper dig · 0:55</a>
-      <a class="long" id="extended" href="#film">Full loading cycles · Fieldwork at 0:53</a>
+    <div class="action">
+      <a id="download" class="button" href="https://github.com/Barknard/excavate/releases/download/aurora-e5889c30/Excavate-Aurora-e5889c30.zip" aria-describedby="size">
+        <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M3 15v5h18v-5"/></svg>
+        Download for Windows
+      </a>
+      <small id="size">Aurora playtest · Earlier than the trailer build</small>
     </div>
-  </section>
-  <div class="stripe"></div>
-  <section class="story frame" aria-labelledby="next-title">
-    <div class="copy">
-      <p class="kicker">Gameplay trailer · 00:54</p>
-      <h2 id="next-title">The Next <em>Cut</em></h2>
-      <p>Plan the job, then watch clay break under the teeth of a 313 excavator fitted with the reach arm. On a separate gravel job, ride along for the fifth scoop, the haul and the dump.</p>
-      <p>The planning views are stills captured in the running game. This preview shows updated clay detail. We edited the footage for time and mixed the game sounds for the trailer.</p>
-      <p>The Aurora playtest is an earlier build. Some features shown here aren’t in the download.</p>
-      <a href="#film">Watch Fieldwork, the extended cut · 4:52 ↓</a>
-    </div>
-    <figure>
-      <video id="next" controls playsinline preload="metadata" poster="film/next-cut-91e2c23209.jpg" src="film/next-cut-bf51a4560a.mp4" aria-label="The Next Cut, narrated gameplay trailer" aria-describedby="warning">
-        <track kind="captions" srclang="en" label="English" src="film/next-cut-697c11b0aa.vtt">
-        <a href="film/next-cut-bf51a4560a.mp4">Open The Next Cut</a>
-      </video>
-      <figcaption class="bar">
-        <strong>The Next Cut</strong>
-        <span>0:54 · Narrated · 1080p · Bright flashes</span>
-      </figcaption>
-      <p id="next-notice" role="status"></p>
-      <div class="scenes" role="group" aria-label="Jump to a scene in The Next Cut">
-        <button type="button" data-next="0"><time>00:00</time>The Next Cut</button>
-        <button type="button" data-next="2"><time>00:02</time>Plan the job</button>
-        <button type="button" data-next="7"><time>00:07</time>Clay under the teeth</button>
-        <button type="button" data-next="22"><time>00:22</time>Fifth scoop in gravel</button>
-        <button type="button" data-next="31"><time>00:31</time>Haul and tip</button>
-        <button type="button" data-next="40"><time>00:40</time>Spread and grade</button>
-        <button type="button" data-next="48"><time>00:48</time>After dark</button>
-      </div>
-      <div class="links">
-        <a href="film/clay-7fe55b8ceb.html">Compare all three clay cuts ↗</a>
-        <a href="film/next-cut-bf51a4560a.mp4" download="Excavate-The-Next-Cut.mp4">Download The Next Cut</a>
-        <a href="film/next-cut-697c11b0aa.vtt" download="Excavate-The-Next-Cut.en.vtt">English captions</a>
-      </div>
-    </figure>
-  </section>
-  <section class="story frame" aria-labelledby="valley">
-    <div class="copy">
-      <p class="kicker">Steep Ridge</p>
-      <h2 id="valley">No road in.<br> <em>Build one.</em></h2>
-      <p>Mark out a quarry, send the manager to survey it and put the crew to work. Watch the bucket fill with sand, gravel, clay and mud. Then sling a loaded truck beneath the helicopter.</p>
-      <p><a href="#digging">Dig into bare ground ↓</a></p>
-      <p><a href="#bucket">Watch all four loading cycles ↓</a></p>
-      <a href="#install">Get started with the playtest ↓</a>
-    </div>
-    <figure>
-      <video id="film" controls playsinline preload="metadata" aria-label="Excavate gameplay trailer with narration" poster="film/fieldwork-3bccae27fb.jpg" src="film/fieldwork-76296781ba.mp4">
-        <track kind="captions" srclang="en" label="English" src="film/fieldwork-2dd774b935.vtt">
-        <a href="film/fieldwork-76296781ba.mp4">Open video</a>
-      </video>
-      <figcaption class="bar">
-        <strong>Fieldwork · Extended gameplay</strong>
-        <span>4:52 · Narrated · 720p · Bright flashes</span>
-      </figcaption>
-      <p id="notice" role="status"></p>
-      <details>
-        <summary>Jump to a scene</summary>
-        <div class="scenes">
-          <button data-start="0" aria-current="true"><time>00:00</time>Steep Ridge</button>
-          <button data-start="16"><time>00:16</time>Quarry planner</button>
-          <button data-start="28"><time>00:28</time>Dig &amp; haul</button>
-          <button data-start="48"><time>00:48</time>Excavator</button>
-          <button data-start="53"><time>00:53</time>Full loading cycles</button>
-          <button data-start="55"><time>00:55</time>Sand</button>
-          <button data-start="71"><time>01:11</time>Gravel</button>
-          <button data-start="87"><time>01:27</time>Clay</button>
-          <button data-start="103"><time>01:43</time>Mud</button>
-          <button data-start="119"><time>01:59</time>Four truck beds</button>
-          <button data-start="123"><time>02:03</time>Ground settling</button>
-          <button data-start="129"><time>02:09</time>Truck loading</button>
-          <button data-start="138"><time>02:18</time>Haul &amp; tip</button>
-          <button data-start="150"><time>02:30</time>Road crew</button>
-          <button data-start="166"><time>02:46</time>Rock tools</button>
-          <button data-start="178"><time>02:58</time>Weather</button>
-          <button data-start="188"><time>03:08</time>Heavy transport</button>
-          <button data-start="200.5"><time>03:20</time>Heavy lift</button>
-          <button data-start="222.5"><time>03:42</time>Timber</button>
-          <button data-start="230"><time>03:50</time>Concrete</button>
-          <button data-start="236"><time>03:56</time>Pond &amp; moat</button>
-          <button data-start="248"><time>04:08</time>Fire response</button>
-          <button data-start="272"><time>04:32</time>Blue Ridge</button>
-          <button data-start="288"><time>04:48</time>Excavate</button>
-        </div>
-      </details>
-      <div class="links">
-        <a href="film/fieldwork-76296781ba.mp4" download="Excavate-Fieldwork.mp4">Download Fieldwork</a>
-        <a href="film/fieldwork-2dd774b935.vtt" download="Excavate.en.vtt">English captions</a>
-      </div>
-    </figure>
-  </section>
-  <section class="story frame" id="digging" aria-labelledby="dig-title">
-    <div class="copy">
-      <p class="kicker">Moving soil · 00:55</p>
-      <h2 id="dig-title">Five cuts.<br> <em>One hole.</em></h2>
-      <p>The first pass cuts 40 cm into level ground. After the fifth pass, the floor settles 84 cm below the starting surface. Watch the bucket curl, the cab swing and the truck collect all 1,928 litres.</p>
-      <p>Jump to 0:28 for the deepest cut at half speed. Follow the teeth below the rim, then watch the last 285 litres fall into the truck.</p>
-      <a id="contact" aria-haspopup="dialog" href="film/contact-d72853308c.mp4">Follow a scoop of gravel ↗</a>
-      <p class="contact-caption">20 seconds · Silent. A newer test build tracks the first 494 litres from the teeth to the truck, then jumps to the fifth cut.</p>
-      <details>
-        <summary>How we measured it</summary>
-        <p>Recorded in a newer Windows test build with Moving soil enabled. This footage is newer than the downloadable playtest. We staged the machines on the Preserve map and replayed the same controls from different angles. Depth is the largest drop along a line through the cut. Volumes are rounded separately. Of the 47 litres of loose gravel that fell from the bank, the bucket caught 2 litres. The rest landed on the ground.</p>
-        <p>Speed changes are marked. Sound effects from the game were mixed separately to match the recorded cuts. The four-material test in Fieldwork starts with loose piles. That recording uses the earlier soil settings.</p>
-      </details>
-    </div>
-    <figure>
-      <video id="ground" controls playsinline preload="none" poster="film/dig-6470cf00f3.jpg" src="film/dig-e6ab929e12.mp4" aria-label="Five excavator cuts into bare ground, truck loading and unloading, with live measurements and machine sounds"><a href="film/dig-e6ab929e12.mp4">Open the digging demo</a></video>
-      <figcaption class="bar"><strong>From cut to pile</strong><span>0:55 · Machine sounds · 1080p</span></figcaption>
-      <div class="scenes experiments" aria-label="Watch a digging stage">
-        <button type="button" data-dig="0"><time>00:00</time>First cut</button>
-        <button type="button" data-dig="14"><time>00:14</time>Dig deeper</button>
-        <button type="button" data-dig="27.5"><time>00:28</time>Deepest cut</button>
-        <button type="button" data-dig="39.5"><time>00:40</time>Haul and tip</button>
-      </div>
-      <div class="links rates">
-        <button type="button" id="dig-slow" aria-pressed="false">½ speed</button>
-        <a href="film/dig-e6ab929e12.mp4" download="Excavate-Five-Cuts.mp4">Download demo</a>
-      </div>
-      <p id="dig-notice" role="status"></p>
-    </figure>
-  </section>
-  <section class="story frame" id="bucket" aria-labelledby="bucket-title">
-    <div class="copy">
-      <p class="kicker">Material test · 01:04</p>
-      <h2 id="bucket-title">One bucket.<br> <em>Four materials.</em></h2>
-      <p>Follow a 530 L bucket from first contact to the last drop. Each run starts with a 5.4 m³ pile and uses the same controls. The counters show litres in the bucket, in flight and in the truck, rounded independently.</p>
-      <p>Try mud first, then sand. Watch when each scoop starts filling.</p>
-    </div>
-    <figure>
-      <video id="cycle" controls playsinline preload="none" poster="film/bucket-039970425f.jpg" src="film/bucket-a11e41a009.mp4" aria-label="Four full excavator loading cycles with material volume counters and machine sounds"><a href="film/bucket-a11e41a009.mp4">Open the bucket demo</a></video>
-      <figcaption class="bar"><strong>From pile to truck</strong><span>1:04 · Machine sounds · 1080p</span></figcaption>
-      <div class="scenes experiments" aria-label="Start a loading cycle">
-        <button type="button" data-cycle="0"><time>00:00</time>Sand</button>
-        <button type="button" data-cycle="16"><time>00:16</time>Gravel</button>
-        <button type="button" data-cycle="32"><time>00:32</time>Clay</button>
-        <button type="button" data-cycle="48"><time>00:48</time>Mud</button>
-      </div>
-      <div class="links rates">
-        <button type="button" id="slow" aria-pressed="false">½ speed</button>
-        <button type="button" id="again" aria-pressed="false">Repeat cycle</button>
-        <a href="film/bucket-a11e41a009.mp4" download="Excavate-Bucket.mp4">Download demo</a>
-      </div>
-      <p id="cycle-notice" role="status"></p>
-    </figure>
-  </section>
-  <section class="frame" id="install" aria-label="Windows playtest">
-    <div>
-      <h2 class="label">Install the Windows playtest</h2>
-      <p>The trailer previews a newer build than this Windows playtest. Download the ZIP, extract the entire folder and open <strong>Excavate.exe</strong>. Keep the game files together.</p>
-      <a href="https://github.com/Barknard/excavate/releases/download/aurora-e5889c30/Excavate-Aurora-e5889c30.zip">Download for Windows x64</a>
-    </div>
-    <div>
-      <h2 class="label">Gameplay videos</h2>
-      <p>Watch the 45-second teaser or revisit the original extended trailer.</p>
-      <div class="links"><a href="film/gameplay-45s-796d6600.mp4" download="Excavate-Teaser.mp4">Download teaser</a>
-        <a href="film/gameplay-45s-796d6600.vtt" download="Excavate-Teaser.en.vtt">English captions</a>
-        <a href="film/excavate.mp4?v=b4c1fdfa0494">Original trailer · 2:30</a></div>
-    </div>
-  </section>
-</main>
-<footer class="frame">
-  <span>Excavate · Steep Ridge Contracting</span>
-  <a href="https://github.com/Barknard/excavate/releases/tag/aurora-e5889c30">Build notes &amp; checksum</a>
-</footer>
-<dialog id="study" aria-labelledby="study-title">
-  <div class="bar">
-    <strong id="study-title">Excavate · Packed gravel</strong>
-    <button type="button" autofocus>Close ✕</button>
   </div>
-  <video controls muted playsinline preload="none" src="film/contact-d72853308c.mp4" aria-label="Silent gameplay showing the 313 digging, lifting and pouring gravel into a truck. Counters show the bucket, material in flight, truck and depth."></video>
-  <p hidden>Playback stopped. <a href="film/contact-d72853308c.mp4">Open the clip directly</a>.</p>
-</dialog>
+</main>
 <dialog id="screen" aria-labelledby="clipTitle">
   <div class="bar">
-    <strong id="clipTitle">Excavate · The Next Cut</strong>
-    <button type="button" autofocus>Close ✕</button>
+    <strong id="clipTitle">Excavate · Gameplay trailer</strong>
+    <button type="button" autofocus>Close <span aria-hidden="true">✕</span></button>
   </div>
-  <video id="clip" controls playsinline preload="none" poster="film/next-cut-91e2c23209.jpg" src="film/next-cut-bf51a4560a.mp4" aria-label="The Next Cut, 54-second Excavate gameplay trailer with narration">
-    <track kind="captions" srclang="en" label="English" src="film/next-cut-697c11b0aa.vtt">
+  <video id="clip" controls playsinline preload="none" poster="film/steam-252946776e.jpg" src="film/steam-9c3e30c876.mp4" aria-label="Excavate gameplay trailer">
+    <track kind="captions" srclang="en" label="English" src="film/steam-6e57496510.vtt">
   </video>
-  <p id="problem" hidden>Playback stopped. <a href="film/next-cut-bf51a4560a.mp4">Open the trailer directly</a>.</p>
+  <p id="problem" role="status" hidden>Playback stopped. <a href="film/steam-9c3e30c876.mp4">Open the trailer directly</a>.</p>
 </dialog>
 <script>
-  const film = document.querySelector('#film');
-  const clip = document.querySelector('#clip');
-  const screenDialog = document.querySelector('#screen');
-  const problem = document.querySelector('#problem');
+  const archiveAnchors = ['#next', '#film', '#extended', '#bucket', '#digging', '#contact', '#clay', '#updates', '#teaser', '#newsreel', '#install'];
+  function followLink() {
+    if (archiveAnchors.includes(location.hash)) location.replace('archive.html' + location.hash);
+    if (location.hash === '#road' && player.showModal) {
+      if (!player.open) player.showModal();
+      clip.pause();
+      clip.preload = 'auto';
+      clip.currentTime = 43.2;
+    }
+  }
   const watch = document.querySelector('#watch');
-  const notice = document.querySelector('#notice');
-  const nextFilm = document.querySelector('#next');
-  const nextNotice = document.querySelector('#next-notice');
-  const nextScenes = [...document.querySelectorAll('[data-next]')];
-  function markNext() {
-    const current = nextScenes.filter(b => Number(b.dataset.next) <= nextFilm.currentTime + .001).pop();
-    for (const button of nextScenes) button.setAttribute('aria-current', String(button === current));
-  }
-  function nextFallback() {
-    nextNotice.textContent = 'Playback stopped. Try the trailer download below.';
-  }
-  for (const button of nextScenes) button.addEventListener('click', () => {
-    nextFilm.currentTime = Number(button.dataset.next);
-    nextFilm.play().catch(error => { if (error.name !== 'AbortError') nextFallback(); });
-    const bounds = nextFilm.getBoundingClientRect();
-    if (bounds.top < 0 || bounds.bottom > innerHeight) nextFilm.scrollIntoView({block:'center'});
-  });
-  nextFilm.addEventListener('error', nextFallback);
-  if (nextFilm.error) nextFallback();
-  nextFilm.addEventListener('playing', () => { nextNotice.textContent = ''; });
-  for (const event of ['playing', 'seeked', 'timeupdate']) nextFilm.addEventListener(event, markNext);
-  for (const other of document.querySelectorAll('video:not(#next)')) {
-    nextFilm.addEventListener('play', () => other.pause());
-    other.addEventListener('play', () => nextFilm.pause());
-  }
-  const scenes = [...document.querySelectorAll('[data-start]')];
-
+  const player = document.querySelector('#screen');
+  const clip = document.querySelector('#clip');
+  const problem = document.querySelector('#problem');
   watch.addEventListener('click', event => {
-    if (!screenDialog.showModal || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    if (!player.showModal || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
-    film.pause();
-    nextFilm.pause();
-    screenDialog.showModal();
+    player.showModal();
     if (clip.ended) clip.currentTime = 0;
-    clip.play().catch(() => { if (screenDialog.open) problem.hidden = false; });
+    clip.play().catch(error => {
+      if (player.open && error.name !== 'AbortError') problem.hidden = false;
+    });
   });
-  screenDialog.querySelector('button').addEventListener('click', () => screenDialog.close());
-  screenDialog.addEventListener('close', () => clip.pause());
+  player.querySelector('button').addEventListener('click', () => player.close());
+  player.addEventListener('close', () => {
+    clip.pause();
+    if (location.hash === '#road') {
+      clip.currentTime = 0;
+      history.replaceState(null, '', location.pathname + location.search);
+    }
+    watch.focus({preventScroll: true});
+  });
   clip.addEventListener('error', () => problem.hidden = false);
   clip.addEventListener('playing', () => problem.hidden = true);
-
-  const fallback = () => notice.textContent = 'Playback stopped. Try the trailer download below.';
-  document.querySelector('#extended').addEventListener('click', event => {
-    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-    document.querySelector('details').open = true;
-    film.currentTime = 53;
-    film.play().catch(fallback);
-  });
-  film.addEventListener('error', fallback);
-  if (film.error) fallback();
-  film.addEventListener('playing', () => notice.textContent = '');
-  function mark() {
-    const active = scenes.filter(b => Number(b.dataset.start) <= film.currentTime + .001).pop();
-    for (const scene of scenes) scene.setAttribute('aria-current', String(scene === active));
-  }
-  for (const scene of scenes) scene.addEventListener('click', () => {
-    film.currentTime = Number(scene.dataset.start);
-    mark();
-    film.play().catch(fallback);
-    const bounds = film.getBoundingClientRect();
-    if (bounds.top < 0 || bounds.bottom > innerHeight) film.scrollIntoView({block:'center'});
-  });
-  for (const event of ['seeked','timeupdate','loadedmetadata']) film.addEventListener(event, mark);
-  const cycle = document.querySelector('#cycle');
-  const choices = [...document.querySelectorAll('[data-cycle]')];
-  const slow = document.querySelector('#slow');
-  const again = document.querySelector('#again');
-  const message = document.querySelector('#cycle-notice');
-  const currentCycle = () => Math.min(3, Math.floor(cycle.currentTime / 16));
-  function labelCycle() {
-    choices.forEach((b,i)=>b.setAttribute('aria-pressed',String(i===currentCycle())));
-  }
-  let repeating = -1;
-  function setRepeat(which) {
-    repeating = which;
-    again.setAttribute('aria-pressed',String(which>=0));
-  }
-  function startCycle(which) {
-    film.pause();
-    clip.pause();
-    if (repeating>=0) setRepeat(which);
-    cycle.currentTime = which * 16;
-    cycle.play().catch(e=>{ if(e.name!=='AbortError') message.textContent='Try opening the demo from the download link.' });
-    const rect = cycle.getBoundingClientRect();
-    if (rect.top < 0 || rect.bottom > innerHeight) cycle.scrollIntoView({block:'center'});
-  }
-  choices.forEach((b,i)=>b.addEventListener('click',()=>startCycle(i)));
-  slow.addEventListener('click',()=>{
-    cycle.defaultPlaybackRate = cycle.playbackRate===.5 ? 1 : .5;
-    cycle.playbackRate = cycle.defaultPlaybackRate;
-  });
-  cycle.addEventListener('ratechange',()=>slow.setAttribute('aria-pressed',String(cycle.playbackRate===.5)));
-  again.addEventListener('click',()=>{
-    if (repeating>=0) setRepeat(-1);
-    else {setRepeat(currentCycle());startCycle(repeating);}
-  });
-  function loopAt(t) {
-    if (repeating>=0 && !cycle.paused && !cycle.seeking && t>=(repeating+1)*16-.0334) cycle.currentTime=repeating*16;
-  }
-  if (cycle.requestVideoFrameCallback) {
-    const frame = (_,data)=>{loopAt(data.mediaTime);cycle.requestVideoFrameCallback(frame)};
-    cycle.requestVideoFrameCallback(frame);
-  }
-  cycle.addEventListener('timeupdate',()=>{loopAt(cycle.currentTime);labelCycle();});
-  cycle.addEventListener('seeked',()=>{if(repeating>=0 && currentCycle()!==repeating) setRepeat(currentCycle());labelCycle()});
-  cycle.addEventListener('ended',()=>{if (repeating>=0) startCycle(repeating)});
-  cycle.addEventListener('playing',()=>{message.textContent='';film.pause();clip.pause()});
-  for(const v of [film,clip]) v.addEventListener('play',()=>cycle.pause());
-  const contact = document.querySelector('#contact');
-  const study = document.querySelector('#study');
-  const gravel = study.querySelector('video');
-  const studyFallback = study.querySelector('p');
-  contact.addEventListener('click', event => {
-    if (!study.showModal || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-    event.preventDefault();
-    for (const video of document.querySelectorAll('video')) if (video !== gravel) video.pause();
-    study.showModal();
-    if (gravel.ended) gravel.currentTime = 0;
-    gravel.play().catch(() => { if (study.open) studyFallback.hidden = false; });
-  });
-  study.querySelector('button').addEventListener('click', () => study.close());
-  study.addEventListener('close', () => gravel.pause());
-  gravel.addEventListener('playing', () => { studyFallback.hidden = true; });
-  gravel.addEventListener('error', () => { studyFallback.hidden = false; });
-
-  const ground = document.querySelector('#ground');
-  const digs = [...document.querySelectorAll('[data-dig]')];
-  const digSlow = document.querySelector('#dig-slow');
-  const digMessage = document.querySelector('#dig-notice');
-  for (const movie of [film,clip,cycle]) {
-    movie.addEventListener('play',()=>ground.pause());
-    ground.addEventListener('play',()=>movie.pause());
-  }
-  function markDig() {
-    digs.forEach((button,i)=>{
-      const active = ground.currentTime>=Number(button.dataset.dig) && (!digs[i+1] || ground.currentTime<Number(digs[i+1].dataset.dig));
-      if (active) button.setAttribute('aria-current','true');
-      else button.removeAttribute('aria-current');
-    });
-  }
-  digs.forEach(b=>b.addEventListener('click',()=>{
-    ground.currentTime = Number(b.dataset.dig);
-    ground.play().catch(e=>{ if(e.name!=='AbortError') digMessage.textContent='Try opening the demo from the download link.' });
-    const rect=ground.getBoundingClientRect();
-    if(rect.top<0 || rect.bottom>innerHeight) ground.scrollIntoView({block:'center'});
-  }));
-  ground.addEventListener('playing',()=>{digMessage.textContent='';markDig()});
-  ground.addEventListener('timeupdate',markDig);
-  ground.addEventListener('seeked',markDig);
-  digSlow.addEventListener('click',()=>{
-    ground.defaultPlaybackRate = ground.playbackRate===.5 ? 1 : .5;
-    ground.playbackRate = ground.defaultPlaybackRate;
-  });
-  ground.addEventListener('ratechange',()=>digSlow.setAttribute('aria-pressed',String(ground.playbackRate===.5)));
+  followLink();
+  window.addEventListener('hashchange', followLink);
 </script>
 </body>
 </html>

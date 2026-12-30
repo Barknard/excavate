@@ -1,0 +1,426 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Film archive &amp; updates · Excavate</title>
+<meta name="description" content="Explore the Excavate gameplay trailers, bucket tests and development updates from Steep Ridge Contracting.">
+<meta name="theme-color" content="#151514">
+<link rel="icon" type="image/png" href="icons/icon-192.png">
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--gold:#ffca42;--dim:#c9c4b7;--line:#48463e;--ink:#151514;--paper:#fff6e1}
+body{background:var(--ink);color:var(--paper);margin:0;font:1rem/1.5 "Segoe UI",system-ui,sans-serif}
+h1,h2,p{margin:0}
+a{color:inherit;text-underline-offset:.2em}
+button,summary{cursor:pointer;font:inherit;color:inherit}
+button{padding:0;border:0;background:none}
+:focus-visible{outline:3px solid white;outline-offset:4px}
+a:hover,button:hover,summary:hover{color:var(--gold)}
+.wrap{width:min(91%,1280px);margin:auto}
+header,footer,nav,.tools,.bar,.heading,.filters{display:flex;align-items:center;gap:1rem;flex-wrap:wrap}
+header,footer,.heading,.bar{justify-content:space-between}
+header,footer{font-size:.94rem;padding:1.25rem 0}
+header a,.brand,nav a{font-weight:700;text-decoration:none}
+.brand,#updates h2,time{font-size:.8rem;letter-spacing:.12em;text-transform:uppercase;font-weight:800}
+.brand:before{content:"";display:inline-block;width:30px;height:16px;margin-right:12px;transform:skew(-24deg);background:repeating-linear-gradient(90deg,var(--gold) 0 7px,transparent 7px 11px);vertical-align:-.16em}
+nav{gap:1.6rem}
+.stripe{height:6px;background:repeating-linear-gradient(-60deg,#f9b927 0 14px,#1f1e1a 14px 28px)}
+.heading{margin:clamp(22px,3.4vw,52px) 0 1.7rem}
+h1{font:400 clamp(2.25rem,5.4vw,5rem)/1 Impact,"Arial Black",sans-serif;text-transform:uppercase;letter-spacing:.01em}
+h1 span,#updates h2,time,.notes a,#extended{color:var(--gold)}
+.filters{gap:.35rem}
+.filters button,.tools button{font-weight:650;padding:.56rem 1rem;border-radius:2rem;color:var(--dim);border:1px solid var(--line)}
+.filters button:hover,.tools button:hover{border-color:var(--gold)}
+button[aria-pressed=true]{color:var(--ink);background:var(--gold);border-color:var(--gold)}
+[hidden]{display:none!important}
+.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:2rem 1.5vw}
+article{scroll-margin-top:1rem}
+h2{font-size:clamp(1.04rem,1.42vw,1.24rem);line-height:1.22;letter-spacing:-.02em}
+.open{display:block;text-decoration:none}
+.still{position:relative;display:block;margin-bottom:.8rem;overflow:hidden;border-radius:7px;background:#272620}
+.open:hover .still{outline:2px solid var(--gold)}
+img{display:block;width:100%;height:auto}
+.badge{position:absolute;bottom:8px;right:8px;background:#090908ec;color:white;padding:.35em .55em;border-radius:4px;font-size:.8rem;font-weight:650;font-variant-numeric:tabular-nums}
+article:not(#clay) .badge:before{content:"";display:inline-block;margin-right:6px;border:.35em solid transparent;border-right:0;border-left:.56em solid var(--gold)}
+.meta,#extended,#spec,footer{font-size:.89rem;color:var(--dim);margin-top:.28rem}
+#extended{display:inline-block;font-weight:600}
+#extended:hover{color:white}
+#updates{margin-top:3rem;border-top:1px solid var(--line);padding-top:2rem}
+#updates>div{display:grid;grid-template-columns:10rem 1fr;gap:1rem;padding:1rem 0;border-bottom:1px solid var(--line)}
+#updates details{margin-top:.5rem}#updates summary{color:var(--gold)}
+#updates p{max-width:81ch;color:var(--dim)}
+#updates a{color:var(--paper);font-weight:650}
+#updates a:hover{color:var(--gold)}
+time{padding-top:.15rem;font-variant-numeric:tabular-nums;letter-spacing:.05em}
+body:has(dialog[open]){overflow:hidden}
+dialog{width:min(96vw,1380px,calc(141dvh + 90px));max-width:96vw;max-height:94dvh;padding:0 1.25rem 1.25rem;border-radius:10px;border:1px solid #696353;background:var(--ink);color:var(--paper)}
+dialog::backdrop{background:#070709ed}
+.bar{position:sticky;top:0;background:var(--ink);z-index:3;flex-wrap:nowrap;padding:.6rem 0}
+.bar button{padding:.4rem;white-space:nowrap;font-weight:700}
+.content{display:grid;grid-template-columns:minmax(0,2.4fr) minmax(275px,1fr);gap:1.35rem}
+video{display:block;width:100%;aspect-ratio:16/9;background:black}
+video::cue{color:white;background:#000e}
+.notes{overflow:auto;max-height:min(69dvh,calc(37vw + 70px));padding-right:10px;scrollbar-color:#928975 transparent}
+.notes p{color:var(--dim);margin-bottom:1rem}
+.notes a,summary{font-weight:650}
+.tools{font-size:.94rem;margin-top:.7rem;gap:.5rem 1rem}
+.scenes{margin-bottom:.75rem}
+.scenes button{display:flex;gap:.8rem;width:100%;align-items:center;text-align:left;padding:.63rem .65rem;border-top:1px solid var(--line);font-size:.95rem}
+.scenes button[aria-current=true]{color:var(--gold);background:#352c19;box-shadow:inset 3px 0 var(--gold)}
+.scenes time{font: .87rem Consolas,monospace}
+@media(max-width:980px){
+.grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:1.65rem 3vw}
+.content{display:block}.notes{max-height:none;overflow:visible;padding:1rem 0 0}
+video{max-height:48dvh}.scenes{display:grid;grid-template-columns:1fr 1fr}
+}
+@media(max-width:640px){
+header,nav{gap:.85rem;font-size:.87rem}
+header{padding:1rem 0}.brand{font-size:.72rem;letter-spacing:.06em}
+.heading{margin:1.5rem 0 1.15rem}
+.filters button{padding:.55rem .9rem;font-size:.9rem}
+h2{font-size:1rem}
+.meta,#extended{font-size:.8rem}.still{margin-bottom:.55rem}
+#updates>div{grid-template-columns:1fr;gap:.45rem}
+#updates{margin-top:2rem}
+dialog{padding:0 .8rem .8rem}
+.scenes{grid-template-columns:1fr}
+}
+@media(max-width:480px){header .brand{font-size:0}header .brand:before{vertical-align:middle}nav{gap:1.15rem}}
+@media(max-width:355px){.grid{grid-template-columns:1fr}.filters button{padding:.55rem .7rem}}
+</style>
+</head>
+<body>
+<header class="wrap">
+  <a class="brand" href="./" aria-label="Excavate home">Steep Ridge Contracting</a>
+  <nav><a href="#updates">Updates ↓</a><a href="./">← Back to Excavate</a></nav>
+</header>
+<div class="stripe"></div>
+<main class="wrap">
+  <div class="heading">
+    <h1>Film <span>archive</span></h1>
+    <div class="filters" role="group" aria-label="Show films by type" hidden>
+      <button data-show="all" aria-pressed="true">All</button>
+      <button data-show="trailers" aria-pressed="false">Trailers</button>
+      <button data-show="demos" aria-pressed="false">Demos</button>
+    </div>
+  </div>
+  <div class="grid">
+    <article id="next" data-kind="trailers">
+      <h2><a class="open" aria-describedby="next-meta" href="film/next-cut-bf51a4560a.mp4">
+        <span class="still"><img src="film/archive-next.webp" alt="" width="576" height="324"><span class="badge">0:54</span></span>
+        The Next Cut</a></h2>
+      <div class="meta" id="next-meta">Bright flashes · CC</div>
+    </article>
+    <article id="film" data-kind="trailers">
+      <h2><a class="open" aria-describedby="film-meta" href="film/fieldwork-76296781ba.mp4">
+        <span class="still"><img src="film/archive-field.webp" alt="" width="576" height="324"><span class="badge">4:52</span></span>
+        Fieldwork</a></h2>
+      <div class="meta" id="film-meta">Bright flashes · CC</div><a id="extended" aria-describedby="film-meta" href="film/fieldwork-76296781ba.mp4#t=53">Full loading cycles · 0:53</a>
+    </article>
+    <article id="teaser" data-kind="trailers">
+      <h2><a class="open" aria-describedby="teaser-meta" href="film/gameplay-45s-796d6600.mp4">
+        <span class="still"><img src="film/archive-teaser.webp" alt="" width="576" height="324"><span class="badge">0:45</span></span>
+        Gameplay teaser</a></h2>
+      <div class="meta" id="teaser-meta">Bright flashes · CC</div>
+    </article>
+    <article id="newsreel" data-kind="trailers">
+      <h2><a class="open" aria-describedby="newsreel-meta" href="film/excavate.mp4?v=b4c1fdfa0494">
+        <span class="still"><img src="film/archive-news.webp" alt="" width="576" height="324"><span class="badge">2:30</span></span>
+        Original newsreel</a></h2>
+      <div class="meta" id="newsreel-meta">Bright flashes · CC</div>
+    </article>
+    <article id="clay" data-kind="demos">
+      <h2><a class="open" aria-describedby="clay-meta" href="film/clay-7fe55b8ceb.html">
+        <span class="still"><img src="film/archive-clay.webp" alt="" width="576" height="324"><span class="badge">Compare ↗</span></span>
+        Clay under the teeth</a></h2>
+      <div class="meta" id="clay-meta">Three cuts · Interactive</div>
+    </article>
+    <article id="contact" data-kind="demos">
+      <h2><a class="open" aria-describedby="contact-meta" href="film/contact-d72853308c.mp4">
+        <span class="still"><img src="film/archive-contact.webp" alt="" width="576" height="324"><span class="badge">0:20</span></span>
+        Packed gravel</a></h2>
+      <div class="meta" id="contact-meta">Silent</div>
+    </article>
+    <article id="digging" data-kind="demos">
+      <h2><a class="open" aria-describedby="digging-meta" href="film/dig-e6ab929e12.mp4">
+        <span class="still"><img src="film/archive-dig.webp" alt="" width="576" height="324"><span class="badge">0:55</span></span>
+        Five cuts. One hole.</a></h2>
+      <div class="meta" id="digging-meta">Machine sounds</div>
+    </article>
+    <article id="bucket" data-kind="demos">
+      <h2><a class="open" aria-describedby="bucket-meta" href="film/bucket-a11e41a009.mp4">
+        <span class="still"><img src="film/archive-bucket.webp" alt="" width="576" height="324"><span class="badge">1:04</span></span>
+        One bucket. Four materials.</a></h2>
+      <div class="meta" id="bucket-meta">Machine sounds</div>
+    </article>
+  </div>
+  <section id="updates">
+    <h2>Development updates</h2>
+    <div>
+      <time datetime="2026-12-30">30 Dec 2026</time>
+      <p>The <a href="./">new gameplay trailer</a> follows one dig and haul order from the planning screen to the dump site. At <a href="./#road">0:43</a> a second crew builds a 20 m road in ten passes. Watch the asphalt cover the rolled base. The film uses in-game planning stills, time-lapse footage and a new soundtrack. It includes bright flashes.</p>
+    </div>
+    <div>
+      <time datetime="2026-12-30">30 Dec 2026</time>
+      <p><a href="#next">The Next Cut</a> shows new detail in the clay beneath the bucket teeth. <a href="#clay">Compare three passes</a> from a fixed camera or follow the gravel from a <a href="#digging">deeper cut</a> into the truck. These tests use a newer build than the Aurora playtest.</p>
+    </div>
+    <div>
+      <time datetime="2026-12-28">28 Dec 2026</time>
+      <div><p>The <a href="https://github.com/Barknard/excavate/releases/tag/aurora-e5889c30">Aurora Windows playtest</a> returned alongside a <a href="#teaser">45-second gameplay teaser</a>. The release page includes the build notes and checksum.</p>
+        <details id="install">
+          <summary>Install Aurora for Windows</summary>
+          <p><a href="https://github.com/Barknard/excavate/releases/download/aurora-e5889c30/Excavate-Aurora-e5889c30.zip">Download Aurora for Windows x64</a> (ZIP, 180 MB). Extract the entire folder, keep its files together and open <strong>Excavate.exe</strong>.</p>
+        </details>
+      </div>
+    </div>
+    <div>
+      <time datetime="2026-12-26">26 Dec 2026</time>
+      <p>The <a href="#newsreel">original newsreel</a> introduced the Windows game. Development moved to Unity and the browser edition retired.</p>
+    </div>
+  </section>
+</main>
+<footer class="wrap"><span>Excavate · Steep Ridge Contracting</span><a href="./">Back to Excavate</a></footer>
+<dialog aria-labelledby="name">
+  <div class="bar"><h2 id="name"></h2><button autofocus id="close">Close ✕</button></div>
+  <div class="content"></div>
+</dialog>
+<template id="next-player">
+  <div class="projection">
+    <video playsinline controls preload="none" aria-labelledby="name" aria-describedby="spec" src="film/next-cut-bf51a4560a.mp4"><track kind="captions" srclang="en" label="English" src="film/next-cut-697c11b0aa.vtt"></video>
+    <p id="spec">0:54 · 1080p · Narrated · Bright flashes</p>
+    <p role="status"></p>
+    <div class="tools"><a href="film/next-cut-bf51a4560a.mp4" download>Download MP4</a><a href="film/next-cut-697c11b0aa.vtt" download>English captions</a></div>
+  </div>
+  <div class="notes" tabindex="0" role="region" aria-label="Film notes and scenes">
+    <p>Plan a job, dig clay with the 313’s reach arm and haul gravel on a separate job. The planning views are in-game stills. We shortened the footage and mixed the game sounds for this trailer.</p>
+    <div class="scenes" role="group" aria-label="Jump to scene">
+      <button type="button" data-next="0"><time>00:00</time>The Next Cut</button>
+      <button type="button" data-next="2"><time>00:02</time>Plan the job</button>
+      <button type="button" data-next="7"><time>00:07</time>Clay under the teeth</button>
+      <button type="button" data-next="22"><time>00:22</time>Fifth scoop in gravel</button>
+      <button type="button" data-next="31"><time>00:31</time>Haul and tip</button>
+      <button type="button" data-next="40"><time>00:40</time>Spread and grade</button>
+      <button type="button" data-next="48"><time>00:48</time>After dark</button>
+    </div><a href="film/clay-7fe55b8ceb.html">Compare the three clay cuts ↗</a>
+  </div>
+</template>
+<template id="film-player">
+  <div class="projection">
+    <video playsinline controls preload="none" aria-labelledby="name" aria-describedby="spec" src="film/fieldwork-76296781ba.mp4"><track kind="captions" srclang="en" label="English" src="film/fieldwork-2dd774b935.vtt"></video>
+    <p id="spec">4:52 · 720p · Narrated · Bright flashes</p>
+    <p role="status"></p>
+    <div class="tools"><a href="film/fieldwork-76296781ba.mp4" download>Download MP4</a><a href="film/fieldwork-2dd774b935.vtt" download>English captions</a></div>
+  </div>
+  <div class="notes" tabindex="0" role="region" aria-label="Film notes and scenes">
+    <p>The extended cut follows a quarry crew from survey to haul. Watch four complete loading cycles on loose piles, then see a helicopter lift a loaded truck.</p>
+    <div class="scenes" role="group" aria-label="Jump to scene">
+      <button data-start="0"><time>00:00</time>Steep Ridge</button>
+      <button data-start="16"><time>00:16</time>Quarry planner</button>
+      <button data-start="28"><time>00:28</time>Dig &amp; haul</button>
+      <button data-start="48"><time>00:48</time>Excavator</button>
+      <button data-start="53"><time>00:53</time>Full loading cycles</button>
+      <button data-start="55"><time>00:55</time>Sand</button>
+      <button data-start="71"><time>01:11</time>Gravel</button>
+      <button data-start="87"><time>01:27</time>Clay</button>
+      <button data-start="103"><time>01:43</time>Mud</button>
+      <button data-start="119"><time>01:59</time>Four truck beds</button>
+      <button data-start="123"><time>02:03</time>Ground settling</button>
+      <button data-start="129"><time>02:09</time>Truck loading</button>
+      <button data-start="138"><time>02:18</time>Haul &amp; tip</button>
+      <button data-start="150"><time>02:30</time>Road crew</button>
+      <button data-start="166"><time>02:46</time>Rock tools</button>
+      <button data-start="178"><time>02:58</time>Weather</button>
+      <button data-start="188"><time>03:08</time>Heavy transport</button>
+      <button data-start="200.5"><time>03:20</time>Heavy lift</button>
+      <button data-start="222.5"><time>03:42</time>Timber</button>
+      <button data-start="230"><time>03:50</time>Concrete</button>
+      <button data-start="236"><time>03:56</time>Pond &amp; moat</button>
+      <button data-start="248"><time>04:08</time>Fire response</button>
+      <button data-start="272"><time>04:32</time>Blue Ridge</button>
+      <button data-start="288"><time>04:48</time>Excavate</button>
+    </div>
+  </div>
+</template>
+<template id="teaser-player">
+  <div class="projection">
+    <video playsinline controls preload="none" aria-labelledby="name" aria-describedby="spec" src="film/gameplay-45s-796d6600.mp4"><track kind="captions" srclang="en" label="English" src="film/gameplay-45s-796d6600.vtt"></video>
+    <p id="spec">0:45 · 1080p · Narrated · Bright flashes</p>
+    <p role="status"></p>
+    <div class="tools"><a href="film/gameplay-45s-796d6600.mp4" download>Download MP4</a><a href="film/gameplay-45s-796d6600.vtt" download>English captions</a></div>
+  </div>
+  <div class="notes" tabindex="0" role="region" aria-label="Film notes and scenes">
+    <p>A first look at Steep Ridge. The road crew digs, tips and grades a path through the valley before a fire breaks out.</p>
+
+  </div>
+</template>
+<template id="newsreel-player">
+  <div class="projection">
+    <video playsinline controls preload="none" aria-labelledby="name" aria-describedby="spec" src="film/excavate.mp4?v=b4c1fdfa0494"><track kind="captions" srclang="en" label="English" src="film/english.vtt"></video>
+    <p id="spec">2:30 · 1080p · Narrated · Bright flashes</p>
+    <p role="status"></p>
+    <div class="tools"><a href="film/excavate.mp4?v=b4c1fdfa0494" download>Download MP4</a><a href="film/english.vtt" download>English captions</a></div>
+  </div>
+  <div class="notes" tabindex="0" role="region" aria-label="Film notes and scenes">
+    <p>The original gameplay trailer follows a road crew through blasting, grading, snow clearance and a night call for the fire crew.</p>
+
+  </div>
+</template>
+<template id="contact-player">
+  <div class="projection">
+    <video playsinline controls preload="none" aria-labelledby="name" aria-describedby="spec" src="film/contact-d72853308c.mp4"></video>
+    <p id="spec">0:20 · 1080p · Silent</p>
+    <p role="status"></p>
+    <div class="tools"><a href="film/contact-d72853308c.mp4" download>Download MP4</a></div>
+  </div>
+  <div class="notes" tabindex="0" role="region" aria-label="Film notes and scenes">
+    <p>Follow the first 494 litres from the bucket teeth into the truck. The recording then jumps to the fifth cut. Watch the counters for gravel in the bucket, in flight and in the truck.</p>
+
+  </div>
+</template>
+<template id="digging-player">
+  <div class="projection">
+    <video playsinline controls preload="none" aria-labelledby="name" aria-describedby="spec" src="film/dig-e6ab929e12.mp4"></video>
+    <p id="spec">0:55 · 1080p · Machine sounds</p>
+    <p role="status"></p>
+    <div class="tools"><button type="button" class="slow" aria-pressed="false">½ speed</button><a href="film/dig-e6ab929e12.mp4" download>Download MP4</a></div>
+  </div>
+  <div class="notes" tabindex="0" role="region" aria-label="Film notes and scenes">
+    <p>The first pass cuts 40 cm into level ground. After the fifth, the floor settles 84 cm below the surface. The truck takes 1,928 litres. Try the deepest cut at half speed.</p>
+    <div class="scenes" role="group" aria-label="Jump to scene">
+      <button type="button" data-dig="0"><time>00:00</time>First cut</button>
+      <button type="button" data-dig="14"><time>00:14</time>Dig deeper</button>
+      <button type="button" data-dig="27.5"><time>00:28</time>Deepest cut</button>
+      <button type="button" data-dig="39.5"><time>00:40</time>Haul and tip</button>
+    </div><details>
+        <summary>How we measured it</summary>
+        <p>Recorded in a newer Windows test build with Moving soil enabled. This footage is newer than the downloadable playtest. We staged the machines on the Preserve map and replayed the same controls from different angles. Depth is the largest drop along a line through the cut. Volumes are rounded separately. Of the 47 litres of loose gravel that fell from the bank, the bucket caught 2 litres. The rest landed on the ground.</p>
+        <p>Speed changes are marked. Sound effects from the game were mixed separately to match the recorded cuts. The four-material test in Fieldwork starts with loose piles. That recording uses the earlier soil settings.</p>
+      </details>
+  </div>
+</template>
+<template id="bucket-player">
+  <div class="projection">
+    <video playsinline controls preload="none" aria-labelledby="name" aria-describedby="spec" src="film/bucket-a11e41a009.mp4"></video>
+    <p id="spec">1:04 · 1080p · Machine sounds</p>
+    <p role="status"></p>
+    <div class="tools"><button type="button" class="slow" aria-pressed="false">½ speed</button><button type="button" id="again" aria-pressed="false">Repeat cycle</button><a href="film/bucket-a11e41a009.mp4" download>Download MP4</a></div>
+  </div>
+  <div class="notes" tabindex="0" role="region" aria-label="Film notes and scenes">
+    <p>Each run uses a 530 L bucket, a 5.4 m³ pile and the same controls. Compare when mud and sand start to fill the bucket. The counters round each volume separately.</p>
+    <div class="scenes" role="group" aria-label="Jump to scene">
+      <button type="button" data-cycle="0"><time>00:00</time>Sand</button>
+      <button type="button" data-cycle="16"><time>00:16</time>Gravel</button>
+      <button type="button" data-cycle="32"><time>00:32</time>Clay</button>
+      <button type="button" data-cycle="48"><time>00:48</time>Mud</button>
+    </div>
+  </div>
+</template>
+<script>
+const filters = document.querySelector('.filters');
+const articles = [...document.querySelectorAll('article')];
+function filter(kind) {
+  for (const b of filters.children) b.setAttribute('aria-pressed', String(kind === b.dataset.show));
+  for (const a of articles) a.hidden = kind !== 'all' && a.dataset.kind !== kind;
+}
+for (const b of filters.children) b.onclick = () => filter(b.dataset.show);
+filters.hidden = false;
+function reveal() {
+  const target = document.getElementById(location.hash.slice(1));
+  if (target?.closest('article')?.hidden) {
+    filter('all');
+    target.scrollIntoView();
+  }
+}
+window.addEventListener('hashchange', reveal);
+for (const a of document.querySelectorAll('#updates a[href^="#"]')) a.onclick = () => filter('all');
+
+const screenDialog = document.querySelector('dialog');
+const content = screenDialog.querySelector('.content');
+document.querySelector('#close').onclick = () => screenDialog.close();
+screenDialog.onclose = () => {
+  const v = content.querySelector('video');
+  if (!v) return;
+  v.pause();
+  v.removeAttribute('src');
+  v.load();
+  content.replaceChildren();
+};
+
+function show(article, start) {
+  const template = document.getElementById(article.id + '-player');
+  document.querySelector('#name').textContent = article.querySelector('.open').lastChild.textContent.trim();
+  content.replaceChildren(template.content.cloneNode(true));
+  const video = content.querySelector('video');
+  const message = content.querySelector('[role=status]');
+  const scenes = [...content.querySelectorAll('.scenes button')];
+  const stamp = b => Number(Object.values(b.dataset)[0]);
+  const again = content.querySelector('#again');
+  const slow = content.querySelector('.slow');
+  let repeating = -1;
+  function fail() {
+    message.textContent = 'Playback stopped. Try the MP4 download.';
+  }
+  function mark() {
+    const current = scenes.filter(b => stamp(b) <= video.currentTime + .001).pop();
+    for (const b of scenes) b.setAttribute('aria-current', String(current === b));
+  }
+  function play(t) {
+    if (repeating >= 0) repeating = t;
+    video.currentTime = t;
+    video.play().catch(error => { if (error.name !== 'AbortError') fail(); });
+    if (video.getBoundingClientRect().top < 0 || screenDialog.scrollTop > 0) screenDialog.scrollTop = 0;
+  }
+  video.onerror = fail;
+  video.onplaying = () => { message.textContent = ''; };
+  video.ontimeupdate = mark;
+  video.onseeked = mark;
+  for (const b of scenes) b.onclick = () => play(stamp(b));
+  if (slow) {
+    slow.onclick = () => {
+      video.defaultPlaybackRate = video.playbackRate === .5 ? 1 : .5;
+      video.playbackRate = video.defaultPlaybackRate;
+    };
+    video.onratechange = () => slow.setAttribute('aria-pressed', String(video.playbackRate === .5));
+  }
+  if (again) {
+    const cycle = () => Math.min(48, Math.floor(video.currentTime / 16) * 16);
+    again.onclick = () => {
+      repeating = repeating >= 0 ? -1 : cycle();
+      again.setAttribute('aria-pressed', String(repeating >= 0));
+      if (repeating >= 0) play(repeating);
+    };
+    function loop(time) {
+      if (repeating >= 0 && !video.paused && !video.seeking && time >= repeating + 15.966) video.currentTime = repeating;
+    }
+    video.onseeked = () => {
+      if (repeating >= 0) repeating = cycle();
+      mark();
+    };
+    video.onended = () => { if (repeating >= 0) play(repeating); };
+    if (video.requestVideoFrameCallback) {
+      const frame = (_, data) => {
+        if (!video.isConnected) return;
+        loop(data.mediaTime);
+        video.requestVideoFrameCallback(frame);
+      };
+      video.requestVideoFrameCallback(frame);
+    } else video.ontimeupdate = () => { loop(video.currentTime); mark(); };
+  }
+  screenDialog.showModal();
+  screenDialog.scrollTop = 0;
+  play(start);
+}
+if (screenDialog.showModal) {
+  for (const a of document.querySelectorAll('article:not(#clay) a')) {
+    a.setAttribute('aria-haspopup','dialog');
+    a.addEventListener('click', event => {
+      if (event.ctrlKey || event.shiftKey || event.metaKey || event.altKey) return;
+      event.preventDefault();
+      show(a.closest('article'), a.id === 'extended' ? 53 : 0);
+    });
+  }
+}
+</script>
+</body>
+</html>
