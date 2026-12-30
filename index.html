@@ -64,11 +64,13 @@
     figure { min-width: 0; grid-column: 1; grid-row: 1; scroll-margin-top: 1.5rem }
     video { display: block; aspect-ratio: 16/9; width: 100%; background: black }
     video::cue { color: white; background: #000e }
-    #film,#cycle { border-radius: 8px }
-    #bucket { border-top: 1px solid #49463f; scroll-margin-top: 0 }
-    #bucket .experiments { grid-template-columns: repeat(2,minmax(0,1fr)); margin-top: .6rem }
-    #bucket .experiments button { display:flex;gap:.65rem;align-items:center }
-    .experiments [aria-pressed=true] { color: var(--gold); background: #352c19; box-shadow: inset 3px 0 var(--gold) }
+    #digging details { margin-top:1.3rem }
+    #digging summary { cursor:pointer; color:var(--gold); font-weight:650 }
+    #film,#cycle,#ground { border-radius: 8px }
+    #digging,#bucket { border-top: 1px solid #49463f; scroll-margin-top: 0 }
+    .story .experiments { grid-template-columns: repeat(2,minmax(0,1fr)); margin-top: .6rem }
+    .story .experiments button { display:flex;gap:.65rem;align-items:center }
+    .experiments [aria-current=true],.experiments [aria-pressed=true] { color: var(--gold); background: #352c19; box-shadow: inset 3px 0 var(--gold) }
     .rates button { font-weight:700; border:1px solid #b9ab90; border-radius:30px; padding:.6rem 1rem; background:none }
     .rates button[aria-pressed=true] { background: var(--gold); border-color:var(--gold); color:var(--ink) }
     .rates button:hover { border-color:var(--gold) }
@@ -153,6 +155,8 @@
         <small id="size">64-bit playtest · ZIP · 180 MB</small>
       </div>
     </div>
+    <a class="long" href="#digging">Watch the new digging demo · 0:55</a>
+    <span aria-hidden="true"> &nbsp; </span>
     <a class="long" id="extended" href="#film">Watch the full loading cycles · 0:53</a>
   </section>
   <div class="stripe"></div>
@@ -161,6 +165,7 @@
       <p class="kicker">Steep Ridge</p>
       <h2 id="valley">No road in.<br> <em>Build one.</em></h2>
       <p>Mark out a quarry, send the manager to survey it and put the crew to work. Watch the bucket fill with sand, gravel, clay and mud. Then sling a loaded truck beneath the helicopter.</p>
+      <p><a href="#digging">Dig into bare ground ↓</a></p>
       <p><a href="#bucket">Watch all four loading cycles ↓</a></p>
       <a href="#install">Get started with the playtest ↓</a>
     </div>
@@ -207,6 +212,34 @@
         <a href="film/fieldwork-76296781ba.mp4" download="Excavate-Fieldwork.mp4">Download Fieldwork</a>
         <a href="film/fieldwork-2dd774b935.vtt" download="Excavate.en.vtt">English captions</a>
       </div>
+    </figure>
+  </section>
+  <section class="story frame" id="digging" aria-labelledby="dig-title">
+    <div class="copy">
+      <p class="kicker">Moving soil · 00:55</p>
+      <h2 id="dig-title">Five cuts.<br> <em>One hole.</em></h2>
+      <p>Watch the teeth break level ground. Each pass takes a little less, from 506 litres on the first cut to 238 on the fifth. The truck tips the full 1,865 litres a short drive away.</p>
+      <p>At 0:28, watch gravel slip off the edge. Of the 87 litres that broke loose across five passes, the bucket caught 26. The rest settled on the ground.</p>
+      <details>
+        <summary>How we measured it</summary>
+        <p>Recorded in a newer Windows test build with Moving soil enabled. This footage is newer than the downloadable playtest. We staged the machines on the Preserve map and replayed the same controls from different angles. Depth is the largest drop along a line through the cut. Volumes are rounded separately. The fifth pass took another load without increasing the measured depth.</p>
+        <p>Speeds above real time are marked. The four-material test in the trailer starts with loose piles. That recording uses the earlier soil settings.</p>
+      </details>
+    </div>
+    <figure>
+      <video id="ground" controls playsinline preload="none" poster="film/dig-b307b434d4.jpg" src="film/dig-8e737f50b9.mp4" aria-label="Five excavator cuts into bare ground, truck loading and unloading, with live measurements and machine sounds"><a href="film/dig-8e737f50b9.mp4">Open the digging demo</a></video>
+      <figcaption class="bar"><strong>From cut to pile</strong><span>0:55 · Machine sounds · 1080p</span></figcaption>
+      <div class="scenes experiments" aria-label="Watch a digging stage">
+        <button type="button" data-dig="0"><time>00:00</time>First cut</button>
+        <button type="button" data-dig="14"><time>00:14</time>Dig deeper</button>
+        <button type="button" data-dig="27.5"><time>00:28</time>Falling gravel</button>
+        <button type="button" data-dig="39.5"><time>00:40</time>Haul and tip</button>
+      </div>
+      <div class="links rates">
+        <button type="button" id="dig-slow" aria-pressed="false">½ speed</button>
+        <a href="film/dig-8e737f50b9.mp4" download="Excavate-Five-Cuts.mp4">Download demo</a>
+      </div>
+      <p id="dig-notice" role="status"></p>
     </figure>
   </section>
   <section class="story frame" id="bucket" aria-labelledby="bucket-title">
@@ -351,6 +384,35 @@
   cycle.addEventListener('ended',()=>{if (repeating>=0) startCycle(repeating)});
   cycle.addEventListener('playing',()=>{message.textContent='';film.pause();clip.pause()});
   for(const v of [film,clip]) v.addEventListener('play',()=>cycle.pause());
+  const ground = document.querySelector('#ground');
+  const digs = [...document.querySelectorAll('[data-dig]')];
+  const digSlow = document.querySelector('#dig-slow');
+  const digMessage = document.querySelector('#dig-notice');
+  for (const movie of [film,clip,cycle]) {
+    movie.addEventListener('play',()=>ground.pause());
+    ground.addEventListener('play',()=>movie.pause());
+  }
+  function markDig() {
+    digs.forEach((button,i)=>{
+      const active = ground.currentTime>=Number(button.dataset.dig) && (!digs[i+1] || ground.currentTime<Number(digs[i+1].dataset.dig));
+      if (active) button.setAttribute('aria-current','true');
+      else button.removeAttribute('aria-current');
+    });
+  }
+  digs.forEach(b=>b.addEventListener('click',()=>{
+    ground.currentTime = Number(b.dataset.dig);
+    ground.play().catch(e=>{ if(e.name!=='AbortError') digMessage.textContent='Try opening the demo from the download link.' });
+    const rect=ground.getBoundingClientRect();
+    if(rect.top<0 || rect.bottom>innerHeight) ground.scrollIntoView({block:'center'});
+  }));
+  ground.addEventListener('playing',()=>{digMessage.textContent='';markDig()});
+  ground.addEventListener('timeupdate',markDig);
+  ground.addEventListener('seeked',markDig);
+  digSlow.addEventListener('click',()=>{
+    ground.defaultPlaybackRate = ground.playbackRate===.5 ? 1 : .5;
+    ground.playbackRate = ground.defaultPlaybackRate;
+  });
+  ground.addEventListener('ratechange',()=>digSlow.setAttribute('aria-pressed',String(ground.playbackRate===.5)));
 </script>
 </body>
 </html>
