@@ -64,7 +64,14 @@
     figure { min-width: 0; grid-column: 1; grid-row: 1; scroll-margin-top: 1.5rem }
     video { display: block; aspect-ratio: 16/9; width: 100%; background: black }
     video::cue { color: white; background: #000e }
-    #film { border-radius: 8px }
+    #film,#cycle { border-radius: 8px }
+    #bucket { border-top: 1px solid #49463f; scroll-margin-top: 0 }
+    #bucket .experiments { grid-template-columns: repeat(2,minmax(0,1fr)); margin-top: .6rem }
+    #bucket .experiments button { display:flex;gap:.65rem;align-items:center }
+    .experiments [aria-pressed=true] { color: var(--gold); background: #352c19; box-shadow: inset 3px 0 var(--gold) }
+    .rates button { font-weight:700; border:1px solid #b9ab90; border-radius:30px; padding:.6rem 1rem; background:none }
+    .rates button[aria-pressed=true] { background: var(--gold); border-color:var(--gold); color:var(--ink) }
+    .rates button:hover { border-color:var(--gold) }
     .bar,.links,footer { justify-content: space-between; gap: .6rem; flex-wrap: wrap }
     figcaption { padding: .9rem 0; border-bottom: 1px solid #49463f }
     figcaption strong { font-size: 1.1rem }
@@ -128,6 +135,7 @@
       <div class="brand">Steep Ridge Contracting</div>
       <nav aria-label="On this page">
         <a href="#film">Chapters</a>
+        <a href="#bucket">Bucket demo</a>
         <a href="#install">Installation</a>
       </nav>
     </header>
@@ -153,6 +161,7 @@
       <p class="kicker">Steep Ridge</p>
       <h2 id="valley">No road in.<br> <em>Build one.</em></h2>
       <p>Mark out a quarry, send the manager to survey it and put the crew to work. Watch the bucket fill with sand, gravel, clay and mud. Then sling a loaded truck beneath the helicopter.</p>
+      <p><a href="#bucket">Watch all four loading cycles ↓</a></p>
       <a href="#install">Get started with the playtest ↓</a>
     </div>
     <figure>
@@ -198,6 +207,30 @@
         <a href="film/fieldwork-cecb95f4bf.mp4" download="Excavate-Fieldwork.mp4">Download Fieldwork</a>
         <a href="film/fieldwork-b4922a49f0.vtt" download="Excavate.en.vtt">English captions</a>
       </div>
+    </figure>
+  </section>
+  <section class="story frame" id="bucket" aria-labelledby="bucket-title">
+    <div class="copy">
+      <p class="kicker">Material test · 01:04</p>
+      <h2 id="bucket-title">One bucket.<br> <em>Four materials.</em></h2>
+      <p>Follow a 530 L bucket from first contact to the last drop. Each run starts with a 5.4 m³ pile and uses the same controls. The counters show litres in the bucket, in flight and in the truck, rounded independently.</p>
+      <p>Try mud first, then sand. Watch when each scoop starts filling.</p>
+    </div>
+    <figure>
+      <video id="cycle" controls playsinline preload="none" poster="film/bucket-039970425f.jpg" src="film/bucket-a11e41a009.mp4" aria-label="Four full excavator loading cycles with material volume counters and machine sounds"><a href="film/bucket-a11e41a009.mp4">Open the bucket demo</a></video>
+      <figcaption class="bar"><strong>From pile to truck</strong><span>1:04 · Machine sounds · 1080p</span></figcaption>
+      <div class="scenes experiments" aria-label="Start a loading cycle">
+        <button type="button" data-cycle="0"><time>00:00</time>Sand</button>
+        <button type="button" data-cycle="16"><time>00:16</time>Gravel</button>
+        <button type="button" data-cycle="32"><time>00:32</time>Clay</button>
+        <button type="button" data-cycle="48"><time>00:48</time>Mud</button>
+      </div>
+      <div class="links rates">
+        <button type="button" id="slow" aria-pressed="false">½ speed</button>
+        <button type="button" id="again" aria-pressed="false">Repeat cycle</button>
+        <a href="film/bucket-a11e41a009.mp4" download="Excavate-Bucket.mp4">Download demo</a>
+      </div>
+      <p id="cycle-notice" role="status"></p>
     </figure>
   </section>
   <section class="frame" id="install" aria-label="Windows playtest">
@@ -273,6 +306,51 @@
     if (bounds.top < 0 || bounds.bottom > innerHeight) film.scrollIntoView({block:'center'});
   });
   for (const event of ['seeked','timeupdate','loadedmetadata']) film.addEventListener(event, mark);
+  const cycle = document.querySelector('#cycle');
+  const choices = [...document.querySelectorAll('[data-cycle]')];
+  const slow = document.querySelector('#slow');
+  const again = document.querySelector('#again');
+  const message = document.querySelector('#cycle-notice');
+  const currentCycle = () => Math.min(3, Math.floor(cycle.currentTime / 16));
+  function labelCycle() {
+    choices.forEach((b,i)=>b.setAttribute('aria-pressed',String(i===currentCycle())));
+  }
+  let repeating = -1;
+  function setRepeat(which) {
+    repeating = which;
+    again.setAttribute('aria-pressed',String(which>=0));
+  }
+  function startCycle(which) {
+    film.pause();
+    clip.pause();
+    if (repeating>=0) setRepeat(which);
+    cycle.currentTime = which * 16;
+    cycle.play().catch(e=>{ if(e.name!=='AbortError') message.textContent='Try opening the demo from the download link.' });
+    const rect = cycle.getBoundingClientRect();
+    if (rect.top < 0 || rect.bottom > innerHeight) cycle.scrollIntoView({block:'center'});
+  }
+  choices.forEach((b,i)=>b.addEventListener('click',()=>startCycle(i)));
+  slow.addEventListener('click',()=>{
+    cycle.defaultPlaybackRate = cycle.playbackRate===.5 ? 1 : .5;
+    cycle.playbackRate = cycle.defaultPlaybackRate;
+  });
+  cycle.addEventListener('ratechange',()=>slow.setAttribute('aria-pressed',String(cycle.playbackRate===.5)));
+  again.addEventListener('click',()=>{
+    if (repeating>=0) setRepeat(-1);
+    else {setRepeat(currentCycle());startCycle(repeating);}
+  });
+  function loopAt(t) {
+    if (repeating>=0 && !cycle.paused && !cycle.seeking && t>=(repeating+1)*16-.0334) cycle.currentTime=repeating*16;
+  }
+  if (cycle.requestVideoFrameCallback) {
+    const frame = (_,data)=>{loopAt(data.mediaTime);cycle.requestVideoFrameCallback(frame)};
+    cycle.requestVideoFrameCallback(frame);
+  }
+  cycle.addEventListener('timeupdate',()=>{loopAt(cycle.currentTime);labelCycle();});
+  cycle.addEventListener('seeked',()=>{if(repeating>=0 && currentCycle()!==repeating) setRepeat(currentCycle());labelCycle()});
+  cycle.addEventListener('ended',()=>{if (repeating>=0) startCycle(repeating)});
+  cycle.addEventListener('playing',()=>{message.textContent='';film.pause();clip.pause()});
+  for(const v of [film,clip]) v.addEventListener('play',()=>cycle.pause());
 </script>
 </body>
 </html>
