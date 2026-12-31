@@ -108,7 +108,7 @@
   <h1 id="title"><img src="film/yard-3cfcb58c.jpg" width="1920" height="1080" fetchpriority="high" alt="Excavate — Earthmoving Sandbox"></h1>
   <div class="actions">
     <div class="action">
-      <a id="watch" class="button" href="film/steam-9c3e30c876.mp4" aria-haspopup="dialog" aria-describedby="warning">
+      <a id="watch" class="button" href="film/steam-ee4efb5d43.mp4" aria-haspopup="dialog" aria-describedby="warning">
         <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M5 3.8a1.3 1.3 0 0 1 2-1.1l14 8.2a1.3 1.3 0 0 1 0 2.2L7 21.3a1.3 1.3 0 0 1-2-1.1Z"/></svg>
         Play trailer
       </a>
@@ -128,20 +128,21 @@
     <strong id="clipTitle">Excavate · Gameplay trailer</strong>
     <button type="button" autofocus>Close <span aria-hidden="true">✕</span></button>
   </div>
-  <video id="clip" controls playsinline preload="none" poster="film/steam-252946776e.jpg" src="film/steam-9c3e30c876.mp4" aria-label="Excavate gameplay trailer">
+  <video id="clip" controls playsinline preload="none" poster="film/steam-252946776e.jpg" src="film/steam-ee4efb5d43.mp4" aria-label="Excavate gameplay trailer">
     <track kind="captions" srclang="en" label="English" src="film/steam-6e57496510.vtt">
   </video>
-  <p id="problem" role="status" hidden>Playback stopped. <a href="film/steam-9c3e30c876.mp4">Open the trailer directly</a>.</p>
+  <p id="problem" role="status" hidden>Playback stopped. <a href="film/steam-ee4efb5d43.mp4">Open the trailer directly</a>.</p>
 </dialog>
 <script>
   const archiveAnchors = ['#next', '#film', '#extended', '#bucket', '#digging', '#contact', '#clay', '#updates', '#teaser', '#newsreel', '#install'];
+  const chapters = new Map([['#road', 43.2], ['#czar', 69.6]]);
   function followLink() {
     if (archiveAnchors.includes(location.hash)) location.replace('archive.html' + location.hash);
-    if (location.hash === '#road' && player.showModal) {
+    if (chapters.has(location.hash) && player.showModal) {
       if (!player.open) player.showModal();
       clip.pause();
       clip.preload = 'auto';
-      clip.currentTime = 43.2;
+      clip.currentTime = chapters.get(location.hash);
     }
   }
   const watch = document.querySelector('#watch');
@@ -160,7 +161,7 @@
   player.querySelector('button').addEventListener('click', () => player.close());
   player.addEventListener('close', () => {
     clip.pause();
-    if (location.hash === '#road') {
+    if (chapters.has(location.hash)) {
       clip.currentTime = 0;
       history.replaceState(null, '', location.pathname + location.search);
     }
