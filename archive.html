@@ -106,6 +106,12 @@ dialog{padding:0 .8rem .8rem}
     </div>
   </div>
   <div class="grid">
+    <article id="roadcrew" data-kind="trailers">
+      <h2><a class="open" aria-describedby="roadcrew-meta" href="film/steam-ee4efb5d43.mp4">
+        <span class="still"><img src="film/steam-252946776e.jpg" alt="" width="576" height="324"><span class="badge">1:26</span></span>
+        The Road Crew</a></h2>
+      <div class="meta" id="roadcrew-meta">Bright flashes · CC</div>
+    </article>
     <article id="next" data-kind="trailers">
       <h2><a class="open" aria-describedby="next-meta" href="film/next-cut-bf51a4560a.mp4">
         <span class="still"><img src="film/archive-next.webp" alt="" width="576" height="324"><span class="badge">0:54</span></span>
@@ -158,8 +164,12 @@ dialog{padding:0 .8rem .8rem}
   <section id="updates">
     <h2>Development updates</h2>
     <div>
+      <time datetime="2026-12-31">31 Dec 2026</time>
+      <p>In <a href="./">Move a Mountain</a>, mark a cut and follow two truckloads from the survey to the dump site. Jump to <a href="./#road">road construction at 1:02</a> or <a href="./#czar">the Blue Ridge blast at 2:05</a>. The trailer includes bright flashes.</p>
+    </div>
+    <div>
       <time datetime="2026-12-30">30 Dec 2026</time>
-      <p>The <a href="./">new gameplay trailer</a> follows one dig and haul order from the planning screen to the dump site. At <a href="./#road">0:43</a> a second crew builds a 20 m road in ten passes. Watch the asphalt cover the rolled base. The film uses in-game planning stills, time-lapse footage and a new soundtrack. It includes bright flashes.</p>
+      <p><a href="#roadcrew">The Road Crew</a> follows one dig and haul order from the planning screen to the dump site. At 0:43 a second crew builds a 20 m road in ten passes. Watch the asphalt cover the rolled base. The film uses in-game planning stills, time-lapse footage and a new soundtrack. It includes bright flashes.</p>
     </div>
     <div>
       <time datetime="2026-12-30">30 Dec 2026</time>
@@ -185,6 +195,22 @@ dialog{padding:0 .8rem .8rem}
   <div class="bar"><h2 id="name"></h2><button autofocus id="close">Close ✕</button></div>
   <div class="content"></div>
 </dialog>
+<template id="roadcrew-player">
+  <div class="projection">
+    <video playsinline controls preload="none" poster="film/steam-252946776e.jpg" aria-labelledby="name" aria-describedby="spec" src="film/steam-ee4efb5d43.mp4"><track kind="captions" srclang="en" label="English" src="film/steam-6e57496510.vtt"></video>
+    <p id="spec">1:26 · 1080p · Narrated · Bright flashes</p>
+    <p role="status"></p>
+    <div class="tools"><a href="film/steam-ee4efb5d43.mp4" download>Download MP4</a><a href="film/steam-6e57496510.vtt" download>English captions</a></div>
+  </div>
+  <div class="notes" tabindex="0" role="region" aria-label="Film notes and scenes">
+    <p>Watch one stretch of road take shape as each machine works on the previous crew’s grade.</p>
+    <div class="scenes" role="group" aria-label="Jump to scene">
+      <button type="button" data-start="0"><time>00:00</time>Dig and haul</button>
+      <button type="button" data-start="43.2"><time>00:43</time>Build a road</button>
+      <button type="button" data-start="69.6"><time>01:09</time>Blue Ridge blast</button>
+    </div>
+  </div>
+</template>
 <template id="next-player">
   <div class="projection">
     <video playsinline controls preload="none" aria-labelledby="name" aria-describedby="spec" src="film/next-cut-bf51a4560a.mp4"><track kind="captions" srclang="en" label="English" src="film/next-cut-697c11b0aa.vtt"></video>

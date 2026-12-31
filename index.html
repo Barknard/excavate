@@ -108,11 +108,11 @@
   <h1 id="title"><img src="film/yard-3cfcb58c.jpg" width="1920" height="1080" fetchpriority="high" alt="Excavate — Earthmoving Sandbox"></h1>
   <div class="actions">
     <div class="action">
-      <a id="watch" class="button" href="film/steam-ee4efb5d43.mp4" aria-haspopup="dialog" aria-describedby="warning">
+      <a id="watch" class="button" href="film/move-a-mountain-5ed9730254.mp4" aria-haspopup="dialog" aria-describedby="warning">
         <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M5 3.8a1.3 1.3 0 0 1 2-1.1l14 8.2a1.3 1.3 0 0 1 0 2.2L7 21.3a1.3 1.3 0 0 1-2-1.1Z"/></svg>
         Play trailer
       </a>
-      <small id="warning">1:26 · Bright flashes</small>
+      <small id="warning">2:42 · Bright flashes · CC</small>
     </div>
     <div class="action">
       <a id="download" class="button" href="https://github.com/Barknard/excavate/releases/download/aurora-e5889c30/Excavate-Aurora-e5889c30.zip" aria-describedby="size">
@@ -125,17 +125,17 @@
 </main>
 <dialog id="screen" aria-labelledby="clipTitle">
   <div class="bar">
-    <strong id="clipTitle">Excavate · Gameplay trailer</strong>
+    <strong id="clipTitle">Excavate · Move a Mountain</strong>
     <button type="button" autofocus>Close <span aria-hidden="true">✕</span></button>
   </div>
-  <video id="clip" controls playsinline preload="none" poster="film/steam-252946776e.jpg" src="film/steam-ee4efb5d43.mp4" aria-label="Excavate gameplay trailer">
-    <track kind="captions" srclang="en" label="English" src="film/steam-6e57496510.vtt">
+  <video id="clip" controls playsinline preload="none" poster="film/move-a-mountain-1ce06d504e.jpg" src="film/move-a-mountain-5ed9730254.mp4" aria-labelledby="clipTitle">
+    <track kind="captions" srclang="en" label="English" src="film/move-a-mountain-7914c31f59.vtt">
   </video>
-  <p id="problem" role="status" hidden>Playback stopped. <a href="film/steam-ee4efb5d43.mp4">Open the trailer directly</a>.</p>
+  <p id="problem" role="status" hidden>Playback stopped. <a href="film/move-a-mountain-5ed9730254.mp4">Open the trailer directly</a>.</p>
 </dialog>
 <script>
-  const archiveAnchors = ['#next', '#film', '#extended', '#bucket', '#digging', '#contact', '#clay', '#updates', '#teaser', '#newsreel', '#install'];
-  const chapters = new Map([['#road', 43.2], ['#czar', 69.6]]);
+  const archiveAnchors = ['#roadcrew', '#next', '#film', '#extended', '#bucket', '#digging', '#contact', '#clay', '#updates', '#teaser', '#newsreel', '#install'];
+  const chapters = new Map([['#road', 62.4], ['#czar', 125.4]]);
   function followLink() {
     if (archiveAnchors.includes(location.hash)) location.replace('archive.html' + location.hash);
     if (chapters.has(location.hash) && player.showModal) {
